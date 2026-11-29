@@ -140,23 +140,11 @@ def test_invalid_frontmatter_writes_nothing(vault):
     assert not vault.staging.exists()
 
 
-def test_note_lists_only_failed_pages_and_unverified_refs():
-    ok = PageResult(page_no=1, route=Route.DOCLING, markdown="a")
-    bad = PageResult(
-        page_no=2,
-        route=Route.GRANITE,
-        markdown="b",
-        status="needs-review",
-        review_reasons=["coverage"],
-        checks=[CheckResult(name="coverage", passed=False)],
-    )
-    refs = [
-        ReferenceCheck(reference=Reference(raw="good ref"), status="verified"),
-        ReferenceCheck(reference=Reference(raw="bad ref"), status="unresolved"),
-    ]
-    text = render_note(doc().model_copy(update={"pages": [ok, bad], "references": refs}))
-    assert "| 2 | granite" in text and "| 1 | docling" not in text
-    assert "bad ref" in text and "good ref" not in text
+def test_note_has_no_validation_or_check_sections():
+    bad = PageResult(page_no=2, route=Route.GRANITE, markdown="b", status="needs-review", review_reasons=["coverage"])
+    refs = [ReferenceCheck(reference=Reference(raw="bad ref"), status="unresolved")]
+    text = render_note(doc().model_copy(update={"pages": [bad], "references": refs}))
+    assert "## Validation" not in text and "check" not in text.split("---")[-1].lower() and "bad ref" not in text
 
 
 def _source(note: Path) -> str:
@@ -224,12 +212,6 @@ def test_note_drops_heading_that_repeats_the_title():
     assert "## PaperBench" not in text and "\n# PaperBench" in text and "Body." in text
     document.markdown = "## Abstract\n\nBody."
     assert "## Abstract" in render_note(document)
-
-
-def test_validation_lists_verified_page_with_no_text_layer_warning():
-    document = doc()
-    document.pages[0].review_reasons = ["no_text_layer"]
-    assert "| 1 | docling | 1 | verified | no_text_layer |" in render_note(document)
 
 
 def test_commit_resolves_relative_source_against_the_vault(vault, tmp_path, monkeypatch):

@@ -54,57 +54,6 @@ def _frontmatter(document: OcrDocument) -> str:
     return dump_frontmatter(meta.model_dump())
 
 
-def _validation(document: OcrDocument) -> str:
-    lines = ["## Validation", "", "| page | route | attempt | status | failed checks |", "|---|---|---|---|---|"]
-    for page in document.pages:
-        if page.status == "verified" and not page.error and not page.review_reasons:
-            continue
-        failed = ", ".join(page.review_reasons) or "-"
-        if page.error:
-            failed = f"{failed} ({page.error[:80]})"
-        lines.append(
-            f"| {page.page_no} | {page.route.value} | {page.attempt} | {page.status} | {failed} |"
-        )
-    return "\n".join(lines)
-
-
-def _references(document: OcrDocument) -> str:
-    if all(check.status == "verified" for check in document.references):
-        return ""
-    lines = [
-        "## References check",
-        "",
-        "| status | score | strategy | reference | matched |",
-        "|---|---|---|---|---|",
-    ]
-    for check in document.references:
-        if check.status == "verified":
-            continue
-        raw = check.reference.raw.replace("|", "/")[:120]
-        matched = (check.matched_title or check.detail).replace("|", "/")[:80]
-        lines.append(
-            f"| {check.status} | {check.score:.2f} | {check.strategy or '-'} | {raw} | {matched} |"
-        )
-    return "\n".join(lines)
-
-
-def _doc_checks(document: OcrDocument) -> str:
-    if not document.doc_checks:
-        return ""
-    lines = [
-        "## Document checks",
-        "",
-        f"Evaluator-optimizer iterations: {document.meta_iterations}",
-        "",
-        "| check | passed | severity | detail |",
-        "|---|---|---|---|",
-    ]
-    for check in document.doc_checks:
-        detail = check.detail.replace("|", "/")[:300]
-        lines.append(f"| {check.name} | {check.passed} | {check.severity.value} | {detail} |")
-    return "\n".join(lines)
-
-
 def _drop_title_heading(markdown: str, title: str) -> str:
     """The note starts with `# title`; drop the engine's first heading if it repeats it."""
     def flat(text: str) -> str:
@@ -128,10 +77,5 @@ def render_note(document: OcrDocument) -> str:
         f"# {document.title}",
         "",
         body,
-        "",
-        _validation(document),
     ]
-    for section in (_doc_checks(document), _references(document)):
-        if section:
-            parts.extend(["", section])
     return "\n".join(parts).strip() + "\n"
