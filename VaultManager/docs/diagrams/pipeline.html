@@ -1,0 +1,693 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wiki_agent: agentic pipeline explained</title>
+<style>
+  :root { --llm:#e9e3fb; --llm-b:#7a5fc0; --det:#dbeafe; --det-b:#3b78c4; --tool:#d9f2e1; --tool-b:#2e8b57;
+          --mem:#fde9c8; --mem-b:#d98e1f; --fail:#fbd9dc; --fail-b:#c0392b; --human:#fff6b8; --human-b:#b59b00; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; color: #1b1b1f; background: #f6f6f8; line-height: 1.5; }
+  header { background: #fff; border-bottom: 1px solid #ddd; padding: 1.2rem 2rem; }
+  header h1 { margin: 0 0 .3rem; font-size: 1.6rem; }
+  main { max-width: 1080px; margin: 0 auto; padding: 1rem 1.2rem 4rem; }
+  nav { background: #fff; border: 1px solid #e2e2e6; border-radius: 10px; padding: .8rem 1.2rem; margin: 1rem 0; columns: 2; font-size: .95rem; }
+  nav a { display: block; color: #2a4d9b; text-decoration: none; padding: 1px 0; }
+  section { background: #fff; border: 1px solid #e2e2e6; border-radius: 12px; padding: 1.2rem 1.5rem 1.4rem; margin: 1.6rem 0; }
+  h2 { margin: 0 0 .4rem; font-size: 1.3rem; }
+  h3 { margin: 1.3rem 0 .3rem; font-size: 1.02rem; color: #333; }
+  .mermaid { background: #fbfbfd; border: 1px solid #ececf1; border-radius: 8px; padding: 1rem; overflow-x: auto; text-align: center; margin: .8rem 0; }
+  .why { display: grid; grid-template-columns: repeat(3, 1fr); gap: .7rem; margin: .8rem 0; }
+  .why div { background: #f3f1fb; border-left: 4px solid var(--llm-b); border-radius: 6px; padding: .5rem .8rem; font-size: .92rem; }
+  .why b { display: block; font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: #5a4699; }
+  .legend { display: flex; flex-wrap: wrap; gap: .5rem; margin: .6rem 0; font-size: .85rem; }
+  .legend span { padding: 2px 10px; border-radius: 4px; border: 1px solid; }
+  .l-llm { background: var(--llm); border-color: var(--llm-b); } .l-det { background: var(--det); border-color: var(--det-b); }
+  .l-tool { background: var(--tool); border-color: var(--tool-b); } .l-mem { background: var(--mem); border-color: var(--mem-b); }
+  .l-fail { background: var(--fail); border-color: var(--fail-b); } .l-human { background: var(--human); border-color: var(--human-b); }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; margin: .6rem 0; }
+  th, td { border: 1px solid #e0e0e6; padding: .35rem .6rem; text-align: left; vertical-align: top; }
+  th { background: #f0f0f5; }
+  code, pre { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .85rem; }
+  code { background: #f0f0f5; padding: 0 4px; border-radius: 3px; }
+  pre.code { background: #1f2330; color: #e7e9f1; padding: .8rem 1rem; border-radius: 8px; overflow-x: auto; }
+  .built, .gap { border-radius: 6px; padding: .5rem .9rem; margin: .6rem 0; font-size: .92rem; }
+  .built { background: #e6f6ec; border-left: 4px solid var(--tool-b); }
+  .gap { background: #fdecee; border-left: 4px solid var(--fail-b); }
+  .built b, .gap b { margin-right: .3rem; }
+  ul { margin: .3rem 0 .3rem 1.2rem; padding: 0; }
+  @media (max-width: 700px) { .why { grid-template-columns: 1fr; } nav { columns: 1; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>wiki_agent: the agentic pipeline, explained</h1>
+  <div>Two ReAct agents (LangGraph + MCP) that file papers into an Obsidian wiki and keep literature reviews up to date. Simple English, every part of the code.</div>
+  <div class="legend">
+    <span class="l-llm">LLM</span><span class="l-det">Deterministic code</span><span class="l-tool">Tool (MCP)</span>
+    <span class="l-mem">Memory / data</span><span class="l-human">Human</span><span class="l-fail">Failure path</span>
+  </div>
+</header>
+<main>
+<nav>
+  <a href="#overview">0. The whole system</a>
+  <a href="#react">1. ReAct loop</a>
+  <a href="#langgraph">2. LangGraph</a>
+  <a href="#addloop">3. Add loop (agent)</a>
+  <a href="#maintain">4. Maintain loop (agent, 2 levels)</a>
+  <a href="#openai">5. OpenAI-style API and models</a>
+  <a href="#mcp">6. MCP</a>
+  <a href="#limits">7. Infinite-loop control and fallback</a>
+  <a href="#verbal">8. Verbal localization of the error</a>
+  <a href="#guardrails">9. Guardrails and human in the loop</a>
+  <a href="#memory">10. Memory: episodic, semantic, procedural</a>
+  <a href="#eviction">11. Eviction strategy</a>
+  <a href="#rag">12. RAG</a>
+  <a href="#eval">13. Evaluation</a>
+  <a href="#gaps">14. Honest list: what is missing</a>
+</nav>
+
+<!-- ============================================================ 0 -->
+<section id="overview">
+<h2>0. The whole system</h2>
+<div class="why">
+  <div><b>Why agentic</b>Where a paper belongs, and how papers relate, cannot be written as fixed rules. The agent decides, reads only what it needs, and asks a human when unsure.</div>
+  <div><b>Pattern</b>Fixed pipeline first (workflow), then two ReAct agents with tools, a human approval gate, memory and a retrieval index.</div>
+  <div><b>Reflection</b>Checker per fact group, citation validator on every review write, human approval of every diff, error report after each run.</div>
+</div>
+<pre class="mermaid">
+flowchart LR
+  P["Read paper<br/>OCR markdown"]:::mem --> PA["Parse sections<br/>and line numbers"]:::det
+  PA --> RD["Reader<br/>candidate facts"]:::llm
+  RD --> CK["Checker per group<br/>keep supported only"]:::llm
+  CK --> FQ[("Facts F... and<br/>questions Q...")]:::mem
+  FQ --> ADD{{"ADD LOOP<br/>ReAct agent"}}:::llm
+  ADD <-->|"tool calls"| MCP["MCP tools"]:::tool
+  ADD -->|"diff to approve"| H(["Human"]):::human
+  ADD --> W[("Wiki vault<br/>map, notes, reviews")]:::mem
+  W --> MAIN{{"MAINTAIN LOOP<br/>ReAct agent"}}:::llm
+  MAIN <-->|"tool calls"| MCP
+  MAIN -->|"diff to approve"| H
+  MAIN --> W
+  MEM[("Memory<br/>episodes + rules")]:::mem -.-> ADD
+  MEM -.-> MAIN
+  IDX[("Embedding index")]:::mem -.-> MCP
+  classDef llm fill:#e9e3fb,stroke:#7a5fc0,color:#1b1b1f;
+  classDef det fill:#dbeafe,stroke:#3b78c4,color:#1b1b1f;
+  classDef tool fill:#d9f2e1,stroke:#2e8b57,color:#1b1b1f;
+  classDef mem fill:#fde9c8,stroke:#d98e1f,color:#1b1b1f;
+  classDef human fill:#fff6b8,stroke:#b59b00,color:#1b1b1f;
+  classDef fail fill:#fbd9dc,stroke:#c0392b,color:#1b1b1f;
+</pre>
+<h3>Which part is a workflow, which part is an agent?</h3>
+<table>
+<tr><th>Part</th><th>Who decides the next step?</th><th>Type</th></tr>
+<tr><td>Parse, reader, checker, embedding at filing</td><td>The code (fixed order)</td><td>Workflow</td></tr>
+<tr><td>Add loop: which topic, create or ask, which facts to read, what to write</td><td>The model, every step</td><td>Agent (ReAct)</td></tr>
+<tr><td>Maintain loop: which pairs to read, which links are real, whether to write</td><td>The model, every step</td><td>Agent (ReAct)</td></tr>
+</table>
+</section>
+
+<!-- ============================================================ 1 -->
+<section id="react">
+<h2>1. The ReAct loop</h2>
+<p>ReAct = <b>Reason, Act, Observe</b>, repeated. The model does not get a script. At every step it reads everything seen so far, picks <b>one</b> tool call, sees the result, and decides again. The loop ends when the model answers without a tool call, or when a limit stops it.</p>
+<pre class="mermaid">
+flowchart TD
+  G["Goal: task + system prompt<br/>+ learned rules from memory"]:::mem --> TH
+  TH["THINK<br/>model reads context, picks one next step"]:::llm --> ACT["ACT<br/>one tool call"]:::llm
+  ACT --> CH{"GUARD CHECK<br/>known tool? repeated?<br/>valid arguments?"}:::det
+  CH -->|"bad call"| OE["OBSERVE: error text<br/>tells the model what was wrong"]:::fail
+  CH -->|"read or compute"| EX["RUN tool over MCP"]:::tool
+  CH -->|"write"| HU(["HUMAN sees a diff"]):::human
+  CH -->|"ask_human"| AQ(["HUMAN answers a question"]):::human
+  HU -->|"approve"| EX
+  HU -->|"reject"| OR["OBSERVE: rejected,<br/>do not retry this write"]:::fail
+  AQ --> OA["OBSERVE: the answer"]:::tool
+  EX --> OB["OBSERVE: result,<br/>fenced as data"]:::tool
+  OE --> TH
+  OR --> TH
+  OA --> TH
+  OB --> TH
+  TH -->|"no tool call"| FIN["FINISH<br/>final answer + report"]:::det
+  TH -.->|"a limit is hit"| FAIL["STOP with failure<br/>+ report"]:::fail
+  classDef llm fill:#e9e3fb,stroke:#7a5fc0,color:#1b1b1f;
+  classDef det fill:#dbeafe,stroke:#3b78c4,color:#1b1b1f;
+  classDef tool fill:#d9f2e1,stroke:#2e8b57,color:#1b1b1f;
+  classDef mem fill:#fde9c8,stroke:#d98e1f,color:#1b1b1f;
+  classDef human fill:#fff6b8,stroke:#b59b00,color:#1b1b1f;
+  classDef fail fill:#fbd9dc,stroke:#c0392b,color:#1b1b1f;
+</pre>
+<h3>One real run (S2 from the live test: no topic fits)</h3>
+<table>
+<tr><th>Step</th><th>Think (short)</th><th>Act</th><th>Observe</th></tr>
+<tr><td>1</td><td>I need to know the existing topics</td><td><code>read_map</code></td><td>2 topics with descriptions</td></tr>
+<tr><td>2</td><td>Get facts and questions of the paper</td><td><code>extract_facts</code></td><td>counts, ids ready</td></tr>
+<tr><td>3</td><td>How close is it to each topic?</td><td><code>suggest_topics</code></td><td>best score only 0.53</td></tr>
+<tr><td>4</td><td>Not a fit, make a new topic</td><td><code>create_topic</code></td><td>human approves the diff</td></tr>
+<tr><td>5</td><td>File it</td><td><code>place_paper</code></td><td>human approves, paper embedded</td></tr>
+<tr><td>6-8</td><td>First paper: only a Papers list and open-question map</td><td><code>search_wiki</code>, <code>read_facts</code>, <code>write_literature_review</code></td><td>citations valid, human approves</td></tr>
+<tr><td>9</td><td>Done</td><td>(no tool)</td><td>final answer, report: "Finished in 9 steps"</td></tr>
+</table>
+<div class="built"><b>Built:</b> one tool call per step (<code>parallel_tool_calls=False</code>), so every write is reviewed alone. Temperature 0.</div>
+</section>
+
+<!-- ============================================================ 2 -->
+<section id="langgraph">
+<h2>2. LangGraph: the loop as a state graph</h2>
+<p>The ReAct loop is a <code>StateGraph</code> in <code>agent.py</code>. Each box below is a node (a Python function). The conditional edges are the decisions. <code>interrupt()</code> pauses the graph and hands a request to the notebook, then continues with the human's answer. An <code>InMemorySaver</code> checkpointer keeps the paused state under a <code>thread_id</code>.</p>
+<pre class="mermaid">
+flowchart TD
+  S(["START"]) --> A["agent<br/>limits, fit_context, call model"]:::llm
+  A -->|"failure set"| E(["END"])
+  A -->|"tool call"| C["check<br/>unknown? repeated? valid? preview"]:::det
+  A -->|"empty reply, nudge"| A
+  A -->|"plain answer"| E
+  C -->|"error"| A
+  C -->|"read or compute"| T["tools<br/>run the MCP tool"]:::tool
+  C -->|"write"| AP["approve<br/>interrupt: diff"]:::human
+  C -->|"ask_human"| AK["ask<br/>interrupt: question + options"]:::human
+  AP -->|"approve"| T
+  AP -->|"reject"| R["rejected<br/>tell the model"]:::fail
+  AK --> A
+  R --> A
+  T --> A
+  classDef llm fill:#e9e3fb,stroke:#7a5fc0,color:#1b1b1f;
+  classDef det fill:#dbeafe,stroke:#3b78c4,color:#1b1b1f;
+  classDef tool fill:#d9f2e1,stroke:#2e8b57,color:#1b1b1f;
+  classDef human fill:#fff6b8,stroke:#b59b00,color:#1b1b1f;
+  classDef fail fill:#fbd9dc,stroke:#c0392b,color:#1b1b1f;
+</pre>
+<h3>State that moves through the graph</h3>
+<table>
+<tr><th>Field</th><th>Meaning</th></tr>
+<tr><td><code>messages</code></td><td>The full conversation: model replies and tool results. Never shrunk (eviction works on a copy).</td></tr>
+<tr><td><code>steps</code>, <code>errors</code>, <code>empties</code></td><td>Counters for the three limits.</td></tr>
+<tr><td><code>seen</code></td><td>Signatures of tool calls already made (repeat control).</td></tr>
+<tr><td><code>pending</code>, <code>preview</code>, <code>approved</code></td><td>The call being checked, its diff, and the human's answer.</td></tr>
+<tr><td><code>failure</code></td><td>Set when a limit stops the run. Read by <code>report()</code>.</td></tr>
+</table>
+<div class="built"><b>Built:</b> checkpointer + <code>interrupt</code> pause and resume. Python 3.10 needed a manual config context variable in the sync nodes (documented in code).</div>
+<div class="gap"><b>Not built:</b> a persistent checkpointer (the run state lives in memory; a notebook restart loses a paused run), and sub-graphs.</div>
+</section>
+
+<!-- ============================================================ 3 -->
+<section id="addloop">
+<h2>3. Loop 1: add a paper (agentic, with decision points)</h2>
+<div class="why">
+  <div><b>Why agentic</b>Topic choice needs judgment. A wrong filing hides the paper from later maintenance.</div>
+  <div><b>Pattern</b>ReAct + evidence tool (<code>suggest_topics</code>) + human question (<code>ask_human</code>) + level-1 maintenance in the same run.</div>
+  <div><b>Reflection</b>Agent checks facts with <code>read_facts</code> before citing; write tool rejects unknown ids; human approves each diff.</div>
+</div>
+<pre class="mermaid">
+flowchart TD
+  subgraph U["1 UNDERSTAND"]
+    direction LR
+    RM["read_map"]:::tool --> XF["extract_facts<br/>(cached Stage 1)"]:::tool --> ST["suggest_topics<br/>embedding scores"]:::tool
+  end
+  U --> D{"2 DECIDE the topic<br/>agent judgment"}:::llm
+  D -->|"clear fit"| PP
+  D -->|"no topic fits"| CT["create_topic"]:::tool
+  D -->|"unclear: scores close<br/>or only partly fits"| AH(["ask_human<br/>question + 2-4 options"]):::human
+  CT -->|"human approves"| PP
+  AH -->|"answer comes back as observation"| D
+  PP["3 ACT: place_paper<br/>+ embed the paper"]:::tool -->|"human approves"| L1
+  subgraph M["4 LEVEL-1 MAINTENANCE in the same run"]
+    direction LR
+    L1["find_related<br/>topic, slug"]:::tool --> RF["read_facts<br/>check wording"]:::tool --> RL["read_literature_review"]:::tool --> WR["write_literature_review<br/>full new text"]:::tool
+  end
+  WR -->|"human approves"| FIN["Finish: answer, report,<br/>episode saved"]:::det
+  WR -.->|"citation invalid"| FIX["error text names the bad id"]:::fail
+  FIX -.-> WR
+  RL -.->|"agent may re-read<br/>or search_wiki / recall_episodes"| D
+  classDef llm fill:#e9e3fb,stroke:#7a5fc0,color:#1b1b1f;
+  classDef tool fill:#d9f2e1,stroke:#2e8b57,color:#1b1b1f;
+  classDef human fill:#fff6b8,stroke:#b59b00,color:#1b1b1f;
+  classDef det fill:#dbeafe,stroke:#3b78c4,color:#1b1b1f;
+  classDef fail fill:#fbd9dc,stroke:#c0392b,color:#1b1b1f;
+</pre>
+<h3>How the topic decision is made</h3>
+<table>
+<tr><th>Situation</th><th>What the agent does</th><th>Seen in live test</th></tr>
+<tr><td>One topic scores clearly higher (0.66 vs 0.52)</td><td>Files it there, no question</td><td>S1: yes</td></tr>
+<tr><td>No topic is close (best 0.53, and the content differs)</td><td><code>create_topic</code> with its own name and description</td><td>S2: yes, not forced into a wrong topic</td></tr>
+<tr><td>Two topics tie at 0.663 and both fit by meaning</td><td><code>ask_human</code> with options, then follows the answer</td><td>Test vault: yes, asked; after the answer it also proposed a rule through <code>save_procedure</code></td></tr>
+</table>
+<p>First paper of a topic: the review gets only <b>Papers</b> and <b>Open question map</b> (there is nothing to relate yet). Next papers: <b>Relations</b> with types supports, extends, contradicts, answers-open-question, shares-open-question, each citing ids such as <code>[[slug#^F00001]]</code>.</p>
+<div class="built"><b>Built:</b> decision points, human question, level-1 maintenance inside the add run, 13 tools, 28-step budget.</div>
+<div class="gap"><b>Found in live test:</b> when the review already contained the paper, the agent first tried to rewrite the same text. Fixed: the write tool now refuses an unchanged review.</div>
+</section>
+
+<!-- ============================================================ 4 -->
+<section id="maintain">
+<h2>4. Loop 2: literature-review maintenance (two levels)</h2>
+<div class="why">
+  <div><b>Why agentic</b>Most similar pairs are only similar in words. Judging which links are real needs reading and choosing.</div>
+  <div><b>Pattern</b>ReAct with retrieval tools; candidates from embeddings, judgment from the model.</div>
+  <div><b>Reflection</b>Every link must cite an id from this topic and one from the other topic; all ids must exist.</div>
+</div>
+<pre class="mermaid">
+flowchart TD
+  subgraph L1["LEVEL 1: inside the topic"]
+    direction LR
+    A["list_topic_papers"]:::tool --> B["read_literature_review"]:::tool --> C["find_related<br/>scope = topic"]:::tool --> D["read_facts<br/>verify wording"]:::tool
+  end
+  L1 --> J1{"Which pairs are<br/>real relations?"}:::llm
+  J1 --> L2
+  subgraph L2["LEVEL 2: across topics"]
+    direction LR
+    E["find_related<br/>scope = other_topics"]:::tool --> F["read_facts<br/>in the other topic"]:::tool
+  end
+  L2 --> J2{"Genuine link?<br/>max 5, best first"}:::llm
+  J2 -->|"yes"| H["add section<br/>Cross-topic links"]:::det
+  J2 -->|"no"| N["write no cross section"]:::det
+  H --> W["write_literature_review"]:::tool
+  N --> W
+  W --> V{"citation check<br/>deterministic"}:::det
+  V -->|"unknown id or one-sided link"| ER["error to the agent"]:::fail
+  ER --> W
+  V -->|"valid"| HU(["human approves the diff"]):::human
+  HU --> DONE["review updated + episode logged"]:::mem
+  classDef llm fill:#e9e3fb,stroke:#7a5fc0,color:#1b1b1f;
+  classDef tool fill:#d9f2e1,stroke:#2e8b57,color:#1b1b1f;
+  classDef human fill:#fff6b8,stroke:#b59b00,color:#1b1b1f;
+  classDef det fill:#dbeafe,stroke:#3b78c4,color:#1b1b1f;
+  classDef fail fill:#fbd9dc,stroke:#c0392b,color:#1b1b1f;
+  classDef mem fill:#fde9c8,stroke:#d98e1f,color:#1b1b1f;
+</pre>
+<table>
+<tr><th>Level</th><th>Looks at</th><th>Tool call</th><th>Writes</th></tr>
+<tr><td>1</td><td>Papers of the same topic</td><td><code>find_related(topic, scope="topic")</code></td><td><code>## Relations</code></td></tr>
+<tr><td>2</td><td>Papers of other topics (example: a vision paper and a language paper)</td><td><code>find_related(topic, scope="other_topics")</code></td><td><code>## Cross-topic links</code></td></tr>
+</table>
+<div class="built"><b>Built:</b> both levels, the stricter citation rule for cross-topic links, a data-fence cleaner. Live result on our real papers: no cross-topic link written, which is correct (the topics are unrelated).</div>
+<div class="gap"><b>Not verified live:</b> a true positive cross-topic link (only a scripted test covers it). Links are one-way: the other topic's review gets no back-link.</div>
+</section>
+
+<!-- ============================================================ 5 -->
+<section id="openai">
+<h2>5. OpenAI-style API and how models are used</h2>
+<p>All models are reached through the <b>OpenAI-compatible API</b>, served by OpenRouter. The base URL and the model name are the only things that change, so switching a model is one environment variable.</p>
+<pre class="mermaid">
+flowchart LR
+  AG["Agent graph<br/>(LangGraph)"]:::llm --> CM["ChatOpenAI<br/>base_url = OpenRouter<br/>bind_tools, temperature 0"]:::det
+  S1["Stage 1 reader + checker"]:::llm --> OC["OpenAIClient<br/>(research_agent_v4)"]:::det
+  IX["Embedding index"]:::mem --> EM["embeddings endpoint"]:::det
+  CM --> OR(["OpenRouter<br/>OpenAI-compatible API"]):::tool
+  OC --> OR
+  EM --> OR
+  OR --> M1["agent model<br/>qwen/qwen3.8-27b"]:::llm
+  OR --> M2["Stage 1 model<br/>qwen/qwen3.8-27b"]:::llm
+  OR --> M3["embedding model<br/>openai/text-embedding-3-small"]:::mem
+  classDef llm fill:#e9e3fb,stroke:#7a5fc0,color:#1b1b1f;
+  classDef det fill:#dbeafe,stroke:#3b78c4,color:#1b1b1f;
+  classDef tool fill:#d9f2e1,stroke:#2e8b57,color:#1b1b1f;
+  classDef mem fill:#fde9c8,stroke:#d98e1f,color:#1b1b1f;
+</pre>
+<table>
+<tr><th>Use</th><th>Model (default)</th><th>Env override</th><th>Key settings</th></tr>
+<tr><td>Agent loops</td><td><code>qwen/qwen3.8-27b</code></td><td><code>WIKI_AGENT_MODEL</code></td><td>temperature 0, <code>max_tokens</code> 8000, timeout 300 s, one tool call per reply</td></tr>
+<tr><td>Stage 1 (reader, checker)</td><td><code>qwen/qwen3.8-27b</code></td><td><code>WIKI_STAGE1_MODEL</code></td><td>reader 16000 tokens / temp 0.7; checker 8000 tokens / temp 0.2; reasoning effort low</td></tr>
+<tr><td>Embeddings</td><td><code>openai/text-embedding-3-small</code></td><td><code>WIKI_EMBED_MODEL</code></td><td>vectors cached by sha1 of the text</td></tr>
+</table>
+<div class="built"><b>Built:</b> the key is read from <code>.env</code> (<code>OPEN_ROUTER_API_KEY</code>, aliased) and is never printed or written to the vault. The agent can be run offline with <code>ScriptedChatModel</code> (fixed replies), which is how tests run without cost.</div>
+<div class="gap"><b>Lesson:</b> without <code>max_tokens</code> OpenRouter asked for 131072 output tokens and returned error 402 (credits). Reasoning tokens also eat the output budget of the Stage 1 checker, so it needed 8000.</div>
+</section>
+
+<!-- ============================================================ 6 -->
+<section id="mcp">
+<h2>6. MCP: tools as a separate server</h2>
+<p>The tools are not Python calls inside the agent. They live in an <b>MCP server</b> (FastMCP, stdio) started as its own process, one per loop (<code>--loop add</code> or <code>--loop maintain</code>). The agent connects with <code>MultiServerMCPClient</code> from <code>langchain-mcp-adapters</code>. The agent can only use tools the server offers for its loop.</p>
+<pre class="mermaid">
+flowchart LR
+  subgraph AGP["Agent process (notebook)"]
+    G["LangGraph graph"]:::llm --> CL["MultiServerMCPClient"]:::det
+  end
+  CL <-->|"stdio: list_tools, call_tool"| SV
+  subgraph SVP["MCP server process: wiki_agent.mcp_server --loop add or maintain"]
+    SV["FastMCP server"]:::tool --> WS["Workspace<br/>(tool functions)"]:::tool
+    WS --> WK[("Wiki files")]:::mem
+    WS --> IX[("Embedding index")]:::mem
+    WS --> MM[("Memory files")]:::mem
+    WS --> S1["Stage 1 pipeline"]:::det
+  end
+  classDef llm fill:#e9e3fb,stroke:#7a5fc0,color:#1b1b1f;
+  classDef det fill:#dbeafe,stroke:#3b78c4,color:#1b1b1f;
+  classDef tool fill:#d9f2e1,stroke:#2e8b57,color:#1b1b1f;
+  classDef mem fill:#fde9c8,stroke:#d98e1f,color:#1b1b1f;
+</pre>
+<table>
+<tr><th>Tool</th><th>Kind</th><th>Add</th><th>Maintain</th><th>What it does</th></tr>
+<tr><td><code>read_map</code></td><td>read</td><td>x</td><td>x</td><td>Topics, descriptions, papers</td></tr>
+<tr><td><code>list_topic_papers</code></td><td>read</td><td></td><td>x</td><td>Papers of a topic with summary and counts</td></tr>
+<tr><td><code>read_paper_note</code></td><td>read</td><td></td><td>x</td><td>Compact note: summary, all questions, facts cut to 100 chars</td></tr>
+<tr><td><code>read_facts</code></td><td>read</td><td>x</td><td>x</td><td>Full text and evidence of chosen ids</td></tr>
+<tr><td><code>read_literature_review</code></td><td>read</td><td>x</td><td>x</td><td>Current review of a topic</td></tr>
+<tr><td><code>find_related</code></td><td>read</td><td>x</td><td>x</td><td>Similar pairs by embeddings; scope topic or other_topics</td></tr>
+<tr><td><code>suggest_topics</code></td><td>read</td><td>x</td><td></td><td>Topic scores for one paper (evidence for the decision)</td></tr>
+<tr><td><code>search_wiki</code></td><td>read</td><td>x</td><td>x</td><td>Semantic search, word-match fallback</td></tr>
+<tr><td><code>recall_episodes</code></td><td>read</td><td>x</td><td>x</td><td>Past runs (episodic memory)</td></tr>
+<tr><td><code>extract_facts</code></td><td>compute</td><td>x</td><td></td><td>Parse + Stage 1 (many LLM calls, cached)</td></tr>
+<tr><td><code>ask_human</code></td><td>ask</td><td>x</td><td></td><td>Question with 2-4 options (handled by the graph, not the server)</td></tr>
+<tr><td><code>create_topic</code>, <code>place_paper</code></td><td>write</td><td>x</td><td></td><td>New topic folder; note + map entry + embedding</td></tr>
+<tr><td><code>write_literature_review</code></td><td>write</td><td>x</td><td>x</td><td>Full review text, citation-checked</td></tr>
+<tr><td><code>save_procedure</code></td><td>write</td><td>x</td><td>x</td><td>Propose one rule for the loop's prompt</td></tr>
+</table>
+<div class="built"><b>Built:</b> every write tool has a hidden <code>preview_</code> twin that returns the diff; the model never sees the twins. Tools never raise: they return <code>{"ok": false, "error": "..."}</code> so the model can read the problem. Tool output from the vault is fenced as <code>&lt;&lt;&lt;DATA ... DATA&gt;&gt;&gt;</code>.</div>
+</section>
+
+<!-- ============================================================ 7 -->
+<section id="limits">
+<h2>7. Infinite-loop control and default fallback route</h2>
+<p>A ReAct agent can loop forever: repeating the same call, failing again and again, or answering with nothing. Five limits stop that. A tripped limit sets <code>failure</code> and ends the graph. The limit itself writes nothing.</p>
+<pre class="mermaid">
+flowchart TD
+  ST(["new step starts in agent node"]) --> L1{"steps >= 28?"}:::det
+  L1 -->|"yes"| F1["failure: step budget used up"]:::fail
+  L1 -->|"no"| L2{"errors in a row >= 3?"}:::det
+  L2 -->|"yes"| F2["failure: errors in a row"]:::fail
+  L2 -->|"no"| CALL["call the model<br/>(max 8000 tokens)"]:::llm
+  CALL --> EM{"reply empty?"}:::det
+  EM -->|"yes, 1st or 2nd"| NU["nudge: Continue or say why you stopped"]:::fail
+  NU --> ST
+  EM -->|"yes, 3rd"| F3["failure: empty replies"]:::fail
+  EM -->|"no, tool call"| RP{"same call made before?<br/>read: 2 times ok, others: 1"}:::det
+  RP -->|"repeat"| ER["error to model:<br/>change arguments or finish"]:::fail
+  ER --> ST
+  RP -->|"new"| OK["run the tool"]:::tool
+  OK --> ST
+  F1 --> RE["END, then report(out)"]:::det
+  F2 --> RE
+  F3 --> RE
+  classDef llm fill:#e9e3fb,stroke:#7a5fc0,color:#1b1b1f;
+  classDef det fill:#dbeafe,stroke:#3b78c4,color:#1b1b1f;
+  classDef tool fill:#d9f2e1,stroke:#2e8b57,color:#1b1b1f;
+  classDef fail fill:#fbd9dc,stroke:#c0392b,color:#1b1b1f;
+</pre>
+<table>
+<tr><th>Control</th><th>Value</th><th>Catches</th></tr>
+<tr><td>Step budget</td><td>28 steps</td><td>A run that wanders</td></tr>
+<tr><td>Errors in a row</td><td>3 (any successful tool or answer resets)</td><td>The model repeating a failing call</td></tr>
+<tr><td>Repeat rule</td><td>reads at most 2 times, other tools 1 time (same arguments)</td><td>Re-reading forever. A read may repeat once because eviction can remove its result.</td></tr>
+<tr><td>Empty-reply nudge</td><td>2 nudges, 3rd empty reply fails</td><td>A model that returns nothing (seen with this model)</td></tr>
+<tr><td>Token cap</td><td>8000 per reply</td><td>Runaway output and credit errors</td></tr>
+</table>
+<h3>Default fallback routes (what happens when something breaks)</h3>
+<table>
+<tr><th>What breaks</th><th>Fallback</th></tr>
+<tr><td>A limit trips</td><td>End the run; <code>report()</code> says where and why; outcome <code>failed</code> (nothing written) or <code>incomplete</code> (some writes were approved before)</td></tr>
+<tr><td>Embedding call fails when filing</td><td>The paper is still filed; the tool result carries a warning; <code>search_wiki</code> falls back to word matching</td></tr>
+<tr><td>A Stage 1 checker group fails (<code>finish_reason: length</code>)</td><td>Retry the whole extraction up to 3 times</td></tr>
+<tr><td>Human rejects a write</td><td>Nothing changes; the agent is told not to retry that write and to report instead</td></tr>
+<tr><td>A tool raises an exception</td><td>Caught inside the tool wrapper and returned as an error text for the model</td></tr>
+</table>
+<div class="gap"><b>Not built:</b> a fallback model (switch to another LLM after repeated failures), and a hand-off route ("stop and send the task to the human with the partial result"). Today a failed run just ends with a report.</div>
+</section>
+
+<!-- ============================================================ 8 -->
+<section id="verbal">
+<h2>8. Verbal localization of the error</h2>
+<p>"Verbal localization" means the system says in words <b>where</b> and <b>why</b> something went wrong, not only that it failed. There are two places where we do this.</p>
+<pre class="mermaid">
+flowchart LR
+  subgraph IN["A: inside the loop (the agent can fix it)"]
+    direction TB
+    T1["tool or guard finds a problem"]:::det --> T2["error sentence names the exact cause<br/>unknown citation [[slug#^F99999]]"]:::fail
+    T2 --> T3["observation in context"]:::tool
+    T3 --> T4["model changes the call"]:::llm
+  end
+  subgraph AFTER["B: after the run (the human reads it)"]
+    direction TB
+    R1["message log"]:::mem --> R2["report(out)"]:::det
+    R2 --> R3["sentence: step, reason, last error,<br/>last good tool, what was written"]:::fail
+    R3 --> R4[("episode saved in Memory")]:::mem
+  end
+  IN --> AFTER
+  classDef llm fill:#e9e3fb,stroke:#7a5fc0,color:#1b1b1f;
+  classDef det fill:#dbeafe,stroke:#3b78c4,color:#1b1b1f;
+  classDef tool fill:#d9f2e1,stroke:#2e8b57,color:#1b1b1f;
+  classDef mem fill:#fde9c8,stroke:#d98e1f,color:#1b1b1f;
+  classDef fail fill:#fbd9dc,stroke:#c0392b,color:#1b1b1f;
+</pre>
+<h3>A. Error messages the agent sees</h3>
+<table>
+<tr><th>Where</th><th>Message the model receives</th></tr>
+<tr><td>Citation check</td><td><code>unknown citation [[slug#^F99999]]</code></td></tr>
+<tr><td>Cross-topic rule</td><td><code>cross-topic link must cite an id of this topic and an id of another topic: ...</code></td></tr>
+<tr><td>Repeat guard</td><td><code>same call already made; change the arguments or finish</code></td></tr>
+<tr><td>Unchanged write</td><td><code>the review is unchanged; nothing to write. Finish instead</code></td></tr>
+<tr><td>Topic guard</td><td>name rules, case-insensitive duplicate</td></tr>
+<tr><td>Human rejection</td><td><code>rejected by the human; do not retry this write, report instead</code></td></tr>
+</table>
+<h3>B. The report after a failed run</h3>
+<pre class="code">Stopped at step 9: 3 errors in a row.
+Last error: write_literature_review: unknown citation [[core-bench#^F99999]].
+Last successful tool: read_facts.
+Wrote: nothing.</pre>
+<p>The report is a dictionary too: <code>outcome</code> (done, failed, incomplete), <code>steps</code>, <code>failure</code>, <code>wrote</code>, <code>errors</code>, <code>sentence</code>, and <code>answer</code> (the agent's final reply, 300 characters). It is built from the message log by code, not by an LLM, so it cannot be made up.</p>
+<div class="built"><b>Built:</b> both levels; the report sentence is printed after every notebook run.</div>
+<div class="gap"><b>Not built:</b> a human rejection carries no reason, so the agent cannot learn <i>why</i> (this is why <code>save_procedure</code> rarely fires on its own after a rejection). Also no LLM "reflection" step that writes a lesson from a failed run.</div>
+</section>
+
+<!-- ============================================================ 9 -->
+<section id="guardrails">
+<h2>9. Guardrails and human in the loop</h2>
+<div class="why">
+  <div><b>Why</b>The agent edits real files in the user's vault and reads untrusted paper text.</div>
+  <div><b>Pattern</b>Layers: check the call, validate the content, show a diff, ask a human, only then write.</div>
+  <div><b>Reflection</b>Deterministic validators before the human sees anything, so the human reviews only valid writes.</div>
+</div>
+<pre class="mermaid">
+flowchart TD
+  IN["Untrusted input:<br/>paper text, vault text"]:::mem --> F["DATA fence<br/>text is data, not instructions"]:::det
+  F --> MO["Model proposes one tool call"]:::llm
+  MO --> G1{"1 Is it a known tool,<br/>valid arguments?"}:::det
+  G1 -->|"no"| X["error to model"]:::fail
+  G1 --> G2{"2 Repeat or limit hit?"}:::det
+  G2 -->|"yes"| X
+  G2 --> G3{"3 Content rules in the tool<br/>citations, topic name,<br/>path inside vault, rule length"}:::det
+  G3 -->|"fails"| X
+  G3 --> G4["4 Preview twin builds a diff"]:::tool
+  G4 --> HU(["5 HUMAN: approve or reject"]):::human
+  HU -->|"reject"| X
+  HU -->|"approve"| WR["6 Write to the vault"]:::tool
+  X --> MO
+  classDef llm fill:#e9e3fb,stroke:#7a5fc0,color:#1b1b1f;
+  classDef det fill:#dbeafe,stroke:#3b78c4,color:#1b1b1f;
+  classDef tool fill:#d9f2e1,stroke:#2e8b57,color:#1b1b1f;
+  classDef mem fill:#fde9c8,stroke:#d98e1f,color:#1b1b1f;
+  classDef human fill:#fff6b8,stroke:#b59b00,color:#1b1b1f;
+  classDef fail fill:#fbd9dc,stroke:#c0392b,color:#1b1b1f;
+</pre>
+<h3>Three kinds of human in the loop</h3>
+<table>
+<tr><th>Kind</th><th>When</th><th>What the human sees</th><th>Possible answers</th></tr>
+<tr><td>Approve a write</td><td>Every <code>create_topic</code>, <code>place_paper</code>, <code>write_literature_review</code>, <code>save_procedure</code></td><td>A unified diff of the exact change</td><td>approve / reject</td></tr>
+<tr><td>Answer a question</td><td>The agent is unsure about a decision (<code>ask_human</code>)</td><td>Question + 2-4 options</td><td>a number or free text</td></tr>
+<tr><td>Approve a rule</td><td>The agent proposes a lasting rule (<code>save_procedure</code>)</td><td>Diff of <code>Memory/procedures/&lt;loop&gt;.md</code></td><td>approve / reject</td></tr>
+</table>
+<h3>Guardrail list</h3>
+<table>
+<tr><th>Guardrail</th><th>Where</th></tr>
+<tr><td>One tool call per step, every write reviewed alone</td><td>graph + <code>parallel_tool_calls=False</code></td></tr>
+<tr><td>Citations must exist; cross-topic links need ids from both sides</td><td><code>Wiki.check_review</code></td></tr>
+<tr><td>Topic name regex and case-insensitive duplicate check; paths stay in the vault</td><td><code>Wiki.create_topic</code>, <code>place_paper</code></td></tr>
+<tr><td>Unchanged review is refused</td><td>preview of <code>write_literature_review</code></td></tr>
+<tr><td><code>ask_human</code> needs a question and 2-4 options</td><td><code>check</code> node</td></tr>
+<tr><td>A rule is one sentence of 10-300 characters, no duplicates, needs approval</td><td><code>Memory.with_rule</code></td></tr>
+<tr><td>Fenced data, and a copied fence is stripped before writing</td><td><code>tools.data</code>, <code>unfence</code></td></tr>
+<tr><td>Secrets never go into the vault; key only from environment</td><td><code>config.load_env</code></td></tr>
+</table>
+<div class="gap"><b>Honest limit:</b> prompt-injection defense is only the data fence and the human gate. A malicious paper could still try to steer the agent; the human diff is the last line of defense.</div>
+</section>
+
+<!-- ============================================================ 10 -->
+<section id="memory">
+<h2>10. Memory: episodic, semantic, procedural</h2>
+<p>All memory is plain files in the vault, so you can read and edit it in Obsidian.</p>
+<pre class="mermaid">
+flowchart LR
+  subgraph EP["EPISODIC: what happened"]
+    R1["run ends"]:::det --> R2[("Memory/episodes.jsonl<br/>task, outcome, steps,<br/>approvals, wrote, answer")]:::mem
+    R2 --> R3["recall_episodes tool<br/>agent reads past runs"]:::tool
+  end
+  subgraph SE["SEMANTIC: what is known"]
+    S1[("Wiki: notes, facts,<br/>questions, reviews")]:::mem --> S2["search_wiki<br/>embeddings + word fallback"]:::tool
+    S1 --> S3["read_facts, find_related"]:::tool
+  end
+  subgraph PR["PROCEDURAL: how to do it here"]
+    P1["agent proposes one rule<br/>save_procedure"]:::llm --> P2(["human approves diff"]):::human
+    P2 --> P3[("Memory/procedures/<br/>add.md, maintain.md, all.md")]:::mem
+    P3 --> P4["added to system prompt<br/>of every later run"]:::det
+  end
+  R3 -.-> AG["Agent"]:::llm
+  S2 -.-> AG
+  P4 -.-> AG
+  classDef llm fill:#e9e3fb,stroke:#7a5fc0,color:#1b1b1f;
+  classDef det fill:#dbeafe,stroke:#3b78c4,color:#1b1b1f;
+  classDef tool fill:#d9f2e1,stroke:#2e8b57,color:#1b1b1f;
+  classDef mem fill:#fde9c8,stroke:#d98e1f,color:#1b1b1f;
+  classDef human fill:#fff6b8,stroke:#b59b00,color:#1b1b1f;
+</pre>
+<table>
+<tr><th>Kind</th><th>Stored in</th><th>Written by</th><th>Read by</th><th>Example</th></tr>
+<tr><td>Episodic</td><td><code>Memory/episodes.jsonl</code></td><td>The runner (code), after each run, not the LLM</td><td>Agent, via <code>recall_episodes</code></td><td>"Last time paper X went to topic Y after the human chose option 2"</td></tr>
+<tr><td>Semantic</td><td>The wiki files</td><td>Agents (with approval)</td><td><code>search_wiki</code>, <code>read_*</code>, <code>find_related</code></td><td>The fact "CORE-Bench has 270 tasks"</td></tr>
+<tr><td>Procedural</td><td><code>Memory/procedures/&lt;loop&gt;.md</code></td><td>Agent proposes, human approves</td><td>System prompt of every run</td><td>"Benchmarks that evaluate AI agents go under Agent Evaluation"</td></tr>
+</table>
+<div class="built"><b>Built and tested live:</b> in a live run, after the human answered a question, the agent proposed a procedural rule by itself, and <code>recall_episodes</code> returned the right past run.</div>
+<div class="gap"><b>Not built:</b> forgetting (old episodes are never summarized or pruned), and episodic recall by similarity (today it is the last n runs).</div>
+</section>
+
+<!-- ============================================================ 11 -->
+<section id="eviction">
+<h2>11. Eviction strategy: what happens when the context gets full</h2>
+<p>Every step sends the whole conversation to the model. Tool results grow it fast, so before each model call <code>fit_context</code> makes a <b>smaller copy</b> of the messages. The real state is never changed, so nothing is lost; the model just sees a short stub for old results.</p>
+<pre class="mermaid">
+flowchart TD
+  A["before each model call"]:::det --> B["estimate size = characters / 4"]:::det
+  B --> C{"over budget<br/>40000 tokens?"}:::det
+  C -->|"no"| SEND["send all messages"]:::llm
+  C -->|"yes"| D["protect the last 4 messages<br/>and all non-tool messages"]:::det
+  D --> E["step 1: shrink OLDEST ordinary tool results<br/>(read_facts, find_related, ...)"]:::det
+  E --> F{"under budget?"}:::det
+  F -->|"yes"| SEND
+  F -->|"no"| G["step 2: shrink PINNED index views<br/>(read_paper_note, list_topic_papers)"]:::det
+  G --> SEND
+  SEND --> H["model may call the same read again<br/>(repeat rule allows it once)"]:::llm
+  classDef llm fill:#e9e3fb,stroke:#7a5fc0,color:#1b1b1f;
+  classDef det fill:#dbeafe,stroke:#3b78c4,color:#1b1b1f;
+</pre>
+<pre class="code">Before:  {"ok": true, "facts": "&lt;&lt;&lt;DATA ... 6000 characters ... DATA&gt;&gt;&gt;"}
+After:   [evicted] {"ok": true, "facts": "&lt;&lt;&lt;DATA F00002 ... (call the same tool again if you need it)</pre>
+<table>
+<tr><th>Choice</th><th>Why</th></tr>
+<tr><td>Details go first, index views last</td><td>The index views (what papers exist, their summary and questions) are the agent's map. Losing them made the agent repeat reads and use up its step budget in an early test with a 20K budget.</td></tr>
+<tr><td>Budget 40000</td><td>Raised from 20000 after that test. Qwen's window is much larger; the budget keeps cost and noise down.</td></tr>
+<tr><td>Non-destructive copy</td><td>The checkpointed state keeps everything; the report and the episode log use the full log.</td></tr>
+<tr><td>Avoid the problem first</td><td>Compact <code>read_paper_note</code> (facts cut to 100 characters) plus on-demand <code>read_facts</code> plus <code>find_related</code>: the maintain context went from about 30k to about 10k tokens before eviction is ever needed.</td></tr>
+</table>
+<div class="built"><b>Built:</b> proven in unit tests (details shrink before pinned views; the original messages stay untouched). Debug with <code>WIKI_DEBUG=1</code>: prints <code>[ctx] step n: ... tok full -> ... tok sent, k evicted</code>.</div>
+<div class="gap"><b>Not verified live:</b> eviction actually firing. Live runs stayed under 13k tokens, below the 40k budget. A topic with 3 or more papers is needed. Also not built: summarizing evicted results instead of a stub.</div>
+</section>
+
+<!-- ============================================================ 12 -->
+<section id="rag">
+<h2>12. RAG: where retrieval is used, and ideas that make sense</h2>
+<p>Retrieval means: do not put everything in the prompt; fetch the few pieces that matter. Here the retrieved items are <b>facts and open questions</b>, each with an id.</p>
+<pre class="mermaid">
+flowchart LR
+  subgraph IDX["INDEXING: when a paper is filed (workflow step)"]
+    direction TB
+    A["facts + questions<br/>of the new paper"]:::mem --> B["clean text<br/>drop evidence suffix"]:::det
+    B --> C["embedding model"]:::llm
+    C --> D[("vector cache by sha1(text)")]:::mem
+  end
+  subgraph RET["RETRIEVAL: tools the agent calls"]
+    direction TB
+    E["suggest_topics<br/>mean of 10 best matches<br/>per topic"]:::tool
+    F["find_related<br/>top pairs, a line in max 2 pairs,<br/>min score 0.35"]:::tool
+    G["search_wiki<br/>free-text query, min 0.25"]:::tool
+  end
+  D --> E
+  D --> F
+  D --> G
+  E --> J["agent judges: evidence, not decision"]:::llm
+  F --> J
+  G --> J
+  J --> K["read_facts: verify the text<br/>before citing"]:::tool
+  classDef llm fill:#e9e3fb,stroke:#7a5fc0,color:#1b1b1f;
+  classDef det fill:#dbeafe,stroke:#3b78c4,color:#1b1b1f;
+  classDef tool fill:#d9f2e1,stroke:#2e8b57,color:#1b1b1f;
+  classDef mem fill:#fde9c8,stroke:#d98e1f,color:#1b1b1f;
+</pre>
+<table>
+<tr><th>Tool</th><th>Question it answers</th><th>Retrieval trick</th></tr>
+<tr><td><code>suggest_topics</code></td><td>Which topic is closest to this paper?</td><td>Per topic: for each line of the paper take its best match, then average the 10 best</td></tr>
+<tr><td><code>find_related</code></td><td>Which lines of different papers say similar things?</td><td>Matrix of similarities, drop same-paper pairs, a line may appear in at most 2 pairs so the list stays varied</td></tr>
+<tr><td><code>search_wiki</code></td><td>Where did we note X?</td><td>Semantic search, word-match fallback if embeddings fail</td></tr>
+</table>
+<p><b>Retrieval finds candidates, the agent judges.</b> Live finding: most high-score pairs are only similar in words, which is why the prompt says "keep a link only if two papers genuinely connect" and why <code>read_facts</code> comes before citing.</p>
+<h3>Ideas that would make sense next (not built)</h3>
+<table>
+<tr><th>Idea</th><th>Why it helps</th><th>Cost</th></tr>
+<tr><td>Episodic retrieval by similarity: embed each episode task + decision, retrieve the most similar past decisions as examples</td><td>"Last similar paper went to topic X because the human said Y" gives few-shot guidance. Today <code>recall_episodes</code> only returns the last n runs.</td><td>Small: reuse <code>Index</code></td></tr>
+<tr><td>Rerank step: after embedding top-k, an LLM or cross-encoder scores each pair (is this a real relation?)</td><td>Cuts the word-only pairs before the agent spends tokens on them</td><td>Medium: extra calls</td></tr>
+<tr><td>Hybrid search: embeddings + keyword score (BM25 style)</td><td>Exact terms like dataset names are found even when the embedding is vague</td><td>Small</td></tr>
+<tr><td>Index relations too: embed review relation sentences, retrieve them when a new paper arrives</td><td>New paper checks existing relations, not only raw facts</td><td>Small</td></tr>
+<tr><td>Vector store (SQLite or Chroma) instead of a JSON file</td><td>The JSON cache is loaded fully into memory (<code># ponytail:</code> note in code); fine for tens of papers</td><td>Medium, only at scale</td></tr>
+</table>
+</section>
+
+<!-- ============================================================ 13 -->
+<section id="eval">
+<h2>13. Evaluation: how we check that it works</h2>
+<p>Honest answer: we have <b>correctness checks and live smoke tests</b>, but <b>no quality score</b> yet (no gold set, no LLM judge). The diagram shows what exists and what the next step could be.</p>
+<pre class="mermaid">
+flowchart TD
+  subgraph NOW["TODAY"]
+    direction TB
+    T1["34 offline tests<br/>scripted model, fake embeddings<br/>no network, no cost"]:::det
+    T2["Checker LLM in Stage 1<br/>keeps only supported facts"]:::llm
+    T3["Citation validator<br/>on every review write"]:::det
+    T4["Human approves every diff"]:::human
+    T5["Live scenario runs<br/>clear fit, no fit, tie"]:::tool
+    T6["Run report + episode log<br/>steps, outcome, rejects"]:::mem
+  end
+  subgraph NEXT["NEXT: the Evaluator / Critic pattern"]
+    direction TB
+    N1["review draft"]:::llm --> N2["Critic LLM:<br/>is each relation supported by the<br/>cited text? score + comments"]:::llm
+    N2 -->|"needs fix, iteration < 3"| N3["Refiner<br/>with episodic memory of past critiques"]:::llm
+    N3 --> N1
+    N2 -->|"pass"| N4["human approval"]:::human
+    N5["Gold set: papers with known topic<br/>and known relations"]:::mem --> N6["Metrics: topic accuracy,<br/>citation validity, relation precision"]:::det
+  end
+  NOW --> NEXT
+  classDef llm fill:#e9e3fb,stroke:#7a5fc0,color:#1b1b1f;
+  classDef det fill:#dbeafe,stroke:#3b78c4,color:#1b1b1f;
+  classDef tool fill:#d9f2e1,stroke:#2e8b57,color:#1b1b1f;
+  classDef mem fill:#fde9c8,stroke:#d98e1f,color:#1b1b1f;
+  classDef human fill:#fff6b8,stroke:#b59b00,color:#1b1b1f;
+</pre>
+<h3>What we measured</h3>
+<table>
+<tr><th>Check</th><th>Result</th></tr>
+<tr><td>Offline tests (<code>pytest</code>)</td><td>34 pass. They cover parsing, guards, citation rules, loop limits, empty replies, eviction, MCP tool lists, memory, ask_human, add loop with level 1, cross-topic links.</td></tr>
+<tr><td>Live add loop, clear fit</td><td>13 steps, topic correct, no question asked</td></tr>
+<tr><td>Live add loop, no fit</td><td>9 steps, new topic created, first-paper review valid</td></tr>
+<tr><td>Live add loop, tie</td><td>12 steps (first version); in the test vault the agent asked the human, followed the answer, and proposed a rule</td></tr>
+<tr><td>Live maintain loop</td><td>7 steps and about 10k tokens at peak (before the <code>find_related</code> tool: 9 steps and about 30k)</td></tr>
+<tr><td>Memory tools, live</td><td>8 of 9 checks passed by a subagent; the 9th was checked by hand</td></tr>
+</table>
+<div class="gap"><b>What this does not prove:</b> that the topic choices and relations are <i>good</i>. A tie scenario with a real wrong answer, a gold set, and a critic would measure that. Also: one live-test run found a real bug (the agent copied the data fence into a review), which is the kind of thing only live runs find.</div>
+</section>
+
+<!-- ============================================================ 14 -->
+<section id="gaps">
+<h2>14. Honest list: what is missing</h2>
+<table>
+<tr><th>Topic from your list</th><th>Status</th><th>Missing</th></tr>
+<tr><td>LangGraph</td><td>Built: 6-node graph, interrupt, checkpointer</td><td>Persistent checkpointer, sub-graphs</td></tr>
+<tr><td>OpenAI API interface, models</td><td>Built: ChatOpenAI, OpenAIClient, embeddings via OpenRouter, env overrides</td><td>Model fallback, per-task model choice by cost</td></tr>
+<tr><td>Infinite-loop control</td><td>Built: 5 limits</td><td>Default fallback route to a human hand-off or another model</td></tr>
+<tr><td>Verbal localization of the error</td><td>Built: tool error texts + report sentence</td><td>Rejection reason, LLM reflection that writes a lesson</td></tr>
+<tr><td>MCP</td><td>Built: stdio server per loop, preview twins</td><td>Remote transport, auth</td></tr>
+<tr><td>Guardrails and HITL</td><td>Built: 3 kinds of human step, validators</td><td>Stronger injection defense</td></tr>
+<tr><td>Episodic, semantic, procedural</td><td>Built, procedural tested live</td><td>Forgetting, similarity recall of episodes</td></tr>
+<tr><td>Eviction</td><td>Built, unit-tested</td><td>Not seen firing live; no summarizing</td></tr>
+<tr><td>Evaluation</td><td>Tests + live smoke runs + validators</td><td><b>Critic/refiner loop and a gold set (the biggest gap)</b></td></tr>
+<tr><td>ReAct loop</td><td>Built: two agents</td><td>Level-2 true positive not seen live</td></tr>
+</table>
+<p>Compared with the slide you showed (Evaluator / Critic with an Iterative Refiner, Pydantic validation, parallel extraction): we use <b>deterministic validators</b> where the slide uses Pydantic, a <b>checker per group</b> where the slide has validation after extraction, and a <b>human gate</b> where the slide has the critic. The slide's critic loop with "needs fix, iteration &lt; 3" is the natural next step for the review writer.</p>
+</section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js" integrity="sha384-WmdflGW9aGfoBdHc4rRyWzYuAjEmDwMdGdiPNacbwfGKxBW/SO6guzuQ76qjnSlr" crossorigin="anonymous"></script>
+<script>
+  mermaid.initialize({ startOnLoad: true, theme: "base", securityLevel: "loose",
+    themeVariables: { fontFamily: "system-ui, sans-serif", fontSize: "14px", lineColor: "#555" },
+    flowchart: { useMaxWidth: true, htmlLabels: true, curve: "basis" } });
+</script>
+</body>
+</html>
