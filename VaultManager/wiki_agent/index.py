@@ -40,10 +40,12 @@ class Index:
         # ponytail: one JSON of rounded floats, loaded whole. Fine for tens of papers; switch to .npy/sqlite beyond that.
         self.store = json.loads(self.path.read_text()) if self.path.exists() else {}
 
+    def items_t(self, topics: list) -> list:
+        return [(tp, s, i, clean(t)) for tp in topics for s in self.wiki.topic_slugs(tp) for i, t in self.wiki.note_items(tp, s).items()]
+
     def items(self, topic: str = "") -> list:
         """(slug, id, cleaned text) for every fact and question; one topic, or the whole wiki when topic is empty."""
-        topics = [topic] if topic else list(self.wiki.read_map())
-        return [(s, i, clean(t)) for tp in topics for s in self.wiki.topic_slugs(tp) for i, t in self.wiki.note_items(tp, s).items()]
+        return [(s, i, t) for _, s, i, t in self.items_t([topic] if topic else list(self.wiki.read_map()))]
 
     def _vectors(self, texts: list) -> np.ndarray:
         keys = [hashlib.sha1(t.encode()).hexdigest() for t in texts]
@@ -62,27 +64,54 @@ class Index:
         self._vectors(texts)
         return len(texts)
 
-    def related(self, topic: str, slug: str = "", k: int = 15, min_score: float = 0.35) -> list:
-        """Top k most similar pairs between different papers of a topic (only pairs involving `slug` if given)."""
-        items = self.items(topic)
-        if len({s for s, _, _ in items}) < 2:
+    def topic_scores(self, texts: list) -> list:
+        """How close a (not yet filed) paper is to each topic: for every paper line the best match in the topic, averaged over
+        the 10 best lines. Evidence for the topic choice, not a verdict. Topics without papers get no score."""
+        v = self._vectors([clean(t) for t in texts])
+        out = []
+        for topic, info in self.wiki.read_map().items():
+            items = self.items(topic)
+            if not items:
+                out.append({"topic": topic, "score": None, "papers": 0, "description": info["description"]})
+                continue
+            best = np.sort((v @ self._vectors([t for _, _, t in items]).T).max(axis=1))[::-1][:10]
+            out.append({"topic": topic, "score": round(float(best.mean()), 3), "papers": len({s for s, _, _ in items}),
+                        "description": info["description"]})
+        return sorted(out, key=lambda r: -(r["score"] if r["score"] is not None else -1))
+
+    def related(self, topic: str, slug: str = "", k: int = 15, min_score: float = 0.35, scope: str = "topic") -> list:
+        """Most similar fact/question pairs. scope 'topic': between different papers of the topic. scope 'other_topics': between the
+        topic's papers and papers of other topics. Only pairs involving `slug` if given. A line appears in at most 2 pairs."""
+        if scope not in ("topic", "other_topics"):
+            raise ValueError("scope must be 'topic' or 'other_topics'")
+        if scope == "topic":
+            rows_a = rows_b = self.items_t([topic])
+        else:
+            rows_a = self.items_t([topic])
+            rows_b = self.items_t([t for t in self.wiki.read_map() if t != topic])
+        if not rows_a or not rows_b or (scope == "topic" and len({r[1] for r in rows_a}) < 2):
             return []
-        v = self._vectors([t for _, _, t in items])
-        paper = np.array([s for s, _, _ in items])
-        keep = np.triu(paper[:, None] != paper[None, :], 1) & ((v @ v.T) >= min_score)
+        va, vb = self._vectors([r[3] for r in rows_a]), self._vectors([r[3] for r in rows_b])
+        sim = va @ vb.T
+        pa, pb = np.array([r[1] for r in rows_a]), np.array([r[1] for r in rows_b])
+        keep = (pa[:, None] != pb[None, :]) & (sim >= min_score)
+        if scope == "topic":
+            keep &= np.triu(np.ones_like(keep, dtype=bool), 1)
         if slug:
-            keep &= (paper[:, None] == slug) | (paper[None, :] == slug)
-        sim = v @ v.T
+            keep &= (pa[:, None] == slug) | (pb[None, :] == slug)
         ia, ib = np.nonzero(keep)
         pairs, used = [], {}
         for t in np.argsort(-sim[ia, ib]):  # best first; a line may appear in at most 2 pairs, so the list stays varied
-            if used.get(ia[t], 0) < 2 and used.get(ib[t], 0) < 2:
-                pairs.append((float(sim[ia[t], ib[t]]), items[ia[t]], items[ib[t]]))
-                used[ia[t]], used[ib[t]] = used.get(ia[t], 0) + 1, used.get(ib[t], 0) + 1
+            ka, kb = ("a", ia[t]), ("b", ib[t]) if scope == "other_topics" else ("a", ib[t])
+            if used.get(ka, 0) < 2 and used.get(kb, 0) < 2:
+                x, y = rows_a[ia[t]], rows_b[ib[t]]
+                pairs.append({"score": round(float(sim[ia[t], ib[t]]), 3),
+                              "a": {"ref": f"[[{x[1]}#^{x[2]}]]", "topic": x[0], "text": x[3][:260]},
+                              "b": {"ref": f"[[{y[1]}#^{y[2]}]]", "topic": y[0], "text": y[3][:260]}})
+                used[ka], used[kb] = used.get(ka, 0) + 1, used.get(kb, 0) + 1
             if len(pairs) >= max(1, min(k, 30)):
                 break
-        return [{"score": round(s, 3), "a": {"ref": f"[[{x[0]}#^{x[1]}]]", "text": x[2][:260]},
-                 "b": {"ref": f"[[{y[0]}#^{y[1]}]]", "text": y[2][:260]}} for s, x, y in pairs]
+        return pairs
 
     def search(self, query: str, k: int = 8, min_score: float = 0.25) -> list:
         items = self.items()

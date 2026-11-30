@@ -12,6 +12,7 @@ TOPIC_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,119}$")
 REF_RE = re.compile(r"\[\[([^\]#|]+)#\^([FQ]\d+)\]\]")  # [[slug#^F00001]] points at a block id in a paper note
 ID_RE = re.compile(r"\^([FQ]\d+)\s*$", re.M)
+CROSS_RE = re.compile(r"(?ms)^## Cross-topic links[ \t]*$.*?(?=^## |\Z)")  # section whose bullets may cite other topics
 BULLET_RE = re.compile(r"^- \[\[([^\]]+)\]\]\s*—\s*(.*)$")
 
 
@@ -127,13 +128,24 @@ class Wiki:
     def known_ids(self, topic: str) -> set:
         return {(s, i) for s in self.topic_slugs(topic) for i in ID_RE.findall(self.read_note(topic, s))}
 
+    def all_known_ids(self) -> set:
+        return {x for t in self.read_map() for x in self.known_ids(t)}
+
     def check_review(self, topic: str, text: str) -> list:
-        """Problems that block writing: no citations, or citations that do not exist in this topic's notes."""
-        refs = REF_RE.findall(text)
-        known = self.known_ids(topic)
-        bad = sorted({f"[[{s}#^{i}]]" for s, i in refs if (s, i) not in known})
-        problems = [f"unknown citation {b}" for b in bad]
-        if not refs:
+        """Problems that block writing. Main part: every citation must exist in this topic's notes. The '## Cross-topic links'
+        section: every bullet must cite at least one id of this topic AND one id of another topic, all ids must exist."""
+        cross = "\n".join(m.group(0) for m in CROSS_RE.finditer(text))
+        main = CROSS_RE.sub("", text)
+        here, everywhere = self.known_ids(topic), self.all_known_ids()
+        problems = [f"unknown citation [[{s}#^{i}]]" for s, i in sorted({r for r in REF_RE.findall(main) if r not in here})]
+        for bullet in (b for b in cross.splitlines() if b.lstrip().startswith("- ")):
+            refs = REF_RE.findall(bullet)
+            bad = sorted({r for r in refs if r not in everywhere})
+            if bad:
+                problems += [f"unknown citation [[{s}#^{i}]]" for s, i in bad]
+            elif not any(r in here for r in refs) or not any(r not in here for r in refs):
+                problems.append(f"cross-topic link must cite an id of this topic and an id of another topic: {bullet.strip()[:70]}")
+        if not REF_RE.findall(text):
             problems.append("no citations: every relation must cite [[slug#^F00001]] or [[slug#^Q0001]]")
         return problems
 

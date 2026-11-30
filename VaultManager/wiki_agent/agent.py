@@ -113,6 +113,10 @@ def build_graph(model, tools, max_steps=config.MAX_STEPS, max_errors=config.MAX_
             error = f"unknown tool {name!r}"
         elif state.get("seen", []).count(signature(name, args)) >= (2 if TOOL_KINDS[name] == "read" else 1):
             error = "same call already made; change the arguments or finish"  # a read may repeat once: its result may have been evicted
+        if not error and name == "ask_human":
+            opts = args.get("options")
+            if not str(args.get("question", "")).strip() or not isinstance(opts, list) or not 2 <= len(opts) <= 4:
+                error = "ask_human needs a question and 2-4 options"
         out = {"preview": "", "approved": False}
         if not error and TOOL_KINDS[name] == "write":
             res = json.loads(text_of(await by_name[PREVIEW + name].ainvoke(args)) or "{}") if (PREVIEW + name) in by_name else {"ok": False, "error": "no preview"}
@@ -127,7 +131,19 @@ def build_graph(model, tools, max_steps=config.MAX_STEPS, max_errors=config.MAX_
     def after_check(state: State):
         if not state.get("pending"):
             return "agent"
-        return "approve" if TOOL_KINDS[state["pending"]["name"]] == "write" else "tools"
+        kind = TOOL_KINDS[state["pending"]["name"]]
+        return {"write": "approve", "ask": "ask"}.get(kind, "tools")
+
+    def ask(state: State, config: RunnableConfig):
+        """The agent is unsure and asks the human: the answer (free text or one of the options) comes back as the tool result."""
+        call = state["pending"]
+        token = var_child_runnable_config.set(config)
+        try:
+            answer = interrupt({"tool": "ask_human", "args": call["args"], "preview": call["args"].get("question", "")})
+        finally:
+            var_child_runnable_config.reset(token)
+        return {"messages": [ToolMessage(content=json.dumps({"ok": True, "answer": str(answer)}), tool_call_id=call["id"], name=call["name"])],
+                "errors": 0, "pending": {}}
 
     def approve(state: State, config: RunnableConfig):
         call = state["pending"]
@@ -157,11 +173,12 @@ def build_graph(model, tools, max_steps=config.MAX_STEPS, max_errors=config.MAX_
                 "errors": 0 if ok else state.get("errors", 0) + 1, "pending": {}}
 
     g = StateGraph(State)
-    for n, f in [("agent", agent), ("check", check), ("approve", approve), ("rejected", rejected), ("tools", run_tools)]:
+    for n, f in [("agent", agent), ("check", check), ("approve", approve), ("ask", ask), ("rejected", rejected), ("tools", run_tools)]:
         g.add_node(n, f)
     g.add_edge(START, "agent")
     g.add_conditional_edges("agent", after_agent, ["agent", "check", END])
-    g.add_conditional_edges("check", after_check, ["agent", "approve", "tools"])
+    g.add_conditional_edges("check", after_check, ["agent", "approve", "ask", "tools"])
+    g.add_edge("ask", "agent")
     g.add_conditional_edges("approve", after_approve, ["tools", "rejected"])
     g.add_edge("rejected", "agent")
     g.add_edge("tools", "agent")
@@ -192,7 +209,9 @@ def report(out) -> dict:
     rejected = [c["tool"] for c in bad if "rejected by the human" in (c["error"] or "")]
     if rejected:
         sentence += f" Rejected by the human: {', '.join(rejected)}."
-    return {"outcome": outcome, "steps": steps, "failure": failure, "wrote": wrote, "errors": len(bad), "sentence": sentence}
+    last = out["messages"][-1]
+    answer = " ".join(str(last.content).split())[:300] if last.type == "ai" else ""
+    return {"outcome": outcome, "steps": steps, "failure": failure, "wrote": wrote, "errors": len(bad), "sentence": sentence, "answer": answer}
 
 
 async def run(graph, system: str, task: str, decide, thread_id: str = "run-1", memory=None, loop: str = ""):
@@ -231,8 +250,17 @@ async def load_tools(loop: str):
 
 
 def console_decide(auto: bool = False):
-    """Approval prompt for notebooks: shows the preview, asks a/r. auto=True approves everything (no prompt)."""
+    """Prompt for notebooks. Writes: shows the preview, asks a/r. ask_human: shows the question and options, returns your answer
+    (a number picks an option, other text is used as is). auto=True approves writes and picks option 1 without asking."""
     def decide(req):
+        if req["tool"] == "ask_human":
+            opts = req["args"]["options"]
+            print(f"\n=== QUESTION FROM THE AGENT\n{req['args']['question']}\n" + "\n".join(f"  {i}. {o}" for i, o in enumerate(opts, 1)))
+            if auto:
+                print("(auto) option 1")
+                return opts[0]
+            answer = input("your answer (number or text): ").strip()
+            return opts[int(answer) - 1] if answer.isdigit() and 1 <= int(answer) <= len(opts) else answer
         print(f"\n=== APPROVAL: {req['tool']}({json.dumps(req['args'], ensure_ascii=False)[:300]})\n{req['preview']}")
         return "approve" if auto else ("approve" if input("approve? [a/r] ").strip().lower().startswith("a") else "reject")
     return decide

@@ -50,4 +50,4 @@ def _schema(fn):
     import inspect
     from pydantic import create_model
     sig = inspect.signature(fn)
-    return create_model(fn.__name__, **{k: (p.annotation, ...) for k, p in sig.parameters.items()})
+    return create_model(fn.__name__, **{k: (p.annotation, ... if p.default is p.empty else p.default) for k, p in sig.parameters.items()})

@@ -20,7 +20,7 @@ def cache_dir() -> Path:
 AGENT_MODEL = os.getenv("WIKI_AGENT_MODEL", "qwen/qwen3.8-27b")
 STAGE1_MODEL = os.getenv("WIKI_STAGE1_MODEL", "qwen/qwen3.8-27b")
 AGENT_MAX_TOKENS = 8000  # per reply, reasoning included; without it OpenRouter reserves the model maximum (131k) and refuses when credits are low
-MAX_STEPS = 20
+MAX_STEPS = 28
 MAX_ERRORS = 3
 CONTEXT_BUDGET = 40000  # estimated tokens (chars/4) the model may see before old tool results are shrunk
 PINNED = {"read_paper_note", "list_topic_papers"}  # index views: shrunk only after every other old tool result

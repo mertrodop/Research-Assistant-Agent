@@ -89,3 +89,52 @@ def test_filing_a_paper_embeds_it_and_survives_embedding_failure(ws):
     out2 = ws.place_paper(SLUG2, "Demo", "s")
     assert out2["ok"] and out2["embedded"] == 0 and "embedding failed" in out2["warning"]   # note is filed anyway
     assert SLUG2 in ws.wiki.topic_slugs("Demo")
+
+
+def test_unchanged_review_is_not_offered_for_approval(ws):
+    ws.extract_facts(SLUG); ws.wiki.create_topic("Agents", "d"); ws.place_paper(SLUG, "Agents", "s")
+    text = f"x [[{SLUG}#^F00001]]"
+    assert ws.write_literature_review("Agents", text)["ok"]
+    assert "unchanged" in ws.preview_write_literature_review("Agents", text)["error"]
+
+
+def two_topics(ws):
+    for slug in (SLUG, SLUG2):
+        ws.extract_facts(slug)
+    ws.wiki.create_topic("Models", "toy a"); ws.wiki.create_topic("Elsewhere", "toy b")
+    ws.place_paper(SLUG, "Models", "a"); ws.place_paper(SLUG2, "Elsewhere", "b")
+
+
+def test_cross_topic_pairs_only_between_different_topics(ws):
+    two_topics(ws)
+    assert ws.index.related("Models", k=5) == []                          # one paper per topic: nothing inside a topic
+    pairs = ws.index.related("Models", k=5, scope="other_topics")
+    assert pairs and pairs[0]["score"] > 0.99
+    assert {p["a"]["topic"] for p in pairs} == {"Models"} and {p["b"]["topic"] for p in pairs} == {"Elsewhere"}
+    assert all(SLUG in p["a"]["ref"] and SLUG2 in p["b"]["ref"] for p in pairs)
+    out = ws.find_related("Models", k=3, scope="other_topics")["pairs"]
+    assert "(Models)" in out and "(Elsewhere)" in out
+    assert ws.find_related("Models", scope="everywhere")["ok"] is False
+
+
+def test_cross_topic_section_rules(ws):
+    two_topics(ws)
+    mine, theirs = f"[[{SLUG}#^F00001]]", f"[[{SLUG2}#^F00001]]"
+    ok = f"## Papers\n- [[{SLUG}]] {mine}\n\n## Cross-topic links\n- A -> B (Elsewhere): supports - same claim {mine} {theirs}\n"
+    assert ws.wiki.check_review("Models", ok) == []
+    assert any("another topic" in p for p in ws.wiki.check_review("Models", ok.replace(theirs, "")))        # only this topic cited
+    assert any("another topic" in p for p in ws.wiki.check_review("Models", ok.replace(mine + " " + theirs, theirs)))  # only the other cited
+    assert any("unknown citation" in p for p in ws.wiki.check_review("Models", ok.replace(theirs, f"[[{SLUG2}#^F99999]]")))
+    # other-topic ids are NOT allowed outside the cross-topic section
+    assert any("unknown citation" in p for p in ws.wiki.check_review("Models", f"## Relations\n- x {mine} {theirs}\n"))
+    assert ws.write_literature_review("Models", ok)["ok"]
+
+
+def test_copied_data_fence_is_stripped_from_written_text(ws):
+    ws.extract_facts(SLUG); ws.wiki.create_topic("Agents", "d"); ws.place_paper(SLUG, "Agents", "s")
+    text = f"# Review\n- x [[{SLUG}#^F00001]]"
+    fenced = f"<<<DATA\n{text}\nDATA>>>"
+    assert "<<<DATA" not in ws.preview_write_literature_review("Agents", fenced)["preview"]
+    assert ws.write_literature_review("Agents", fenced)["ok"]
+    assert ws.wiki.review_path("Agents").read_text() == text + "\n"
+    assert "unchanged" in ws.preview_write_literature_review("Agents", fenced)["error"]     # same text with fence = no change

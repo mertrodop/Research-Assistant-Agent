@@ -4,6 +4,7 @@ Kinds: read (free), compute (costs LLM calls, no vault change), write (needs hum
 """
 import functools
 import json
+import re
 from pathlib import Path
 
 from . import config
@@ -14,11 +15,12 @@ from .wiki import Wiki, diff, frontmatter, render_paper_note
 
 TOOL_KINDS = {
     "read_map": "read", "list_topic_papers": "read", "read_paper_note": "read", "read_facts": "read", "read_literature_review": "read",
-    "recall_episodes": "read", "search_wiki": "read", "find_related": "read", "extract_facts": "compute",
+    "recall_episodes": "read", "search_wiki": "read", "find_related": "read", "suggest_topics": "read", "ask_human": "ask", "extract_facts": "compute",
     "create_topic": "write", "place_paper": "write", "write_literature_review": "write", "save_procedure": "write",
 }
 LOOPS = {
-    "add": ["read_map", "search_wiki", "recall_episodes", "extract_facts", "create_topic", "place_paper", "save_procedure"],
+    "add": ["read_map", "search_wiki", "recall_episodes", "extract_facts", "suggest_topics", "ask_human", "create_topic", "place_paper",
+            "find_related", "read_facts", "read_literature_review", "write_literature_review", "save_procedure"],
     "maintain": ["read_map", "list_topic_papers", "read_paper_note", "read_facts", "read_literature_review", "find_related",
                  "search_wiki", "recall_episodes", "write_literature_review", "save_procedure"],
 }
@@ -30,10 +32,17 @@ def data(text: str) -> str:
     return f"<<<DATA\n{text}\nDATA>>>"
 
 
+def unfence(text: str) -> str:
+    """The model sometimes copies the <<<DATA ... DATA>>> fence of a tool result into the text it writes; drop the fence lines."""
+    return re.sub(r"\A\s*<<<DATA[ \t]*\n|\n[ \t]*DATA>>>\s*\Z", "", text)
+
+
 def tool(fn):
     @functools.wraps(fn)
     def run(*a, **k):
         try:
+            a = tuple(unfence(v) if isinstance(v, str) else v for v in a)
+            k = {key: unfence(v) if isinstance(v, str) else v for key, v in k.items()}
             return {"ok": True, **fn(*a, **k)}
         except Exception as e:  # tools report, the agent decides
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
@@ -110,19 +119,35 @@ class Workspace:
         return {"hits": data("\n".join(hits)) if hits else "no matches"}
 
     @tool
-    def find_related(self, topic: str, slug: str = "", k: int = 15) -> dict:
-        """The most similar fact/question pairs BETWEEN different papers of a topic (only pairs with `slug` if given), by embedding.
-        Candidates for relations: judge each pair (supports, extends, contradicts, answers-open-question, shares-open-question)
-        and verify wording with read_facts before citing."""
-        pairs = self.index.related(topic, slug, k)
-        return {"pairs": data("\n".join(f"{p['score']}: {p['a']['ref']} {p['a']['text']}\n      ~ {p['b']['ref']} {p['b']['text']}" for p in pairs))
-                if pairs else "no pairs (need two or more papers with similar content)"}
+    def find_related(self, topic: str, slug: str = "", k: int = 15, scope: str = "topic") -> dict:
+        """The most similar fact/question pairs, found by embedding. scope='topic' (default): between different papers of this topic.
+        scope='other_topics': between this topic's papers and papers of OTHER topics (cross-topic links); the other paper's topic is
+        shown so you can read_facts(that_topic, slug, ids). Pairs are candidates: judge each one (supports, extends, contradicts,
+        answers-open-question, shares-open-question) and verify wording with read_facts before citing."""
+        pairs = self.index.related(topic, slug, k, scope=scope)
+        line = lambda p: (f"{p['score']}: {p['a']['ref']} ({p['a']['topic']}) {p['a']['text']}\n      ~ {p['b']['ref']} ({p['b']['topic']}) {p['b']['text']}")
+        return {"pairs": data("\n".join(line(p) for p in pairs)) if pairs else "no pairs (need similar content in two papers)"}
 
     @tool
     def recall_episodes(self, loop: str = "", n: int = 5) -> dict:
         """Episodic recall: the last runs (loop add or maintain, or all) with outcome, error report and which writes were approved or rejected."""
-        rows = [{k: r.get(k) for k in ("ts", "loop", "task", "outcome", "sentence", "approvals")} for r in self.memory.episodes(loop, n)]
+        rows = [{k: r.get(k) for k in ("ts", "loop", "task", "outcome", "sentence", "answer", "approvals")} for r in self.memory.episodes(loop, n)]
         return {"episodes": data("\n".join(json.dumps(r, ensure_ascii=False) for r in rows)) if rows else "no earlier runs"}
+
+    @tool
+    def suggest_topics(self, slug: str) -> dict:
+        """After extract_facts: how close the paper is to each existing topic (embedding similarity, 0-1), with topic descriptions.
+        Evidence for choosing a topic, not a verdict: scores differ by only a few hundredths when two topics both fit."""
+        h = self._handoff(slug)
+        texts = [f["text"] for f in h["facts"].values()] + [q["question"] for q in h["questions"].values()]
+        rows = self.index.topic_scores(texts)
+        return {"slug": slug, "title": self.wiki.paper_title(slug), "topics": rows or "no topics yet: create one"}
+
+    @tool
+    def ask_human(self, question: str, options: list[str]) -> dict:
+        """Ask the human when a decision is truly unclear (e.g. two topics fit about equally): one question and 2-4 concrete options.
+        The answer comes back as the result. Do not ask when the choice is clear."""
+        raise RuntimeError("ask_human is answered by the human through the graph, never run as a normal tool")
 
     # ---- compute ----
     @tool
@@ -176,6 +201,8 @@ class Workspace:
         if problems := self.wiki.check_review(topic, text):
             raise ValueError("; ".join(problems))
         old = self.wiki.review_path(topic).read_text(encoding="utf-8")
+        if old == text.rstrip() + "\n":
+            raise ValueError("the review is unchanged; nothing to write. Finish instead")
         return {"preview": diff(old, text.rstrip() + "\n", f"Wiki/{topic}/LiteratureReview.md")}
 
     @tool
