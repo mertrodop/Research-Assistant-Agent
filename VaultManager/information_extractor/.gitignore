@@ -11,3 +11,8 @@ paper_parser_outputs/
 stage1_runs*/
 stage2_runs*/
 .DS_Store
+
+# Source paper and all run results (intermediate and final)
+FIGS-BD.md
+Run_data/
+stage2_run_nb/
