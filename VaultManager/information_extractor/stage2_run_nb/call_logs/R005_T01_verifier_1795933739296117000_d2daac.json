@@ -1,0 +1,148 @@
+{
+  "key": "R005_T01_verifier",
+  "request_hash": "63e079095f8791bdb21a7675c7cfe6f73393935b0994f87b12453d3b3c8ff054",
+  "messages": [
+    {
+      "role": "system",
+      "content": "Independently assess indexed scientific proposals using ALL supplied facts, questions, verified assessments and complete source sections. No executor reasoning or intent is authoritative. Independently check material calculations, algebra, notation, signs, bounds, limiting cases and assumptions. For statistical inference check the assumed model, sample independence and variability estimates. Reject material numerical results that cannot be reliably established; plausibility is not verification. Check all material claims, including qualifications; do not approve a partly erroneous proposal merely because its central insight is correct. Author-reported claims are not independently established scientific truths. New source facts and corrections require cited lines. For corrections, establish the targeted error, support the replacement and preserve every valid distinct detail. Do not supersede an accurately reported author claim merely for limited scientific support. For contradiction assessments distinguish genuine, apparent and unresolved inconsistency. Verify fact merges preserve every distinct detail and add no new claim. For merge_questions, verify all distinct unresolved concerns from the selected Q refs (and their member histories) are preserved; do not require answers to be known or treat question premises as facts. Reject lossy consolidations. Derivations require valid premises, explicit assumptions and logically justified conclusions. Independently identify changed and controlled experimental factors; reject attribution to a mechanism unless the comparison isolates it. Distinguish descriptive differences, statistical inference, equivalence and causality. Do not infer unmeasured properties from related metrics or invent experimental conditions or diagnoses. Accept plausible hypotheses only when explicitly labeled and supported as possibilities. Distinguish lack of evidence from evidence of falsity. For answer/partial_answer verify the explicit target Q, the actual answer, preservation of relevant supported prior partial information, and declared completeness: reject answer if requested information is missing or any material part unresolved. A negative logical answer (evidence does not establish X) can be complete when that is the question; a scoped failure to locate a requested formula/result cannot. For ANY assertion of missing reported information, inspect all supplied source sections; Without source, only reuse the explicitly scoped result of a supplied verified assessment; never infer a new source absence from memory. Preserve the distinction between inherited evidence and new citations. Reject global absence based on limited sections. not_found is ONLY scoped search outcome, never a resolution that closes a question. New question leads are excluded from factual review; question consolidations are reviewed for preservation of scope. Return one check per provided index, with ok boolean and one concise evidence-based reason. Focus on decisive checks rather than extended exposition. Reject unsupported assertions, not scientifically justified uncertainty or qualified conclusions. Accept accurate evidence boundaries. Do not invent evidence or corrections. No new claims."
+    },
+    {
+      "role": "user",
+      "content": "{\"facts\":{\"F00005\":[\"In the adaptive test-time intervention (ATTI) process, the FIGS-BD student ranks concept interactions for a particular sample; the practitioner intervenes on the highest-ranked concepts, and the corrected binary concept values are mapped back to the original concept representation for the CTT model.\",\"extracted\"],\"F00004\":[\"In the FIGS-BD distillation process, the original concept predictions are binarized using a threshold of >0, and the FIGS-BD student is distilled using the binary concepts and the teacher's target outputs.\",\"extracted\"],\"F00010\":[\"In traditional CBMs, predicted concepts are often logits, which are highly uninterpretable and bring unnecessary uncertainty to practitioners. A binary 'on' or 'off' representation alleviates this uncertainty and lack of interpretability.\",\"extracted\"],\"F00011\":[\"CBM predicted concepts can be binarized with either data-driven thresholds (minimizing distance between true concepts) or interpretable thresholds (>0).\",\"extracted\"],\"F00008\":[\"The FIGS-BD method modifies the original FIGS algorithm by restricting the maximum depth of the trees learned to maintain interpretability and introduces a multi-output variant to distill the soft-labels (target logits or probabilities) of CTT CBMs.\",\"extracted\"],\"F00009\":[\"The FIGS composition of a flexible yet upper-bounded number of trees and rules is inherently interpretable, allowing practitioners to understand predictions as a sum of interactions between concepts.\",\"extracted\"],\"F00012\":[\"Predicting targets from binary concepts constitutes learning a Boolean function f: {0,1}^d → R. All Boolean functions can be expressed as Fourier series, but learning this Fourier series exactly requires exponential samples and time. FIGS-BD instead greedily approximates f by constructing a sum of shallow trees.\",\"extracted\"],\"F00027\":[\"In an ablation comparing CBM FIGS + FIGS ATTI vs CBM Linear + Linear ATTI on CUB and TravelingBirds, the FIGS-BD CTT model quickly surpasses the linear model with practitioner interventions. In as few as 3 interaction interventions for CUB and 1 for TravelingBirds, the FIGS-BD CTTs outperform linear CTTs.\",\"extracted\"],\"F00037\":[\"The source (S007, L45, L59) states that FIGS-BD 'greedily approximates f by constructing a sum of shallow trees' and that the composition is 'a flexible, yet upper bounded, number of trees and rules,' but does not provide: (i) the formal mathematical expression of the prediction function (e.g., f(x) = Σ_i T_i(x) with explicit tree structure), (ii) the specific greedy selection criterion (e.g., residual minimization, gain-based splitting), (iii) the specific numerical depth bound, or (iv) the architecture/loss of the multi-output variant. These details are referenced but not elaborated in the supplied sections.\",\"boundary\"],\"F00038\":[\"The source presents two alternative binarization strategies for CBM predicted concepts: (1) data-driven thresholds that minimize the distance between true concepts, and (2) a fixed interpretable threshold of >0. Both are used as inputs to the FIGS-BD distillation pipeline alongside the teacher's predicted target logits. The source does not state a formal relationship between the two (e.g., whether one is a special case of the other, or whether they are applied in different experimental settings).\",\"extracted\"],\"F00045\":[\"F00026 establishes that Random selection 'eventually approaches or slightly exceeds FIGS at high intervention budgets' but provides no specific budget threshold at which the gap closes. The FIGS advantage over Random is therefore a low-budget efficiency gain (fewer interventions to reach a target accuracy), not a ceiling improvement. This substantially qualifies any claim of unconditional 'superiority' of FIGS ATTI over Random: at sufficiently large budgets, Random achieves equivalent or better outcomes. The practical significance depends on the intervention budget constraint, which the paper does not explicitly define as a decision criterion.\",\"boundary\"],\"F00048\":[\"The paper presents both binarization strategies as available options (L47: 'data-driven (minimize distance between true concepts) or interpretable (>0) thresholds') but does not specify which was actually used in the reported experiments, provides no ablation or experimental comparison between them, and offers no sensitivity analysis or justification for preferring one over the other. The results in Table 1 (S009) report FIGS-BD performance without indicating which threshold was applied.\",\"boundary\"]},\"questions\":{\"Q0003\":[\"The distillation process binarizes concept predictions using a threshold of >0 (line 30), and after intervention the corrected binary values are 'mapped back to the original concept representation for the CTT model' (line 31). What is the specific mapping function from the binary space back to the original continuous concept space, and how does this mapping affect the fidelity of the intervened prediction compared to directly modifying the original concept values?\",\"open\",\"\"]},\"assessments\":{},\"source\":{\"S007\":\"[L43] ## 3. FIGS Binary Distillation – FIGS-BD\\n[L44] \\n[L45] We utilize the Fast Interpretable Greedy Sum-Trees (FIGS) algorithm (?) to distill the CTT CBMs. We modify the original FIGS algorithm by restricting the maximum depth of the trees learned to maintain interpretability and introduce a multi-output variant to distill the soft-labels (i.e. target logits or probabilities) of CTT CBMs. The FIGS composition of a flexible, yet upper bounded, number of trees and “rules” is inherently interpretable, and practitioners can thus understand predictions made by the (CTT) CBM (and the FIGS student model) as a sum of interactions between concepts.\\n[L46] \\n[L47] In traditional CBMs, predicted concepts are often logits, which are highly uninterpretable and bring about unnecessary uncertainty to practitioners. An “on” or “off” binary representation of concepts alleviates this uncertainty and lack of interpretability. Thus, we binarize CBM predicted concepts with data-driven (minimize distance between true concepts) or interpretable ($>0$) thresholds, and distill the CTT CBM using these binary concepts, (teacher) predicted target logits, and FIGS, which we call FIGS-BD.\\n[L48] \\n[L49] **Figure 2.** Effectiveness of adaptive test-time interventions for different concept-to-target models. Note the $x$-axis enumerates the number of *interactions* (of at most 3 concepts) intervened on.\\n[L50] \\n[L51] The figure contains two test accuracy plots for CUB and TravelingBirds. The horizontal axis is the number of interactions intervened on (0–30), and the vertical axis is test accuracy (%). It compares two configurations: CBM FIGS + FIGS ATTI and CBM Linear + Linear ATTI. The FIGS configuration begins with lower accuracy, but surpasses the linear configuration after a small number of interventions and achieves substantially higher accuracy as interventions accumulate.\\n[L52] \\n[L53] **Why FIGS?** Predicting targets from binary concepts constitutes learning a Boolean function\\n[L54] \\n[L55] $$\\n[L56] f:\\\\{0,1\\\\}^{d}\\\\rightarrow\\\\mathbb{R}.\\n[L57] $$\\n[L58] \\n[L59] All Boolean functions can be expressed as Fourier series (Spiro, 2016). Learning this Fourier series exactly requires exponential samples and time; FIGS-BD instead greedily approximates $f$ by constructing a sum of shallow trees.\\n[L60] \"},\"proposals\":{\"0\":{\"kind\":\"not_found\",\"text\":\"S007 (L43–L60) does not specify the mapping function from binary concept values back to the original continuous concept representation. The section describes only the forward direction (continuous → binary via thresholding at L47) and the distillation of the CTT CBM using binary concepts and teacher logits. No inverse mapping, reconstruction rule, or interpolation scheme is stated anywhere in the section.\",\"refs\":[\"F00005\",\"F00004\"],\"lines\":[{\"a\":43,\"b\":60}]},\"1\":{\"kind\":\"partial_answer\",\"text\":\"The existence of a mapping from corrected binary values back to the original continuous concept representation is confirmed (F00005), but S007 does not specify its functional form. The section only describes the forward binarization step (threshold >0 or data-driven, L47) and the distillation objective. No inverse mapping, class-conditional mean, or other reconstruction rule is stated. The question of how this mapping affects prediction fidelity relative to directly modifying continuous values therefore cannot be answered from S007 alone.\",\"refs\":[\"F00005\",\"F00004\",\"F00011\",\"Q0003\"],\"lines\":[{\"a\":47,\"b\":47}],\"q\":\"Q0003\"}}}"
+    }
+  ],
+  "schema": "Review",
+  "schema_json": {
+    "$defs": {
+      "Check": {
+        "additionalProperties": false,
+        "properties": {
+          "i": {
+            "title": "I",
+            "type": "integer"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "i",
+          "ok",
+          "reason"
+        ],
+        "title": "Check",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "checks": {
+        "items": {
+          "$ref": "#/$defs/Check"
+        },
+        "title": "Checks",
+        "type": "array"
+      }
+    },
+    "required": [
+      "checks"
+    ],
+    "title": "Review",
+    "type": "object"
+  },
+  "model": {
+    "model": "qwen/qwen3.8-27b",
+    "max_tokens": 6000,
+    "temperature": 0.0,
+    "response_mode": "json_schema",
+    "extra_body": {
+      "reasoning": {
+        "effort": "low"
+      }
+    }
+  },
+  "at": "2026-11-29T06:28:59.296103+00:00",
+  "status": "success",
+  "raw": {
+    "id": "gen-1795933739-V660bAwlGEPJ7cQaGDMA",
+    "choices": [
+      {
+        "finish_reason": "stop",
+        "index": 0,
+        "logprobs": null,
+        "message": {
+          "content": "{\"checks\": [{\"i\": 0, \"ok\": true, \"reason\": \"The not_found is correctly scoped to S007 L43–L60. The source section describes only the forward binarization step (L47: thresholding) and the distillation objective (L45, L53–L59), but contains no inverse mapping, reconstruction rule, or interpolation scheme from binary back to continuous concept space. F00005 confirms the mapping exists (in another section) but S007 does not specify its functional form, making the not_found accurate for this scope.\"}, {\"i\": 1, \"ok\": true, \"reason\": \"The partial_answer correctly identifies that F00005 confirms the existence of a mapping from corrected binary values back to the original concept representation, while S007 (L47) only describes the forward binarization step and distillation objective. It accurately states that the specific functional form and the fidelity comparison relative to directly modifying continuous values cannot be determined from S007 alone. The refs (F00005, F00004, F00011) and line scope (L47) are appropriate, and the declared incompleteness is justified.\"}]}",
+          "refusal": null,
+          "role": "assistant",
+          "annotations": null,
+          "audio": null,
+          "function_call": null,
+          "tool_calls": null,
+          "reasoning": "Let me analyze each proposal against the source and facts.\n\n**Proposal 0 (not_found):**\n- Claims: S007 (L43–L60) does not specify the mapping function from binary concept values back to the original continuous concept representation.\n- The section describes only the forward direction (continuous → binary via thresholding at L47) and the distillation of the CTT CBM using binary concepts and teacher logits.\n- No inverse mapping, reconstruction rule, or interpolation scheme is stated anywhere in the section.\n\nLet me check the source S007 (L43-L60):\n- L45: Describes modifying FIGS algorithm, restricting max depth, multi-output variant\n- L47: Describes binarizing CBM predicted concepts with data-driven or interpretable (>0) thresholds, and distilling the CTT CBM using these binary concepts, (teacher) predicted target logits, and FIGS\n- L53-L59: Describes the Boolean function f: {0,1}^d → R, Fourier series, and greedy approximation\n\nThe source indeed does not specify a mapping function from binary back to continuous. The forward direction is described (binarization), but no inverse mapping is stated. This is a valid not_found scoped to S007 L43-L60.\n\nHowever, I need to check: F00005 says \"the corrected binary concept values are mapped back to the original concept representation for the CTT model.\" This is from a different source section (not S007). The proposal is scoped to S007, and S007 indeed doesn't specify this mapping. The not_found is correctly scoped.\n\nWait, but F00005 is listed as a ref. F00005 states that the mapping exists (\"mapped back to the original concept representation for the CTT model\"). The proposal says S007 doesn't specify the mapping function. This is consistent - the mapping is mentioned to exist (in another section) but S007 doesn't specify its functional form.\n\nThe not_found is correctly scoped to S007 L43-L60. The source section indeed doesn't contain any inverse mapping specification. This is a valid not_found.\n\n**Proposal 1 (partial_answer):**\n- Claims: The existence of a mapping from corrected binary values back to the original continuous concept representation is confirmed (F00005), but S007 does not specify its functional form.\n- The section only describes the forward binarization step (threshold >0 or data-driven, L47) and the distillation objective.\n- No inverse mapping, class-conditional mean, or other reconstruction rule is stated.\n- The question of how this mapping affects prediction fidelity relative to directly modifying continuous values therefore cannot be answered from S007 alone.\n\nThis is a partial_answer to Q0003. Let me check:\n- Q0003 asks: \"What is the specific mapping function from the binary space back to the original continuous concept space, and how does this mapping affect the fidelity of the intervened prediction compared to directly modifying the original concept values?\"\n- The proposal confirms the mapping exists (from F00005) but states S007 doesn't specify its functional form.\n- It correctly identifies that the question cannot be fully answered from S007 alone.\n\nThis is a valid partial_answer - it addresses part of the question (confirming existence of the mapping) while correctly noting that the specific functional form and fidelity comparison cannot be determined from the available source.\n\nLet me verify the refs:\n- F00005: \"the corrected binary concept values are mapped back to the original concept representation for the CTT model\" - confirms existence\n- F00004: \"the original concept predictions are binarized using a threshold of >0, and the FIGS-BD student is distilled using the binary concepts and the teacher's target outputs\" - confirms forward direction\n- F00011: \"CBM predicted concepts can be binarized with either data-driven thresholds (minimizing distance between true concepts) or interpretable thresholds (>0)\" - confirms binarization strategies\n- Q0003: the question itself\n\nThe lines reference is L47-L47, which is where the binarization is described. This is appropriate.\n\nBoth proposals seem valid. Let me finalize my assessment.\n\nProposal 0: ok = true. The not_found is correctly scoped to S007 L43-L60, and the source section indeed does not specify any inverse mapping function. The forward direction (binarization) is described but no reconstruction rule is stated.\n\nProposal 1: ok = true. The partial_answer correctly identifies what is known (mapping exists per F00005) and what is not specified in S007 (functional form, fidelity comparison). It appropriately scopes the limitation to S007.\n",
+          "reasoning_details": [
+            {
+              "type": "reasoning.text",
+              "text": "Let me analyze each proposal against the source and facts.\n\n**Proposal 0 (not_found):**\n- Claims: S007 (L43–L60) does not specify the mapping function from binary concept values back to the original continuous concept representation.\n- The section describes only the forward direction (continuous → binary via thresholding at L47) and the distillation of the CTT CBM using binary concepts and teacher logits.\n- No inverse mapping, reconstruction rule, or interpolation scheme is stated anywhere in the section.\n\nLet me check the source S007 (L43-L60):\n- L45: Describes modifying FIGS algorithm, restricting max depth, multi-output variant\n- L47: Describes binarizing CBM predicted concepts with data-driven or interpretable (>0) thresholds, and distilling the CTT CBM using these binary concepts, (teacher) predicted target logits, and FIGS\n- L53-L59: Describes the Boolean function f: {0,1}^d → R, Fourier series, and greedy approximation\n\nThe source indeed does not specify a mapping function from binary back to continuous. The forward direction is described (binarization), but no inverse mapping is stated. This is a valid not_found scoped to S007 L43-L60.\n\nHowever, I need to check: F00005 says \"the corrected binary concept values are mapped back to the original concept representation for the CTT model.\" This is from a different source section (not S007). The proposal is scoped to S007, and S007 indeed doesn't specify this mapping. The not_found is correctly scoped.\n\nWait, but F00005 is listed as a ref. F00005 states that the mapping exists (\"mapped back to the original concept representation for the CTT model\"). The proposal says S007 doesn't specify the mapping function. This is consistent - the mapping is mentioned to exist (in another section) but S007 doesn't specify its functional form.\n\nThe not_found is correctly scoped to S007 L43-L60. The source section indeed doesn't contain any inverse mapping specification. This is a valid not_found.\n\n**Proposal 1 (partial_answer):**\n- Claims: The existence of a mapping from corrected binary values back to the original continuous concept representation is confirmed (F00005), but S007 does not specify its functional form.\n- The section only describes the forward binarization step (threshold >0 or data-driven, L47) and the distillation objective.\n- No inverse mapping, class-conditional mean, or other reconstruction rule is stated.\n- The question of how this mapping affects prediction fidelity relative to directly modifying continuous values therefore cannot be answered from S007 alone.\n\nThis is a partial_answer to Q0003. Let me check:\n- Q0003 asks: \"What is the specific mapping function from the binary space back to the original continuous concept space, and how does this mapping affect the fidelity of the intervened prediction compared to directly modifying the original concept values?\"\n- The proposal confirms the mapping exists (from F00005) but states S007 doesn't specify its functional form.\n- It correctly identifies that the question cannot be fully answered from S007 alone.\n\nThis is a valid partial_answer - it addresses part of the question (confirming existence of the mapping) while correctly noting that the specific functional form and fidelity comparison cannot be determined from the available source.\n\nLet me verify the refs:\n- F00005: \"the corrected binary concept values are mapped back to the original concept representation for the CTT model\" - confirms existence\n- F00004: \"the original concept predictions are binarized using a threshold of >0, and the FIGS-BD student is distilled using the binary concepts and the teacher's target outputs\" - confirms forward direction\n- F00011: \"CBM predicted concepts can be binarized with either data-driven thresholds (minimizing distance between true concepts) or interpretable thresholds (>0)\" - confirms binarization strategies\n- Q0003: the question itself\n\nThe lines reference is L47-L47, which is where the binarization is described. This is appropriate.\n\nBoth proposals seem valid. Let me finalize my assessment.\n\nProposal 0: ok = true. The not_found is correctly scoped to S007 L43-L60, and the source section indeed does not specify any inverse mapping function. The forward direction (binarization) is described but no reconstruction rule is stated.\n\nProposal 1: ok = true. The partial_answer correctly identifies what is known (mapping exists per F00005) and what is not specified in S007 (functional form, fidelity comparison). It appropriately scopes the limitation to S007.\n",
+              "format": "unknown",
+              "index": 0
+            }
+          ]
+        },
+        "native_finish_reason": "stop"
+      }
+    ],
+    "created": 1795933739,
+    "model": "qwen/qwen3.8-27b",
+    "object": "chat.completion",
+    "moderation": null,
+    "service_tier": null,
+    "system_fingerprint": "vllm-0.30.0-dp4-5fd20499",
+    "usage": {
+      "completion_tokens": 1335,
+      "prompt_tokens": 2701,
+      "total_tokens": 4036,
+      "completion_tokens_details": {
+        "accepted_prediction_tokens": null,
+        "audio_tokens": 0,
+        "reasoning_tokens": 1061,
+        "rejected_prediction_tokens": null,
+        "image_tokens": 0
+      },
+      "prompt_tokens_details": {
+        "audio_tokens": 0,
+        "cache_write_tokens": 0,
+        "cached_tokens": 704,
+        "video_tokens": 0
+      },
+      "cost": 0.002159586,
+      "is_byok": false,
+      "cost_details": {
+        "upstream_inference_cost": 0.002159586,
+        "upstream_inference_prompt_cost": 0.000290586,
+        "upstream_inference_completions_cost": 0.001869
+      }
+    },
+    "provider": "Tenstorrent"
+  },
+  "parsed": {
+    "checks": [
+      {
+        "i": 0,
+        "ok": true,
+        "reason": "The not_found is correctly scoped to S007 L43–L60. The source section describes only the forward binarization step (L47: thresholding) and the distillation objective (L45, L53–L59), but contains no inverse mapping, reconstruction rule, or interpolation scheme from binary back to continuous concept space. F00005 confirms the mapping exists (in another section) but S007 does not specify its functional form, making the not_found accurate for this scope."
+      },
+      {
+        "i": 1,
+        "ok": true,
+        "reason": "The partial_answer correctly identifies that F00005 confirms the existence of a mapping from corrected binary values back to the original concept representation, while S007 (L47) only describes the forward binarization step and distillation objective. It accurately states that the specific functional form and the fidelity comparison relative to directly modifying continuous values cannot be determined from S007 alone. The refs (F00005, F00004, F00011) and line scope (L47) are appropriate, and the declared incompleteness is justified."
+      }
+    ]
+  },
+  "error": null,
+  "duration_seconds": 8.035
+}

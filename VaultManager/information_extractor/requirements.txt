@@ -1,0 +1,6 @@
+openai>=1.66,<3
+pydantic>=2.7,<3
+python-dotenv>=1,<2
+jupyter>=1
+markdown-it-py>=3,<5
+pytest>=8,<10

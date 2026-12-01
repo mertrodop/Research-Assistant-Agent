@@ -1,0 +1,125 @@
+{
+  "before_chars": 36489,
+  "after_chars": 34580,
+  "limit_chars": 45000,
+  "trigger_chars": 36000,
+  "fifo_chars": 42750,
+  "target_chars": 31499,
+  "triggered": true,
+  "events": [
+    {
+      "strategy": "empty_metadata",
+      "ids": [
+        "Q0004.searched",
+        "Q0006.searched",
+        "Q0011.searched",
+        "Q0015.searched",
+        "Q0017.searched",
+        "Q0019.searched",
+        "Q0023.searched",
+        "R002_T02.sections",
+        "R003_T01.sections",
+        "R003_T02.sections"
+      ],
+      "before_chars": 36489,
+      "after_chars": 36349
+    },
+    {
+      "strategy": "priority_question",
+      "ids": [
+        "Q0007"
+      ],
+      "before_chars": 36349,
+      "after_chars": 36172
+    },
+    {
+      "strategy": "priority_question",
+      "ids": [
+        "Q0008"
+      ],
+      "before_chars": 36172,
+      "after_chars": 35995
+    },
+    {
+      "strategy": "priority_question",
+      "ids": [
+        "Q0009"
+      ],
+      "before_chars": 35995,
+      "after_chars": 35818
+    },
+    {
+      "strategy": "priority_question",
+      "ids": [
+        "Q0010"
+      ],
+      "before_chars": 35818,
+      "after_chars": 35641
+    },
+    {
+      "strategy": "priority_question",
+      "ids": [
+        "Q0012"
+      ],
+      "before_chars": 35641,
+      "after_chars": 35464
+    },
+    {
+      "strategy": "priority_question",
+      "ids": [
+        "Q0013"
+      ],
+      "before_chars": 35464,
+      "after_chars": 35287
+    },
+    {
+      "strategy": "priority_question",
+      "ids": [
+        "Q0014"
+      ],
+      "before_chars": 35287,
+      "after_chars": 35110
+    },
+    {
+      "strategy": "priority_question",
+      "ids": [
+        "Q0018"
+      ],
+      "before_chars": 35110,
+      "after_chars": 34933
+    },
+    {
+      "strategy": "priority_question",
+      "ids": [
+        "Q0021"
+      ],
+      "before_chars": 34933,
+      "after_chars": 34756
+    },
+    {
+      "strategy": "priority_question",
+      "ids": [
+        "Q0022"
+      ],
+      "before_chars": 34756,
+      "after_chars": 34580
+    }
+  ],
+  "evicted_fact_ids": [],
+  "persistent_memory_modified": false,
+  "evicted_question_ids": [
+    "Q0007",
+    "Q0008",
+    "Q0009",
+    "Q0010",
+    "Q0012",
+    "Q0013",
+    "Q0014",
+    "Q0018",
+    "Q0021",
+    "Q0022"
+  ],
+  "evicted_plan_instances": [],
+  "target_met": false,
+  "fits": true
+}

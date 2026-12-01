@@ -1,0 +1,16 @@
+{
+  "before_chars": 27172,
+  "after_chars": 27172,
+  "limit_chars": 45000,
+  "trigger_chars": 36000,
+  "fifo_chars": 42750,
+  "target_chars": 31499,
+  "triggered": false,
+  "events": [],
+  "evicted_fact_ids": [],
+  "persistent_memory_modified": false,
+  "evicted_question_ids": [],
+  "evicted_plan_instances": [],
+  "target_met": true,
+  "fits": true
+}

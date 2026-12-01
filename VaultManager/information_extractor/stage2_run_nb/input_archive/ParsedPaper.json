@@ -1,0 +1,1108 @@
+{
+  "schema_version": "stage0-debug-1.0",
+  "source": {
+    "path": "/Users/emretuygan/Desktop/Research_agent_shared/VaultManager/research_agent_v4 2/FIGS-BD.md",
+    "sha256": "b980864d727aac686fbce1f59fa6f96cade769cab3290b34f1ab8ddcfdc04ed6",
+    "line_count": 124,
+    "character_count": 19447
+  },
+  "metadata": {
+    "title": "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+    "title_source_line": 1,
+    "authors_candidate": [
+      "Matthew Shen\\*",
+      "Aliyah R. Hsu\\*",
+      "Abhineet Agarwal",
+      "and Bin Yu"
+    ],
+    "authors_source_line": 3,
+    "doi": null,
+    "abstract_raw": "Concept bottleneck models (CBM) aim to improve model interpretability by predicting human level “concepts” in a bottleneck within a deep learning model architecture. However, how the predicted concepts are used in predicting the target still either remains black-box or is simplified to maintain interpretability at the cost of prediction performance. We propose to use Fast Interpretable Greedy Sum-Trees (FIGS) to obtain Binary Distillation (BD). This new method, called FIGS-BD, distills a binary-augmented concept-to-target portion of the CBM into an interpretable tree-based model, while maintaining the competitive prediction performance of the CBM teacher. FIGS-BD can be used in downstream tasks to explain and decompose CBM predictions into interpretable binary-concept-interaction attributions and guide adaptive test-time intervention. Across 4 datasets, we demonstrate that our adaptive test-time intervention identifies key concepts that significantly improve performance for realistic human-in-the-loop settings that only allow for limited concept interventions. All code is made available on Github.\n\nCode: https://github.com/mattyshen/adaptiveTTI"
+  },
+  "sections": [
+    {
+      "section_id": "S001",
+      "title": "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+      "level": 1,
+      "parent_id": null,
+      "child_ids": [
+        "S002",
+        "S003",
+        "S004",
+        "S007",
+        "S008",
+        "S009",
+        "S010",
+        "S011",
+        "S012"
+      ],
+      "line_start": 1,
+      "local_end": 13,
+      "subtree_end": 124,
+      "kind": "body",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models"
+      ]
+    },
+    {
+      "section_id": "S002",
+      "title": "Abstract",
+      "level": 2,
+      "parent_id": "S001",
+      "child_ids": [],
+      "line_start": 14,
+      "local_end": 19,
+      "subtree_end": 19,
+      "kind": "abstract",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "Abstract"
+      ]
+    },
+    {
+      "section_id": "S003",
+      "title": "1. Introduction",
+      "level": 2,
+      "parent_id": "S001",
+      "child_ids": [],
+      "line_start": 20,
+      "local_end": 32,
+      "subtree_end": 32,
+      "kind": "body",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "1. Introduction"
+      ]
+    },
+    {
+      "section_id": "S004",
+      "title": "2. Related Work",
+      "level": 2,
+      "parent_id": "S001",
+      "child_ids": [
+        "S005",
+        "S006"
+      ],
+      "line_start": 33,
+      "local_end": 34,
+      "subtree_end": 42,
+      "kind": "body",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "2. Related Work"
+      ]
+    },
+    {
+      "section_id": "S005",
+      "title": "2.1 Concept Models",
+      "level": 3,
+      "parent_id": "S004",
+      "child_ids": [],
+      "line_start": 35,
+      "local_end": 38,
+      "subtree_end": 38,
+      "kind": "body",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "2. Related Work",
+        "2.1 Concept Models"
+      ]
+    },
+    {
+      "section_id": "S006",
+      "title": "2.2 Knowledge and Model Distillation",
+      "level": 3,
+      "parent_id": "S004",
+      "child_ids": [],
+      "line_start": 39,
+      "local_end": 42,
+      "subtree_end": 42,
+      "kind": "body",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "2. Related Work",
+        "2.2 Knowledge and Model Distillation"
+      ]
+    },
+    {
+      "section_id": "S007",
+      "title": "3. FIGS Binary Distillation – FIGS-BD",
+      "level": 2,
+      "parent_id": "S001",
+      "child_ids": [],
+      "line_start": 43,
+      "local_end": 60,
+      "subtree_end": 60,
+      "kind": "body",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "3. FIGS Binary Distillation – FIGS-BD"
+      ]
+    },
+    {
+      "section_id": "S008",
+      "title": "4. Datasets and Teacher Models",
+      "level": 2,
+      "parent_id": "S001",
+      "child_ids": [],
+      "line_start": 61,
+      "local_end": 66,
+      "subtree_end": 66,
+      "kind": "body",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "4. Datasets and Teacher Models"
+      ]
+    },
+    {
+      "section_id": "S009",
+      "title": "5. Distillation and Prediction Performance",
+      "level": 2,
+      "parent_id": "S001",
+      "child_ids": [],
+      "line_start": 67,
+      "local_end": 83,
+      "subtree_end": 83,
+      "kind": "body",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "5. Distillation and Prediction Performance"
+      ]
+    },
+    {
+      "section_id": "S010",
+      "title": "6. Adaptive Test-Time Intervention Using FIGS-BD",
+      "level": 2,
+      "parent_id": "S001",
+      "child_ids": [],
+      "line_start": 84,
+      "local_end": 117,
+      "subtree_end": 117,
+      "kind": "body",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "6. Adaptive Test-Time Intervention Using FIGS-BD"
+      ]
+    },
+    {
+      "section_id": "S011",
+      "title": "7. Conclusion",
+      "level": 2,
+      "parent_id": "S001",
+      "child_ids": [],
+      "line_start": 118,
+      "local_end": 121,
+      "subtree_end": 121,
+      "kind": "body",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "7. Conclusion"
+      ]
+    },
+    {
+      "section_id": "S012",
+      "title": "Acknowledgements",
+      "level": 2,
+      "parent_id": "S001",
+      "child_ids": [],
+      "line_start": 122,
+      "local_end": 124,
+      "subtree_end": 124,
+      "kind": "body",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "Acknowledgements"
+      ]
+    }
+  ],
+  "blocks": [
+    {
+      "block_id": "B001",
+      "kind": "heading",
+      "line_start": 1,
+      "line_end": 1,
+      "section_id": "S001",
+      "source_hash": "2c7133b13cb6e809"
+    },
+    {
+      "block_id": "B002",
+      "kind": "paragraph",
+      "line_start": 3,
+      "line_end": 7,
+      "section_id": "S001",
+      "source_hash": "2dece7e3e6643622"
+    },
+    {
+      "block_id": "B003",
+      "kind": "paragraph",
+      "line_start": 9,
+      "line_end": 9,
+      "section_id": "S001",
+      "source_hash": "2b348e3e1208a62a"
+    },
+    {
+      "block_id": "B004",
+      "kind": "paragraph",
+      "line_start": 11,
+      "line_end": 12,
+      "section_id": "S001",
+      "source_hash": "42ff5b9b1f329411"
+    },
+    {
+      "block_id": "B005",
+      "kind": "heading",
+      "line_start": 14,
+      "line_end": 14,
+      "section_id": "S002",
+      "source_hash": "9fa0e2af32304793"
+    },
+    {
+      "block_id": "B006",
+      "kind": "paragraph",
+      "line_start": 16,
+      "line_end": 16,
+      "section_id": "S002",
+      "source_hash": "d7e0f4e197736187"
+    },
+    {
+      "block_id": "B007",
+      "kind": "paragraph",
+      "line_start": 18,
+      "line_end": 18,
+      "section_id": "S002",
+      "source_hash": "744834dd682309f3"
+    },
+    {
+      "block_id": "B008",
+      "kind": "heading",
+      "line_start": 20,
+      "line_end": 20,
+      "section_id": "S003",
+      "source_hash": "30f1f2fd1ab8ece4"
+    },
+    {
+      "block_id": "B009",
+      "kind": "paragraph",
+      "line_start": 22,
+      "line_end": 22,
+      "section_id": "S003",
+      "source_hash": "f2fd8cba3ffc1540"
+    },
+    {
+      "block_id": "B010",
+      "kind": "paragraph",
+      "line_start": 24,
+      "line_end": 24,
+      "section_id": "S003",
+      "source_hash": "a9947391b14202d3"
+    },
+    {
+      "block_id": "B011",
+      "kind": "paragraph",
+      "line_start": 26,
+      "line_end": 26,
+      "section_id": "S003",
+      "source_hash": "e5cb7434c1aaf3b4"
+    },
+    {
+      "block_id": "B012",
+      "kind": "paragraph",
+      "line_start": 28,
+      "line_end": 28,
+      "section_id": "S003",
+      "source_hash": "740d9855b9f7ccd6"
+    },
+    {
+      "block_id": "B013",
+      "kind": "list",
+      "line_start": 30,
+      "line_end": 32,
+      "section_id": "S003",
+      "source_hash": "953238929ac17655"
+    },
+    {
+      "block_id": "B014",
+      "kind": "heading",
+      "line_start": 33,
+      "line_end": 33,
+      "section_id": "S004",
+      "source_hash": "d8b7dec7db555d86"
+    },
+    {
+      "block_id": "B015",
+      "kind": "heading",
+      "line_start": 35,
+      "line_end": 35,
+      "section_id": "S005",
+      "source_hash": "003ddd161126483d"
+    },
+    {
+      "block_id": "B016",
+      "kind": "paragraph",
+      "line_start": 37,
+      "line_end": 37,
+      "section_id": "S005",
+      "source_hash": "08e0091f552c3b27"
+    },
+    {
+      "block_id": "B017",
+      "kind": "heading",
+      "line_start": 39,
+      "line_end": 39,
+      "section_id": "S006",
+      "source_hash": "0eff4fd149e912c7"
+    },
+    {
+      "block_id": "B018",
+      "kind": "paragraph",
+      "line_start": 41,
+      "line_end": 41,
+      "section_id": "S006",
+      "source_hash": "86996312553277ac"
+    },
+    {
+      "block_id": "B019",
+      "kind": "heading",
+      "line_start": 43,
+      "line_end": 43,
+      "section_id": "S007",
+      "source_hash": "874108838b4bdb79"
+    },
+    {
+      "block_id": "B020",
+      "kind": "paragraph",
+      "line_start": 45,
+      "line_end": 45,
+      "section_id": "S007",
+      "source_hash": "442c33a5f25a3e0a"
+    },
+    {
+      "block_id": "B021",
+      "kind": "paragraph",
+      "line_start": 47,
+      "line_end": 47,
+      "section_id": "S007",
+      "source_hash": "9d71ab623259dc5e"
+    },
+    {
+      "block_id": "B022",
+      "kind": "paragraph",
+      "line_start": 49,
+      "line_end": 49,
+      "section_id": "S007",
+      "source_hash": "3676e4e0f8ed2193"
+    },
+    {
+      "block_id": "B023",
+      "kind": "paragraph",
+      "line_start": 51,
+      "line_end": 51,
+      "section_id": "S007",
+      "source_hash": "91b71a91be306aab"
+    },
+    {
+      "block_id": "B024",
+      "kind": "paragraph",
+      "line_start": 53,
+      "line_end": 53,
+      "section_id": "S007",
+      "source_hash": "10322bae000b5274"
+    },
+    {
+      "block_id": "B025",
+      "kind": "paragraph",
+      "line_start": 55,
+      "line_end": 57,
+      "section_id": "S007",
+      "source_hash": "002bde716f1226c1"
+    },
+    {
+      "block_id": "B026",
+      "kind": "paragraph",
+      "line_start": 59,
+      "line_end": 59,
+      "section_id": "S007",
+      "source_hash": "81e215fab9c6715c"
+    },
+    {
+      "block_id": "B027",
+      "kind": "heading",
+      "line_start": 61,
+      "line_end": 61,
+      "section_id": "S008",
+      "source_hash": "3ff001bfab815cec"
+    },
+    {
+      "block_id": "B028",
+      "kind": "paragraph",
+      "line_start": 63,
+      "line_end": 63,
+      "section_id": "S008",
+      "source_hash": "ba938f32522ea860"
+    },
+    {
+      "block_id": "B029",
+      "kind": "paragraph",
+      "line_start": 65,
+      "line_end": 65,
+      "section_id": "S008",
+      "source_hash": "f4cbdb92b12d5e39"
+    },
+    {
+      "block_id": "B030",
+      "kind": "heading",
+      "line_start": 67,
+      "line_end": 67,
+      "section_id": "S009",
+      "source_hash": "8fa244813ff2f980"
+    },
+    {
+      "block_id": "B031",
+      "kind": "paragraph",
+      "line_start": 69,
+      "line_end": 69,
+      "section_id": "S009",
+      "source_hash": "cfeb67c4bbb5eee4"
+    },
+    {
+      "block_id": "B032",
+      "kind": "paragraph",
+      "line_start": 71,
+      "line_end": 71,
+      "section_id": "S009",
+      "source_hash": "995f1f74abf22a6f"
+    },
+    {
+      "block_id": "B033",
+      "kind": "table",
+      "line_start": 73,
+      "line_end": 82,
+      "section_id": "S009",
+      "source_hash": "9856f074e1dee71c"
+    },
+    {
+      "block_id": "B034",
+      "kind": "heading",
+      "line_start": 84,
+      "line_end": 84,
+      "section_id": "S010",
+      "source_hash": "6c090508ffa92aca"
+    },
+    {
+      "block_id": "B035",
+      "kind": "paragraph",
+      "line_start": 86,
+      "line_end": 86,
+      "section_id": "S010",
+      "source_hash": "5e7d3937ec37aaf1"
+    },
+    {
+      "block_id": "B036",
+      "kind": "paragraph",
+      "line_start": 88,
+      "line_end": 88,
+      "section_id": "S010",
+      "source_hash": "b4907c0bf8a3be32"
+    },
+    {
+      "block_id": "B037",
+      "kind": "paragraph",
+      "line_start": 90,
+      "line_end": 90,
+      "section_id": "S010",
+      "source_hash": "7fecd6e7fc66b808"
+    },
+    {
+      "block_id": "B038",
+      "kind": "paragraph",
+      "line_start": 92,
+      "line_end": 92,
+      "section_id": "S010",
+      "source_hash": "275ff764500796f6"
+    },
+    {
+      "block_id": "B039",
+      "kind": "paragraph",
+      "line_start": 94,
+      "line_end": 94,
+      "section_id": "S010",
+      "source_hash": "efdda0e01078f113"
+    },
+    {
+      "block_id": "B040",
+      "kind": "paragraph",
+      "line_start": 96,
+      "line_end": 96,
+      "section_id": "S010",
+      "source_hash": "165aafcf1b5cd581"
+    },
+    {
+      "block_id": "B041",
+      "kind": "paragraph",
+      "line_start": 98,
+      "line_end": 98,
+      "section_id": "S010",
+      "source_hash": "39f1540e376c98dd"
+    },
+    {
+      "block_id": "B042",
+      "kind": "paragraph",
+      "line_start": 100,
+      "line_end": 100,
+      "section_id": "S010",
+      "source_hash": "44425201e71b41f4"
+    },
+    {
+      "block_id": "B043",
+      "kind": "table",
+      "line_start": 102,
+      "line_end": 106,
+      "section_id": "S010",
+      "source_hash": "987eaf322a63ce0c"
+    },
+    {
+      "block_id": "B044",
+      "kind": "paragraph",
+      "line_start": 108,
+      "line_end": 108,
+      "section_id": "S010",
+      "source_hash": "5872f292a2741209"
+    },
+    {
+      "block_id": "B045",
+      "kind": "paragraph",
+      "line_start": 110,
+      "line_end": 110,
+      "section_id": "S010",
+      "source_hash": "cfa9466d661fe7e9"
+    },
+    {
+      "block_id": "B046",
+      "kind": "paragraph",
+      "line_start": 112,
+      "line_end": 112,
+      "section_id": "S010",
+      "source_hash": "91ca50392b12b3ab"
+    },
+    {
+      "block_id": "B047",
+      "kind": "paragraph",
+      "line_start": 114,
+      "line_end": 114,
+      "section_id": "S010",
+      "source_hash": "f11ee8e8806ec99b"
+    },
+    {
+      "block_id": "B048",
+      "kind": "paragraph",
+      "line_start": 116,
+      "line_end": 116,
+      "section_id": "S010",
+      "source_hash": "faaa5303c5bf0bf5"
+    },
+    {
+      "block_id": "B049",
+      "kind": "heading",
+      "line_start": 118,
+      "line_end": 118,
+      "section_id": "S011",
+      "source_hash": "5ae9c5deb6fc0f0c"
+    },
+    {
+      "block_id": "B050",
+      "kind": "paragraph",
+      "line_start": 120,
+      "line_end": 120,
+      "section_id": "S011",
+      "source_hash": "538fc36d35e1c63f"
+    },
+    {
+      "block_id": "B051",
+      "kind": "heading",
+      "line_start": 122,
+      "line_end": 122,
+      "section_id": "S012",
+      "source_hash": "ba6baa4cef2c1ade"
+    },
+    {
+      "block_id": "B052",
+      "kind": "paragraph",
+      "line_start": 124,
+      "line_end": 124,
+      "section_id": "S012",
+      "source_hash": "dc549396332d33a9"
+    }
+  ],
+  "tables": [
+    {
+      "table_id": "TABLE_1",
+      "label": "1",
+      "caption": "Table 1. Best CBM/TBM test prediction performance with FIGS-BD and XGBoost student models across the 4 datasets.** “Teacher Pred” and “Student Pred” denote teacher and student test prediction performance, respectively.",
+      "caption_line": 71,
+      "block_id": "B033",
+      "section_id": "S009",
+      "line_start": 73,
+      "line_end": 82,
+      "headers": [
+        "Dataset",
+        "Teacher",
+        "Student",
+        "Teacher Pred",
+        "Student Pred"
+      ],
+      "rows": [
+        [
+          "CUB (Acc %)",
+          "CBM Linear",
+          "FIGS-BD",
+          "79.8",
+          "75.9"
+        ],
+        [
+          "CUB (Acc %)",
+          "–",
+          "XGBoost",
+          "–",
+          "75.9"
+        ],
+        [
+          "TravelingBirds (Acc %)",
+          "CBM Linear",
+          "FIGS-BD",
+          "51.8",
+          "47.9"
+        ],
+        [
+          "TravelingBirds (Acc %)",
+          "–",
+          "XGBoost",
+          "–",
+          "47.7"
+        ],
+        [
+          "AGNews (Acc %)",
+          "TBM Transformer",
+          "FIGS-BD",
+          "89.6",
+          "88.8"
+        ],
+        [
+          "AGNews (Acc %)",
+          "–",
+          "XGBoost",
+          "–",
+          "88.0"
+        ],
+        [
+          "CEBaB (R-squared)",
+          "TBM Transformer",
+          "FIGS-BD",
+          "0.868",
+          "0.871"
+        ],
+        [
+          "CEBaB (R-squared)",
+          "–",
+          "XGBoost",
+          "–",
+          "0.877"
+        ]
+      ],
+      "n_data_rows": 8
+    },
+    {
+      "table_id": "TABLE_AUTO_002",
+      "label": null,
+      "caption": null,
+      "caption_line": null,
+      "block_id": "B043",
+      "section_id": "S010",
+      "line_start": 102,
+      "line_end": 106,
+      "headers": [
+        "Adaptive TTI strategy",
+        "Uncorrectable samples"
+      ],
+      "rows": [
+        [
+          "FIGS",
+          "3"
+        ],
+        [
+          "Linear",
+          "4"
+        ],
+        [
+          "Random",
+          "4"
+        ]
+      ],
+      "n_data_rows": 3
+    }
+  ],
+  "figures": [
+    {
+      "label": "1",
+      "caption": "Figure 1.** The CBM incorrectly identifies “long legs” in the image, perhaps due to the spurious correlations between water and long legged birds like seagulls. FIGS adaptive test-time intervention (ATTI) recommends a small number (2) of concepts based on a binarization of predicted concepts (including “long legs”) to intervene on, which results in the correct prediction.",
+      "caption_line": 26,
+      "section_id": "S003",
+      "figure_id": "FIG_1",
+      "asset_path": null,
+      "image_line": null,
+      "asset_status": "no_image_in_markdown"
+    },
+    {
+      "label": "2",
+      "caption": "Figure 2.** Effectiveness of adaptive test-time interventions for different concept-to-target models. Note the $x$-axis enumerates the number of *interactions* (of at most 3 concepts) intervened on.",
+      "caption_line": 49,
+      "section_id": "S007",
+      "figure_id": "FIG_2",
+      "asset_path": null,
+      "image_line": null,
+      "asset_status": "no_image_in_markdown"
+    },
+    {
+      "label": "3",
+      "caption": "Figure 3.** Performance of CBM linear with adaptive test-time interventions for concepts suggested by different CTT models. FIGS ATTI greatly out-performs Linear ATTI.",
+      "caption_line": 86,
+      "section_id": "S010",
+      "figure_id": "FIG_3",
+      "asset_path": null,
+      "image_line": null,
+      "asset_status": "no_image_in_markdown"
+    },
+    {
+      "label": "4",
+      "caption": "Figure 4.** Left: number of uncorrectable samples of each intervention method. Right: count of iterations of intervention needed of each method to flip a wrong prediction into a correct one.",
+      "caption_line": 98,
+      "section_id": "S010",
+      "figure_id": "FIG_4",
+      "asset_path": null,
+      "image_line": null,
+      "asset_status": "no_image_in_markdown"
+    }
+  ],
+  "unmatched_image_refs": [],
+  "equations": [
+    {
+      "equation_id": "EQ_AUTO_001",
+      "tag": null,
+      "delimiter": "dollars",
+      "line_start": 55,
+      "line_end": 57,
+      "section_id": "S007",
+      "latex": "f:\\{0,1\\}^{d}\\rightarrow\\mathbb{R}.",
+      "source_hash": "f88346614861fbf6"
+    }
+  ],
+  "bibliography": [],
+  "citations": [],
+  "crossrefs": [
+    {
+      "kind": "figure",
+      "label": "1",
+      "mention": "Figure 1",
+      "line": 24,
+      "section_id": "S003",
+      "object_id": "FIG_1",
+      "resolved": true
+    },
+    {
+      "kind": "table",
+      "label": "1",
+      "mention": "Table 1",
+      "line": 69,
+      "section_id": "S009",
+      "object_id": "TABLE_1",
+      "resolved": true
+    },
+    {
+      "kind": "figure",
+      "label": "3",
+      "mention": "Figure 3",
+      "line": 94,
+      "section_id": "S010",
+      "object_id": "FIG_3",
+      "resolved": true
+    },
+    {
+      "kind": "figure",
+      "label": "2",
+      "mention": "Figure 2",
+      "line": 96,
+      "section_id": "S010",
+      "object_id": "FIG_2",
+      "resolved": true
+    },
+    {
+      "kind": "figure",
+      "label": "4",
+      "mention": "Figure 4",
+      "line": 112,
+      "section_id": "S010",
+      "object_id": "FIG_4",
+      "resolved": true
+    }
+  ],
+  "chunks": [
+    {
+      "chunk_id": "CH001",
+      "section_id": "S001",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models"
+      ],
+      "line_start": 3,
+      "line_end": 12,
+      "block_ids": [
+        "B002",
+        "B003",
+        "B004"
+      ],
+      "estimated_tokens": 115,
+      "mandatory_reading": true,
+      "oversized": false,
+      "source_hash": "18acd07110d6f0fc"
+    },
+    {
+      "chunk_id": "CH002",
+      "section_id": "S002",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "Abstract"
+      ],
+      "line_start": 16,
+      "line_end": 18,
+      "block_ids": [
+        "B006",
+        "B007"
+      ],
+      "estimated_tokens": 212,
+      "mandatory_reading": true,
+      "oversized": false,
+      "source_hash": "6701f97ee882f969"
+    },
+    {
+      "chunk_id": "CH003",
+      "section_id": "S003",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "1. Introduction"
+      ],
+      "line_start": 22,
+      "line_end": 32,
+      "block_ids": [
+        "B009",
+        "B010",
+        "B011",
+        "B012",
+        "B013"
+      ],
+      "estimated_tokens": 630,
+      "mandatory_reading": true,
+      "oversized": false,
+      "source_hash": "e9c11de0d24c1060"
+    },
+    {
+      "chunk_id": "CH004",
+      "section_id": "S005",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "2. Related Work",
+        "2.1 Concept Models"
+      ],
+      "line_start": 37,
+      "line_end": 37,
+      "block_ids": [
+        "B016"
+      ],
+      "estimated_tokens": 186,
+      "mandatory_reading": true,
+      "oversized": false,
+      "source_hash": "08e0091f552c3b27"
+    },
+    {
+      "chunk_id": "CH005",
+      "section_id": "S006",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "2. Related Work",
+        "2.2 Knowledge and Model Distillation"
+      ],
+      "line_start": 41,
+      "line_end": 41,
+      "block_ids": [
+        "B018"
+      ],
+      "estimated_tokens": 86,
+      "mandatory_reading": true,
+      "oversized": false,
+      "source_hash": "86996312553277ac"
+    },
+    {
+      "chunk_id": "CH006",
+      "section_id": "S007",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "3. FIGS Binary Distillation – FIGS-BD"
+      ],
+      "line_start": 45,
+      "line_end": 59,
+      "block_ids": [
+        "B020",
+        "B021",
+        "B022",
+        "B023",
+        "B024",
+        "B025",
+        "B026"
+      ],
+      "estimated_tokens": 430,
+      "mandatory_reading": true,
+      "oversized": false,
+      "source_hash": "052ada170efbf958"
+    },
+    {
+      "chunk_id": "CH007",
+      "section_id": "S008",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "4. Datasets and Teacher Models"
+      ],
+      "line_start": 63,
+      "line_end": 65,
+      "block_ids": [
+        "B028",
+        "B029"
+      ],
+      "estimated_tokens": 258,
+      "mandatory_reading": true,
+      "oversized": false,
+      "source_hash": "cd9a634ee478dd01"
+    },
+    {
+      "chunk_id": "CH008",
+      "section_id": "S009",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "5. Distillation and Prediction Performance"
+      ],
+      "line_start": 69,
+      "line_end": 82,
+      "block_ids": [
+        "B031",
+        "B032",
+        "B033"
+      ],
+      "estimated_tokens": 491,
+      "mandatory_reading": true,
+      "oversized": false,
+      "source_hash": "acc395a275a4496c"
+    },
+    {
+      "chunk_id": "CH009",
+      "section_id": "S010",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "6. Adaptive Test-Time Intervention Using FIGS-BD"
+      ],
+      "line_start": 86,
+      "line_end": 112,
+      "block_ids": [
+        "B035",
+        "B036",
+        "B037",
+        "B038",
+        "B039",
+        "B040",
+        "B041",
+        "B042",
+        "B043",
+        "B044",
+        "B045",
+        "B046"
+      ],
+      "estimated_tokens": 941,
+      "mandatory_reading": true,
+      "oversized": false,
+      "source_hash": "f1381ff335138060"
+    },
+    {
+      "chunk_id": "CH010",
+      "section_id": "S010",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "6. Adaptive Test-Time Intervention Using FIGS-BD"
+      ],
+      "line_start": 114,
+      "line_end": 116,
+      "block_ids": [
+        "B047",
+        "B048"
+      ],
+      "estimated_tokens": 215,
+      "mandatory_reading": true,
+      "oversized": false,
+      "source_hash": "4fe7ecc296c7662c"
+    },
+    {
+      "chunk_id": "CH011",
+      "section_id": "S011",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "7. Conclusion"
+      ],
+      "line_start": 120,
+      "line_end": 120,
+      "block_ids": [
+        "B050"
+      ],
+      "estimated_tokens": 98,
+      "mandatory_reading": true,
+      "oversized": false,
+      "source_hash": "538fc36d35e1c63f"
+    },
+    {
+      "chunk_id": "CH012",
+      "section_id": "S012",
+      "heading_path": [
+        "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+        "Acknowledgements"
+      ],
+      "line_start": 124,
+      "line_end": 124,
+      "block_ids": [
+        "B052"
+      ],
+      "estimated_tokens": 104,
+      "mandatory_reading": true,
+      "oversized": false,
+      "source_hash": "dc549396332d33a9"
+    }
+  ],
+  "validation": {
+    "checks": {
+      "all_lines_owned_once": true,
+      "all_nonblank_lines_in_blocks": true,
+      "source_spans_integrity": true,
+      "no_errors": true
+    },
+    "errors": [],
+    "warnings": [
+      "FIG_1: no_image_in_markdown",
+      "FIG_2: no_image_in_markdown",
+      "FIG_3: no_image_in_markdown",
+      "FIG_4: no_image_in_markdown",
+      "TABLE_AUTO_002: caption not located"
+    ],
+    "counts": {
+      "sections": 12,
+      "blocks": 52,
+      "chunks": 12,
+      "tables": 2,
+      "figures": 4,
+      "equations": 1,
+      "bibliography": 0,
+      "citation_mentions": 0
+    }
+  }
+}

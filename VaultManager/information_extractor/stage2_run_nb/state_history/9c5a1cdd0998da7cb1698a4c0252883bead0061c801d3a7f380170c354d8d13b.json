@@ -1,0 +1,4149 @@
+{
+  "knowledge": {
+    "paper_id": "paper_b980864d727aac68",
+    "facts": {
+      "F00001": {
+        "fact_id": "F00001",
+        "text": "Concept bottleneck models (CBMs) aim to improve model interpretability by predicting human-level concepts in a bottleneck within a deep learning model architecture, but the concept-to-target (CTT) portion either remains black-box or is simplified to a linear model at the cost of prediction performance.",
+        "origin_section_id": "S002",
+        "origin_unit_id": "S002",
+        "evidence": [
+          {
+            "section_id": "S002",
+            "unit_id": "S002",
+            "line_start": 16,
+            "line_end": 16
+          },
+          {
+            "section_id": "S003",
+            "unit_id": "S003",
+            "line_start": 22,
+            "line_end": 22
+          }
+        ],
+        "source_candidate_id": "C00001",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G001_checker_1795933428653755000_b22b65.json",
+        "created_at": "2026-11-29T06:24:24.111005+00:00"
+      },
+      "F00002": {
+        "fact_id": "F00002",
+        "text": "CBMs can functionally be decomposed into two models: an input-to-concept (ITC) model and a concept-to-target (CTT) model. Prior CBM work typically uses a linear CTT model for interpretability, which limits the expressivity of the overall CBM and hurts downstream performance that requires capturing more complex relationships between concepts.",
+        "origin_section_id": "S003",
+        "origin_unit_id": "S003",
+        "evidence": [
+          {
+            "section_id": "S003",
+            "unit_id": "S003",
+            "line_start": 22,
+            "line_end": 22
+          }
+        ],
+        "source_candidate_id": "C00002",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G002_checker_1795933428653733000_97376b.json",
+        "created_at": "2026-11-29T06:24:24.111047+00:00"
+      },
+      "F00003": {
+        "fact_id": "F00003",
+        "text": "The authors propose distilling the CTT portion of a CBM with a Fast Interpretable Greedy Sum-Trees (FIGS) model, creating FIGS-BD, which allows practitioners to understand CTT CBM predictions as a sum of contributions depending on interactions of concepts, and adaptively proposes and ranks concepts of highest priority for intervention.",
+        "origin_section_id": "S002",
+        "origin_unit_id": "S002",
+        "evidence": [
+          {
+            "section_id": "S002",
+            "unit_id": "S002",
+            "line_start": 16,
+            "line_end": 16
+          },
+          {
+            "section_id": "S003",
+            "unit_id": "S003",
+            "line_start": 24,
+            "line_end": 24
+          }
+        ],
+        "source_candidate_id": "C00004",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G001_checker_1795933428653755000_b22b65.json",
+        "created_at": "2026-11-29T06:24:24.111064+00:00"
+      },
+      "F00004": {
+        "fact_id": "F00004",
+        "text": "In the FIGS-BD distillation process, the original concept predictions are binarized using a threshold of >0, and the FIGS-BD student is distilled using the binary concepts and the teacher's target outputs.",
+        "origin_section_id": "S003",
+        "origin_unit_id": "S003",
+        "evidence": [
+          {
+            "section_id": "S003",
+            "unit_id": "S003",
+            "line_start": 30,
+            "line_end": 30
+          },
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 47,
+            "line_end": 47
+          }
+        ],
+        "source_candidate_id": "C00005",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G003_checker_1795933428650110000_76c6aa.json",
+        "created_at": "2026-11-29T06:24:24.111073+00:00"
+      },
+      "F00005": {
+        "fact_id": "F00005",
+        "text": "In the adaptive test-time intervention (ATTI) process, the FIGS-BD student ranks concept interactions for a particular sample; the practitioner intervenes on the highest-ranked concepts, and the corrected binary concept values are mapped back to the original concept representation for the CTT model.",
+        "origin_section_id": "S003",
+        "origin_unit_id": "S003",
+        "evidence": [
+          {
+            "section_id": "S003",
+            "unit_id": "S003",
+            "line_start": 31,
+            "line_end": 31
+          }
+        ],
+        "source_candidate_id": "C00006",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G002_checker_1795933428653733000_97376b.json",
+        "created_at": "2026-11-29T06:24:24.111081+00:00"
+      },
+      "F00006": {
+        "fact_id": "F00006",
+        "text": "Xu et al. (2024) propose energy-based CBMs to address limitations of CBMs in capturing nonlinear interactions, and similarly recognize the lack of a principled approach to test-time intervention.",
+        "origin_section_id": "S005",
+        "origin_unit_id": "S005",
+        "evidence": [
+          {
+            "section_id": "S005",
+            "unit_id": "S005",
+            "line_start": 37,
+            "line_end": 37
+          }
+        ],
+        "source_candidate_id": "C00007",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G004_checker_1795933430740539000_9cee94.json",
+        "created_at": "2026-11-29T06:24:24.111088+00:00"
+      },
+      "F00007": {
+        "fact_id": "F00007",
+        "text": "In knowledge and model distillation, a compact student model is trained on the predictions of a larger, more complex teacher model to improve inference speed, computation, or interpretability while maintaining competitive predictive performance.",
+        "origin_section_id": "S006",
+        "origin_unit_id": "S006",
+        "evidence": [
+          {
+            "section_id": "S006",
+            "unit_id": "S006",
+            "line_start": 41,
+            "line_end": 41
+          }
+        ],
+        "source_candidate_id": "C00008",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G005_checker_1795933431894702000_5dda07.json",
+        "created_at": "2026-11-29T06:24:24.111096+00:00"
+      },
+      "F00008": {
+        "fact_id": "F00008",
+        "text": "The FIGS-BD method modifies the original FIGS algorithm by restricting the maximum depth of the trees learned to maintain interpretability and introduces a multi-output variant to distill the soft-labels (target logits or probabilities) of CTT CBMs.",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "evidence": [
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 45,
+            "line_end": 45
+          }
+        ],
+        "source_candidate_id": "C00009",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G006_checker_1795933433481650000_520989.json",
+        "created_at": "2026-11-29T06:24:24.111103+00:00"
+      },
+      "F00009": {
+        "fact_id": "F00009",
+        "text": "The FIGS composition of a flexible yet upper-bounded number of trees and rules is inherently interpretable, allowing practitioners to understand predictions as a sum of interactions between concepts.",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "evidence": [
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 45,
+            "line_end": 45
+          }
+        ],
+        "source_candidate_id": "C00010",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G006_checker_1795933433481650000_520989.json",
+        "created_at": "2026-11-29T06:24:24.111110+00:00"
+      },
+      "F00010": {
+        "fact_id": "F00010",
+        "text": "In traditional CBMs, predicted concepts are often logits, which are highly uninterpretable and bring unnecessary uncertainty to practitioners. A binary 'on' or 'off' representation alleviates this uncertainty and lack of interpretability.",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "evidence": [
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 47,
+            "line_end": 47
+          }
+        ],
+        "source_candidate_id": "C00011",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G006_checker_1795933433481650000_520989.json",
+        "created_at": "2026-11-29T06:24:24.111118+00:00"
+      },
+      "F00011": {
+        "fact_id": "F00011",
+        "text": "CBM predicted concepts can be binarized with either data-driven thresholds (minimizing distance between true concepts) or interpretable thresholds (>0).",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "evidence": [
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 47,
+            "line_end": 47
+          }
+        ],
+        "source_candidate_id": "C00012",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G006_checker_1795933433481650000_520989.json",
+        "created_at": "2026-11-29T06:24:24.111125+00:00"
+      },
+      "F00012": {
+        "fact_id": "F00012",
+        "text": "Predicting targets from binary concepts constitutes learning a Boolean function f: {0,1}^d → R. All Boolean functions can be expressed as Fourier series, but learning this Fourier series exactly requires exponential samples and time. FIGS-BD instead greedily approximates f by constructing a sum of shallow trees.",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "evidence": [
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 53,
+            "line_end": 59
+          }
+        ],
+        "source_candidate_id": "C00013",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G006_checker_1795933433481650000_520989.json",
+        "created_at": "2026-11-29T06:24:24.111133+00:00"
+      },
+      "F00013": {
+        "fact_id": "F00013",
+        "text": "The experiments use two CV datasets: Caltech-UCSD Birds-200-2011 (CUB) and TravelingBirds (a variant of CUB where image backgrounds associated with each bird class are changed from train to test time, introducing distribution shift). Both have a high number of classes.",
+        "origin_section_id": "S008",
+        "origin_unit_id": "S008",
+        "evidence": [
+          {
+            "section_id": "S008",
+            "unit_id": "S008",
+            "line_start": 63,
+            "line_end": 63
+          }
+        ],
+        "source_candidate_id": "C00014",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G007_checker_1795933433583643000_e6ff5d.json",
+        "created_at": "2026-11-29T06:24:24.111141+00:00"
+      },
+      "F00014": {
+        "fact_id": "F00014",
+        "text": "The experiments use two NLP datasets: AGNews (topic classification) and CEBaB restaurant reviews (regression task). These datasets are deemed to have complicated concept interactions that could not be captured by a linear CTT model in previous TBM work.",
+        "origin_section_id": "S008",
+        "origin_unit_id": "S008",
+        "evidence": [
+          {
+            "section_id": "S008",
+            "unit_id": "S008",
+            "line_start": 63,
+            "line_end": 63
+          }
+        ],
+        "source_candidate_id": "C00015",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G007_checker_1795933433583643000_e6ff5d.json",
+        "created_at": "2026-11-29T06:24:24.111148+00:00"
+      },
+      "F00015": {
+        "fact_id": "F00015",
+        "text": "For CV tasks, CBMs (Koh et al., 2020) are used as teacher models. For NLP tasks, LLM-based Text Bottleneck Models (TBMs) (Ludan et al., 2024) are used. A TBM is also a CBM, but is referred to as TBM in NLP sections to differentiate from CBMs in CV tasks.",
+        "origin_section_id": "S008",
+        "origin_unit_id": "S008",
+        "evidence": [
+          {
+            "section_id": "S008",
+            "unit_id": "S008",
+            "line_start": 63,
+            "line_end": 65
+          }
+        ],
+        "source_candidate_id": "C00016",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G007_checker_1795933433583643000_e6ff5d.json",
+        "created_at": "2026-11-29T06:24:24.111155+00:00"
+      },
+      "F00016": {
+        "fact_id": "F00016",
+        "text": "On the CUB dataset, the best teacher model (CBM Linear) achieves 79.8% test accuracy, while FIGS-BD achieves 75.9% and XGBoost achieves 75.9%.",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 75,
+            "line_end": 76
+          }
+        ],
+        "source_candidate_id": "C00017",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G008_checker_1795933436299290000_d712fb.json",
+        "created_at": "2026-11-29T06:24:24.111162+00:00"
+      },
+      "F00017": {
+        "fact_id": "F00017",
+        "text": "On the TravelingBirds dataset, the best teacher model (CBM Linear) achieves 51.8% test accuracy, while FIGS-BD achieves 47.9% and XGBoost achieves 47.7%.",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 77,
+            "line_end": 78
+          }
+        ],
+        "source_candidate_id": "C00018",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G008_checker_1795933436299290000_d712fb.json",
+        "created_at": "2026-11-29T06:24:24.111169+00:00"
+      },
+      "F00018": {
+        "fact_id": "F00018",
+        "text": "On the AGNews dataset, the best teacher model (TBM Transformer) achieves 89.6% test accuracy, while FIGS-BD achieves 88.8% and XGBoost achieves 88.0%.",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 79,
+            "line_end": 80
+          }
+        ],
+        "source_candidate_id": "C00019",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G008_checker_1795933436299290000_d712fb.json",
+        "created_at": "2026-11-29T06:24:24.111177+00:00"
+      },
+      "F00019": {
+        "fact_id": "F00019",
+        "text": "On the CEBaB dataset, the best teacher model (TBM Transformer) achieves 0.868 R-squared, while FIGS-BD achieves 0.871 R-squared and XGBoost achieves 0.877 R-squared. FIGS-BD generalizes better than the original CBM on this dataset.",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 69,
+            "line_end": 69
+          },
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 81,
+            "line_end": 82
+          }
+        ],
+        "source_candidate_id": "C00020",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G008_checker_1795933436299290000_d712fb.json",
+        "created_at": "2026-11-29T06:24:24.111184+00:00"
+      },
+      "F00020": {
+        "fact_id": "F00020",
+        "text": "FIGS-BD achieves over 92.5% of the performance of its teacher CBM on the test sets of all four surveyed datasets.",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 69,
+            "line_end": 69
+          }
+        ],
+        "source_candidate_id": "C00021",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G008_checker_1795933436299290000_d712fb.json",
+        "created_at": "2026-11-29T06:24:24.111191+00:00"
+      },
+      "F00021": {
+        "fact_id": "F00021",
+        "text": "FIGS-BD performs closely with XGBoost on CUB and CEBaB, and outperforms XGBoost on AGNews and TravelingBirds despite being smaller (significantly fewer rules) and more interpretable. XGBoost fits a separate model for each class, while FIGS-BD fits a single multi-output model.",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 69,
+            "line_end": 69
+          }
+        ],
+        "source_candidate_id": "C00022",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G008_checker_1795933436299290000_d712fb.json",
+        "created_at": "2026-11-29T06:24:24.111197+00:00"
+      },
+      "F00022": {
+        "fact_id": "F00022",
+        "text": "CUB and TravelingBirds have a fairly linear CTT relationship, while for AGNews and CEBaB, complex Transformer models capture the CTT relationship best, necessitating distillation to improve interpretability and prediction understanding.",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 69,
+            "line_end": 69
+          }
+        ],
+        "source_candidate_id": "C00023",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G008_checker_1795933436299290000_d712fb.json",
+        "created_at": "2026-11-29T06:24:24.111205+00:00"
+      },
+      "F00023": {
+        "fact_id": "F00023",
+        "text": "The adaptive test-time intervention (ATTI) task is defined as: a human is allowed to intervene on a small number of concepts for a given test example, and the goal is to adaptively rank the most important concepts for a human to validate before prediction.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 90,
+            "line_end": 90
+          }
+        ],
+        "source_candidate_id": "C00024",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G009_checker_1795933441109306000_3bd2fa.json",
+        "created_at": "2026-11-29T06:24:24.111212+00:00"
+      },
+      "F00024": {
+        "fact_id": "F00024",
+        "text": "The FIGS-BD ATTI ranking constructs a sample-specific ranking of concepts based on the highest variance of absolute predictions (across the target dimension) along the path from where the concepts are identified that the sample falls down in the tree.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 92,
+            "line_end": 92
+          }
+        ],
+        "source_candidate_id": "C00025",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G009_checker_1795933441109306000_3bd2fa.json",
+        "created_at": "2026-11-29T06:24:24.111219+00:00"
+      },
+      "F00025": {
+        "fact_id": "F00025",
+        "text": "For linear CTT portions, the ATTI ranking is based on the highest variation of absolute values of the product of fitted coefficients and predicted concept values. The authors believe higher variance across the target dimension represents 'volatile' contributions that are most important to intervene on.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 92,
+            "line_end": 92
+          }
+        ],
+        "source_candidate_id": "C00026",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G009_checker_1795933441109306000_3bd2fa.json",
+        "created_at": "2026-11-29T06:24:24.111225+00:00"
+      },
+      "F00026": {
+        "fact_id": "F00026",
+        "text": "On CUB and TravelingBirds, FIGS ATTI yields faster accuracy improvements than Linear ATTI and Random selection at low intervention budgets. Random selection eventually approaches or slightly exceeds FIGS at high intervention budgets, while Linear ATTI performs worse than both.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 88,
+            "line_end": 88
+          }
+        ],
+        "source_candidate_id": "C00027",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G009_checker_1795933441109306000_3bd2fa.json",
+        "created_at": "2026-11-29T06:24:24.111232+00:00"
+      },
+      "F00027": {
+        "fact_id": "F00027",
+        "text": "In an ablation comparing CBM FIGS + FIGS ATTI vs CBM Linear + Linear ATTI on CUB and TravelingBirds, the FIGS-BD CTT model quickly surpasses the linear model with practitioner interventions. In as few as 3 interaction interventions for CUB and 1 for TravelingBirds, the FIGS-BD CTTs outperform linear CTTs.",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "evidence": [
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 51,
+            "line_end": 51
+          },
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 96,
+            "line_end": 96
+          }
+        ],
+        "source_candidate_id": "C00028",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G010_checker_1795933441881983000_07f575.json",
+        "created_at": "2026-11-29T06:24:24.111239+00:00"
+      },
+      "F00028": {
+        "fact_id": "F00028",
+        "text": "On TravelingBirds, FIGS-BD requires far fewer interventions (7) to reach the same accuracy as the maximum intervened (30) linear model, potentially further disentangling the detrimental spurious correlation that was propagated into the original linear CTT model.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 96,
+            "line_end": 96
+          }
+        ],
+        "source_candidate_id": "C00029",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G009_checker_1795933441109306000_3bd2fa.json",
+        "created_at": "2026-11-29T06:24:24.111245+00:00"
+      },
+      "F00029": {
+        "fact_id": "F00029",
+        "text": "The ablation highlights the impact of editing with binary values (rather than with predicted training data quantiles) and the effectiveness of FIGS ATTI.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 96,
+            "line_end": 96
+          }
+        ],
+        "source_candidate_id": "C00030",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G009_checker_1795933441109306000_3bd2fa.json",
+        "created_at": "2026-11-29T06:24:24.111257+00:00"
+      },
+      "F00030": {
+        "fact_id": "F00030",
+        "text": "On the combined AGNews and CEBaB experiment using the linear CTT model, FIGS ATTI has 3 uncorrectable samples, Linear ATTI has 4, and Random ATTI has 4. Three uncorrectable samples are shared by all methods, meaning FIGS uncorrectable samples are a strict subset of those from other methods.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 100,
+            "line_end": 108
+          }
+        ],
+        "source_candidate_id": "C00031",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G009_checker_1795933441109306000_3bd2fa.json",
+        "created_at": "2026-11-29T06:24:24.111264+00:00"
+      },
+      "F00031": {
+        "fact_id": "F00031",
+        "text": "On AGNews and CEBaB, FIGS ATTI consistently achieves successful prediction flips with fewer iterations compared to other ATTI strategies. Linear ATTI underperforms random ATTI, suggesting that linear models struggle to recommend reliable concepts for intervention.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 112,
+            "line_end": 112
+          }
+        ],
+        "source_candidate_id": "C00032",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G009_checker_1795933441109306000_3bd2fa.json",
+        "created_at": "2026-11-29T06:24:24.111271+00:00"
+      },
+      "F00032": {
+        "fact_id": "F00032",
+        "text": "AGNews and CEBaB lack human-labeled concepts. To address this, the authors manually annotated a small set of misclassified samples with concept labels, performed by three PhD students specializing in statistics or computer science.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 110,
+            "line_end": 110
+          },
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 116,
+            "line_end": 116
+          }
+        ],
+        "source_candidate_id": "C00033",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G009_checker_1795933441109306000_3bd2fa.json",
+        "created_at": "2026-11-29T06:24:24.111278+00:00"
+      },
+      "F00033": {
+        "fact_id": "F00033",
+        "text": "In a CEBaB case study, the linear CTT model misclassified a review with ground-truth rating 4 as rating 5, overemphasizing the concept 'Customer Expectations' which was not present in the review. FIGS ATTI was the only method able to correct this prediction, requiring just one intervention by identifying 'Customer Expectations', 'Overall Satisfaction', and 'Service Quality' as the most critical concepts.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 114,
+            "line_end": 114
+          }
+        ],
+        "source_candidate_id": "C00034",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G009_checker_1795933441109306000_3bd2fa.json",
+        "created_at": "2026-11-29T06:24:24.111284+00:00"
+      },
+      "F00034": {
+        "fact_id": "F00034",
+        "text": "The authors attribute FIGS-BD ATTI's superior performance to its ability to identify concept interactions that are crucial in determining between two competing classes effectively for human intervention.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 114,
+            "line_end": 114
+          }
+        ],
+        "source_candidate_id": "C00035",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G009_checker_1795933441109306000_3bd2fa.json",
+        "created_at": "2026-11-29T06:24:24.111291+00:00"
+      },
+      "F00035": {
+        "fact_id": "F00035",
+        "text": "Future work involves extension to post-hoc CBMs, further empirical evaluation, and counterfactual predictions with FIGS.",
+        "origin_section_id": "S011",
+        "origin_unit_id": "S011",
+        "evidence": [
+          {
+            "section_id": "S011",
+            "unit_id": "S011",
+            "line_start": 120,
+            "line_end": 120
+          }
+        ],
+        "source_candidate_id": "C00037",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G011_checker_1795933443774586000_bb00c5.json",
+        "created_at": "2026-11-29T06:24:24.111301+00:00"
+      },
+      "F00036": {
+        "fact_id": "F00036",
+        "text": "All code is made available on Github at https://github.com/mattyshen/adaptiveTTI.",
+        "origin_section_id": "S002",
+        "origin_unit_id": "S002",
+        "evidence": [
+          {
+            "section_id": "S002",
+            "unit_id": "S002",
+            "line_start": 16,
+            "line_end": 16
+          },
+          {
+            "section_id": "S002",
+            "unit_id": "S002",
+            "line_start": 18,
+            "line_end": 18
+          }
+        ],
+        "source_candidate_id": "C00038",
+        "verification_status": "checker_supported_provisional",
+        "derived_from_fact_ids": [],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "call_logs/G012_checker_1795933446995674000_92bc8b.json",
+        "created_at": "2026-11-29T06:24:24.111308+00:00"
+      },
+      "F00037": {
+        "fact_id": "F00037",
+        "text": "The source (S007, L45, L59) states that FIGS-BD 'greedily approximates f by constructing a sum of shallow trees' and that the composition is 'a flexible, yet upper bounded, number of trees and rules,' but does not provide: (i) the formal mathematical expression of the prediction function (e.g., f(x) = Σ_i T_i(x) with explicit tree structure), (ii) the specific greedy selection criterion (e.g., residual minimization, gain-based splitting), (iii) the specific numerical depth bound, or (iv) the architecture/loss of the multi-output variant. These details are referenced but not elaborated in the supplied sections.",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "evidence": [
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 45,
+            "line_end": 45
+          },
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 59,
+            "line_end": 59
+          },
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 53,
+            "line_end": 59
+          }
+        ],
+        "source_candidate_id": null,
+        "verification_status": "verified",
+        "derived_from_fact_ids": [
+          "F00008",
+          "F00009",
+          "F00012"
+        ],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "R001_T01",
+        "created_at": "2026-11-29T06:26:57.759802+00:00"
+      },
+      "F00038": {
+        "fact_id": "F00038",
+        "text": "The source presents two alternative binarization strategies for CBM predicted concepts: (1) data-driven thresholds that minimize the distance between true concepts, and (2) a fixed interpretable threshold of >0. Both are used as inputs to the FIGS-BD distillation pipeline alongside the teacher's predicted target logits. The source does not state a formal relationship between the two (e.g., whether one is a special case of the other, or whether they are applied in different experimental settings).",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "evidence": [
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 47,
+            "line_end": 47
+          }
+        ],
+        "source_candidate_id": null,
+        "verification_status": "verified",
+        "derived_from_fact_ids": [
+          "F00011",
+          "F00004"
+        ],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "R001_T01",
+        "created_at": "2026-11-29T06:26:57.760100+00:00"
+      },
+      "F00039": {
+        "fact_id": "F00039",
+        "text": "The precise mathematical formulation of the FIGS-BD ATTI ranking (Algorithm 1) and the details of the variance computation along the tree path are explicitly deferred to Appendix A.2, which is not present in the supplied sections. The main text (line 92) provides only a high-level description: 'highest variance of absolute predictions (across the target dimension) path, from where the concepts are identified, that the sample falls down.' Without Appendix A.2, the exact formula (e.g., whether variance is computed over the set of target-dimension predictions at each node along the path, or over the sequence of predictions encountered) cannot be recovered.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 92,
+            "line_end": 92
+          }
+        ],
+        "source_candidate_id": null,
+        "verification_status": "verified",
+        "derived_from_fact_ids": [
+          "F00024",
+          "F00025"
+        ],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "R001_T02",
+        "created_at": "2026-11-29T06:27:17.832271+00:00"
+      },
+      "F00040": {
+        "fact_id": "F00040",
+        "text": "The paper provides no mechanistic or mathematical justification for why binary concept editing outperforms continuous (logit-based) editing. Line 96 states 'This highlights the impact of editing with binary values (rather than with predicted training data quantiles)' as an interpretive claim, and offers only a hedged hypothesis: 'potentially further disentangling the detrimental spurious correlation that was propagated into the original linear CTT model.' No ablation isolates the binary-editing mechanism from the FIGS tree structure, and no theoretical argument is provided.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 96,
+            "line_end": 96
+          }
+        ],
+        "source_candidate_id": null,
+        "verification_status": "verified",
+        "derived_from_fact_ids": [
+          "F00029",
+          "F00028"
+        ],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "R001_T02",
+        "created_at": "2026-11-29T06:27:17.832574+00:00"
+      },
+      "F00041": {
+        "fact_id": "F00041",
+        "text": "The paper acknowledges that FIGS-BD 'generalizes better than the original CBM in some cases (CEBaB)' but provides no mechanism, explanation, or theoretical justification for the student outperforming the teacher. The supplied sections contain no discussion of why this inversion occurs.",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 69,
+            "line_end": 69
+          },
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 81,
+            "line_end": 82
+          }
+        ],
+        "source_candidate_id": null,
+        "verification_status": "verified",
+        "derived_from_fact_ids": [
+          "F00019"
+        ],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "R002_T01",
+        "created_at": "2026-11-29T06:27:26.066038+00:00"
+      },
+      "F00042": {
+        "fact_id": "F00042",
+        "text": "Quantitative performance gaps (FIGS-BD vs. best teacher): CUB (linear CTT): absolute gap 3.9 pp, FIGS-BD retains 95.1% of teacher (4.9% loss). TravelingBirds (linear CTT): absolute gap 3.9 pp, FIGS-BD retains 92.5% of teacher (7.5% loss). AGNews (complex CTT): absolute gap 0.8 pp, FIGS-BD retains 99.1% of teacher (0.9% loss). CEBaB (complex CTT, R² metric): FIGS-BD EXCEEDS teacher by 0.003 R² (100.3% of teacher, i.e., negative gap). Mean gap on linear-CTT datasets: ~6.2%; mean gap on complex-CTT datasets: ~0.3% (including one negative gap).",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 75,
+            "line_end": 76
+          },
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 77,
+            "line_end": 78
+          },
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 79,
+            "line_end": 80
+          },
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 69,
+            "line_end": 69
+          },
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 81,
+            "line_end": 82
+          }
+        ],
+        "source_candidate_id": null,
+        "verification_status": "verified",
+        "derived_from_fact_ids": [
+          "F00016",
+          "F00017",
+          "F00018",
+          "F00019",
+          "F00022"
+        ],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "R003_T01",
+        "created_at": "2026-11-29T06:27:58.289340+00:00"
+      },
+      "F00043": {
+        "fact_id": "F00043",
+        "text": "The distillation loss is systematically LARGER on linear-CTT datasets (CUB: 4.9%, TravelingBirds: 7.5%) than on complex-CTT datasets (AGNews: 0.9%, CEBaB: −0.3%). This is counterintuitive if one expects distilling from a complex model to be harder. The pattern is consistent with the interpretation that on linear-CTT datasets the teacher (CBM Linear) is already near-optimal for the task, so FIGS-BD's tree-based inductive bias introduces a representational mismatch; on complex-CTT datasets the Transformer teacher's capacity does not translate into superior generalization, and FIGS-BD's structure provides comparable or better performance. FIGS-BD is therefore most effective (smallest loss or gain) precisely where the teacher is most complex—i.e., where the interpretability motivation for distillation is strongest.",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 75,
+            "line_end": 76
+          },
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 77,
+            "line_end": 78
+          },
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 79,
+            "line_end": 80
+          },
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 69,
+            "line_end": 69
+          },
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 81,
+            "line_end": 82
+          }
+        ],
+        "source_candidate_id": null,
+        "verification_status": "verified",
+        "derived_from_fact_ids": [
+          "F00016",
+          "F00017",
+          "F00018",
+          "F00019",
+          "F00022"
+        ],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "R003_T01",
+        "created_at": "2026-11-29T06:27:58.290142+00:00"
+      },
+      "F00044": {
+        "fact_id": "F00044",
+        "text": "The finding that Linear ATTI underperforms Random ATTI is consistent across all four datasets (AGNews, CEBaB per F00031; CUB, TravelingBirds per F00026). On CUB/TravelingBirds, F00026 confirms Linear is worse than both FIGS and Random at all budgets (Random approaches FIGS at high budgets but Linear stays below both). However, F00031 does not specify budget-dependence for the Linear < Random comparison on AGNews/CEBaB, so full budget-robustness on those datasets is unestablished.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 88,
+            "line_end": 88
+          },
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 112,
+            "line_end": 112
+          }
+        ],
+        "source_candidate_id": null,
+        "verification_status": "verified",
+        "derived_from_fact_ids": [
+          "F00026",
+          "F00031"
+        ],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "R003_T02",
+        "created_at": "2026-11-29T06:28:08.002821+00:00"
+      },
+      "F00045": {
+        "fact_id": "F00045",
+        "text": "F00026 establishes that Random selection 'eventually approaches or slightly exceeds FIGS at high intervention budgets' but provides no specific budget threshold at which the gap closes. The FIGS advantage over Random is therefore a low-budget efficiency gain (fewer interventions to reach a target accuracy), not a ceiling improvement. This substantially qualifies any claim of unconditional 'superiority' of FIGS ATTI over Random: at sufficiently large budgets, Random achieves equivalent or better outcomes. The practical significance depends on the intervention budget constraint, which the paper does not explicitly define as a decision criterion.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 88,
+            "line_end": 88
+          },
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 51,
+            "line_end": 51
+          },
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 96,
+            "line_end": 96
+          }
+        ],
+        "source_candidate_id": null,
+        "verification_status": "verified",
+        "derived_from_fact_ids": [
+          "F00026",
+          "F00027",
+          "F00028"
+        ],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "R003_T02",
+        "created_at": "2026-11-29T06:28:08.003307+00:00"
+      },
+      "F00046": {
+        "fact_id": "F00046",
+        "text": "The uncorrectable sample difference on AGNews/CEBaB (FIGS: 3, Linear: 4, Random: 4; three shared) reduces to a single-sample difference between FIGS and the other methods. Without knowing the total number of misclassified samples under test, this cannot be assessed for statistical significance. The strict-subset relationship (FIGS's uncorrectable ⊂ others') is directionally consistent with FIGS superiority but a single sample is insufficient as standalone evidence of a meaningful advantage; it is plausibly within noise for any reasonable sample size.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 100,
+            "line_end": 108
+          }
+        ],
+        "source_candidate_id": null,
+        "verification_status": "verified",
+        "derived_from_fact_ids": [
+          "F00030"
+        ],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "R003_T02",
+        "created_at": "2026-11-29T06:28:08.003930+00:00"
+      },
+      "F00047": {
+        "fact_id": "F00047",
+        "text": "The paper provides no mechanistic evidence for the spurious-correlation-disentanglement claim on TravelingBirds. The sentence at L96 attributes the ATTI improvement to 'editing with binary values' and 'the effectiveness of FIGS ATTI,' then appends 'potentially further disentangling the detrimental spurious correlation' as a speculative interpretation. No correlation-structure comparison between train and test, no concept-target weight inspection, and no ablation isolating spurious-correlation removal from better concept ranking is presented. The claim is unsupported by any analysis in the supplied sections.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 96,
+            "line_end": 96
+          }
+        ],
+        "source_candidate_id": null,
+        "verification_status": "verified",
+        "derived_from_fact_ids": [
+          "F00028",
+          "F00029"
+        ],
+        "supplemented_by": [],
+        "superseded_by": null,
+        "checked_by": "R004_T01",
+        "created_at": "2026-11-29T06:28:24.864860+00:00"
+      }
+    },
+    "candidate_facts": {
+      "C00001": {
+        "candidate_id": "C00001",
+        "text": "Concept bottleneck models (CBMs) aim to improve model interpretability by predicting human-level concepts in a bottleneck within a deep learning model architecture, but the concept-to-target (CTT) portion either remains black-box or is simplified to a linear model at the cost of prediction performance.",
+        "origin_section_id": "S002",
+        "origin_unit_id": "S002",
+        "evidence": [
+          {
+            "section_id": "S002",
+            "unit_id": "S002",
+            "line_start": 16,
+            "line_end": 16
+          },
+          {
+            "section_id": "S003",
+            "unit_id": "S003",
+            "line_start": 22,
+            "line_end": 22
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00001",
+        "created_at": "2026-11-29T06:24:24.111036+00:00"
+      },
+      "C00002": {
+        "candidate_id": "C00002",
+        "text": "CBMs can functionally be decomposed into two models: an input-to-concept (ITC) model and a concept-to-target (CTT) model. Prior CBM work typically uses a linear CTT model for interpretability, which limits the expressivity of the overall CBM and hurts downstream performance that requires capturing more complex relationships between concepts.",
+        "origin_section_id": "S003",
+        "origin_unit_id": "S003",
+        "evidence": [
+          {
+            "section_id": "S003",
+            "unit_id": "S003",
+            "line_start": 22,
+            "line_end": 22
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00002",
+        "created_at": "2026-11-29T06:24:24.111053+00:00"
+      },
+      "C00003": {
+        "candidate_id": "C00003",
+        "text": "Current concept intervention work does not account for difficulties of interventions in high-pressure environments with practitioners lacking full domain experience, a scenario where machine learning could be most effectively utilized (e.g., medical diagnosis).",
+        "origin_section_id": "S003",
+        "origin_unit_id": "S003",
+        "evidence": [
+          {
+            "section_id": "S003",
+            "unit_id": "S003",
+            "line_start": 22,
+            "line_end": 22
+          }
+        ],
+        "verdict": "partial",
+        "reason": "The source mentions medical diagnosis as a case where CBMs with practitioner intervention have potential, but does not explicitly label it as an example of the high-pressure scenario. The fact adds '(e.g., medical diagnosis)' as an illustration of the high-pressure scenario, which is a conflation of two separate statements.",
+        "accepted_fact_id": null,
+        "created_at": "2026-11-29T06:24:24.111058+00:00"
+      },
+      "C00004": {
+        "candidate_id": "C00004",
+        "text": "The authors propose distilling the CTT portion of a CBM with a Fast Interpretable Greedy Sum-Trees (FIGS) model, creating FIGS-BD, which allows practitioners to understand CTT CBM predictions as a sum of contributions depending on interactions of concepts, and adaptively proposes and ranks concepts of highest priority for intervention.",
+        "origin_section_id": "S002",
+        "origin_unit_id": "S002",
+        "evidence": [
+          {
+            "section_id": "S002",
+            "unit_id": "S002",
+            "line_start": 16,
+            "line_end": 16
+          },
+          {
+            "section_id": "S003",
+            "unit_id": "S003",
+            "line_start": 24,
+            "line_end": 24
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00003",
+        "created_at": "2026-11-29T06:24:24.111068+00:00"
+      },
+      "C00005": {
+        "candidate_id": "C00005",
+        "text": "In the FIGS-BD distillation process, the original concept predictions are binarized using a threshold of >0, and the FIGS-BD student is distilled using the binary concepts and the teacher's target outputs.",
+        "origin_section_id": "S003",
+        "origin_unit_id": "S003",
+        "evidence": [
+          {
+            "section_id": "S003",
+            "unit_id": "S003",
+            "line_start": 30,
+            "line_end": 30
+          },
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 47,
+            "line_end": 47
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00004",
+        "created_at": "2026-11-29T06:24:24.111077+00:00"
+      },
+      "C00006": {
+        "candidate_id": "C00006",
+        "text": "In the adaptive test-time intervention (ATTI) process, the FIGS-BD student ranks concept interactions for a particular sample; the practitioner intervenes on the highest-ranked concepts, and the corrected binary concept values are mapped back to the original concept representation for the CTT model.",
+        "origin_section_id": "S003",
+        "origin_unit_id": "S003",
+        "evidence": [
+          {
+            "section_id": "S003",
+            "unit_id": "S003",
+            "line_start": 31,
+            "line_end": 31
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00005",
+        "created_at": "2026-11-29T06:24:24.111084+00:00"
+      },
+      "C00007": {
+        "candidate_id": "C00007",
+        "text": "Xu et al. (2024) propose energy-based CBMs to address limitations of CBMs in capturing nonlinear interactions, and similarly recognize the lack of a principled approach to test-time intervention.",
+        "origin_section_id": "S005",
+        "origin_unit_id": "S005",
+        "evidence": [
+          {
+            "section_id": "S005",
+            "unit_id": "S005",
+            "line_start": 37,
+            "line_end": 37
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00006",
+        "created_at": "2026-11-29T06:24:24.111092+00:00"
+      },
+      "C00008": {
+        "candidate_id": "C00008",
+        "text": "In knowledge and model distillation, a compact student model is trained on the predictions of a larger, more complex teacher model to improve inference speed, computation, or interpretability while maintaining competitive predictive performance.",
+        "origin_section_id": "S006",
+        "origin_unit_id": "S006",
+        "evidence": [
+          {
+            "section_id": "S006",
+            "unit_id": "S006",
+            "line_start": 41,
+            "line_end": 41
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00007",
+        "created_at": "2026-11-29T06:24:24.111099+00:00"
+      },
+      "C00009": {
+        "candidate_id": "C00009",
+        "text": "The FIGS-BD method modifies the original FIGS algorithm by restricting the maximum depth of the trees learned to maintain interpretability and introduces a multi-output variant to distill the soft-labels (target logits or probabilities) of CTT CBMs.",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "evidence": [
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 45,
+            "line_end": 45
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00008",
+        "created_at": "2026-11-29T06:24:24.111107+00:00"
+      },
+      "C00010": {
+        "candidate_id": "C00010",
+        "text": "The FIGS composition of a flexible yet upper-bounded number of trees and rules is inherently interpretable, allowing practitioners to understand predictions as a sum of interactions between concepts.",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "evidence": [
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 45,
+            "line_end": 45
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00009",
+        "created_at": "2026-11-29T06:24:24.111114+00:00"
+      },
+      "C00011": {
+        "candidate_id": "C00011",
+        "text": "In traditional CBMs, predicted concepts are often logits, which are highly uninterpretable and bring unnecessary uncertainty to practitioners. A binary 'on' or 'off' representation alleviates this uncertainty and lack of interpretability.",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "evidence": [
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 47,
+            "line_end": 47
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00010",
+        "created_at": "2026-11-29T06:24:24.111121+00:00"
+      },
+      "C00012": {
+        "candidate_id": "C00012",
+        "text": "CBM predicted concepts can be binarized with either data-driven thresholds (minimizing distance between true concepts) or interpretable thresholds (>0).",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "evidence": [
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 47,
+            "line_end": 47
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00011",
+        "created_at": "2026-11-29T06:24:24.111128+00:00"
+      },
+      "C00013": {
+        "candidate_id": "C00013",
+        "text": "Predicting targets from binary concepts constitutes learning a Boolean function f: {0,1}^d → R. All Boolean functions can be expressed as Fourier series, but learning this Fourier series exactly requires exponential samples and time. FIGS-BD instead greedily approximates f by constructing a sum of shallow trees.",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "evidence": [
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 53,
+            "line_end": 59
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00012",
+        "created_at": "2026-11-29T06:24:24.111136+00:00"
+      },
+      "C00014": {
+        "candidate_id": "C00014",
+        "text": "The experiments use two CV datasets: Caltech-UCSD Birds-200-2011 (CUB) and TravelingBirds (a variant of CUB where image backgrounds associated with each bird class are changed from train to test time, introducing distribution shift). Both have a high number of classes.",
+        "origin_section_id": "S008",
+        "origin_unit_id": "S008",
+        "evidence": [
+          {
+            "section_id": "S008",
+            "unit_id": "S008",
+            "line_start": 63,
+            "line_end": 63
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00013",
+        "created_at": "2026-11-29T06:24:24.111144+00:00"
+      },
+      "C00015": {
+        "candidate_id": "C00015",
+        "text": "The experiments use two NLP datasets: AGNews (topic classification) and CEBaB restaurant reviews (regression task). These datasets are deemed to have complicated concept interactions that could not be captured by a linear CTT model in previous TBM work.",
+        "origin_section_id": "S008",
+        "origin_unit_id": "S008",
+        "evidence": [
+          {
+            "section_id": "S008",
+            "unit_id": "S008",
+            "line_start": 63,
+            "line_end": 63
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00014",
+        "created_at": "2026-11-29T06:24:24.111152+00:00"
+      },
+      "C00016": {
+        "candidate_id": "C00016",
+        "text": "For CV tasks, CBMs (Koh et al., 2020) are used as teacher models. For NLP tasks, LLM-based Text Bottleneck Models (TBMs) (Ludan et al., 2024) are used. A TBM is also a CBM, but is referred to as TBM in NLP sections to differentiate from CBMs in CV tasks.",
+        "origin_section_id": "S008",
+        "origin_unit_id": "S008",
+        "evidence": [
+          {
+            "section_id": "S008",
+            "unit_id": "S008",
+            "line_start": 63,
+            "line_end": 65
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00015",
+        "created_at": "2026-11-29T06:24:24.111159+00:00"
+      },
+      "C00017": {
+        "candidate_id": "C00017",
+        "text": "On the CUB dataset, the best teacher model (CBM Linear) achieves 79.8% test accuracy, while FIGS-BD achieves 75.9% and XGBoost achieves 75.9%.",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 75,
+            "line_end": 76
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00016",
+        "created_at": "2026-11-29T06:24:24.111165+00:00"
+      },
+      "C00018": {
+        "candidate_id": "C00018",
+        "text": "On the TravelingBirds dataset, the best teacher model (CBM Linear) achieves 51.8% test accuracy, while FIGS-BD achieves 47.9% and XGBoost achieves 47.7%.",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 77,
+            "line_end": 78
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00017",
+        "created_at": "2026-11-29T06:24:24.111172+00:00"
+      },
+      "C00019": {
+        "candidate_id": "C00019",
+        "text": "On the AGNews dataset, the best teacher model (TBM Transformer) achieves 89.6% test accuracy, while FIGS-BD achieves 88.8% and XGBoost achieves 88.0%.",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 79,
+            "line_end": 80
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00018",
+        "created_at": "2026-11-29T06:24:24.111180+00:00"
+      },
+      "C00020": {
+        "candidate_id": "C00020",
+        "text": "On the CEBaB dataset, the best teacher model (TBM Transformer) achieves 0.868 R-squared, while FIGS-BD achieves 0.871 R-squared and XGBoost achieves 0.877 R-squared. FIGS-BD generalizes better than the original CBM on this dataset.",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 69,
+            "line_end": 69
+          },
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 81,
+            "line_end": 82
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00019",
+        "created_at": "2026-11-29T06:24:24.111187+00:00"
+      },
+      "C00021": {
+        "candidate_id": "C00021",
+        "text": "FIGS-BD achieves over 92.5% of the performance of its teacher CBM on the test sets of all four surveyed datasets.",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 69,
+            "line_end": 69
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00020",
+        "created_at": "2026-11-29T06:24:24.111194+00:00"
+      },
+      "C00022": {
+        "candidate_id": "C00022",
+        "text": "FIGS-BD performs closely with XGBoost on CUB and CEBaB, and outperforms XGBoost on AGNews and TravelingBirds despite being smaller (significantly fewer rules) and more interpretable. XGBoost fits a separate model for each class, while FIGS-BD fits a single multi-output model.",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 69,
+            "line_end": 69
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00021",
+        "created_at": "2026-11-29T06:24:24.111201+00:00"
+      },
+      "C00023": {
+        "candidate_id": "C00023",
+        "text": "CUB and TravelingBirds have a fairly linear CTT relationship, while for AGNews and CEBaB, complex Transformer models capture the CTT relationship best, necessitating distillation to improve interpretability and prediction understanding.",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 69,
+            "line_end": 69
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00022",
+        "created_at": "2026-11-29T06:24:24.111208+00:00"
+      },
+      "C00024": {
+        "candidate_id": "C00024",
+        "text": "The adaptive test-time intervention (ATTI) task is defined as: a human is allowed to intervene on a small number of concepts for a given test example, and the goal is to adaptively rank the most important concepts for a human to validate before prediction.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 90,
+            "line_end": 90
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00023",
+        "created_at": "2026-11-29T06:24:24.111215+00:00"
+      },
+      "C00025": {
+        "candidate_id": "C00025",
+        "text": "The FIGS-BD ATTI ranking constructs a sample-specific ranking of concepts based on the highest variance of absolute predictions (across the target dimension) along the path from where the concepts are identified that the sample falls down in the tree.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 92,
+            "line_end": 92
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00024",
+        "created_at": "2026-11-29T06:24:24.111222+00:00"
+      },
+      "C00026": {
+        "candidate_id": "C00026",
+        "text": "For linear CTT portions, the ATTI ranking is based on the highest variation of absolute values of the product of fitted coefficients and predicted concept values. The authors believe higher variance across the target dimension represents 'volatile' contributions that are most important to intervene on.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 92,
+            "line_end": 92
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00025",
+        "created_at": "2026-11-29T06:24:24.111228+00:00"
+      },
+      "C00027": {
+        "candidate_id": "C00027",
+        "text": "On CUB and TravelingBirds, FIGS ATTI yields faster accuracy improvements than Linear ATTI and Random selection at low intervention budgets. Random selection eventually approaches or slightly exceeds FIGS at high intervention budgets, while Linear ATTI performs worse than both.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 88,
+            "line_end": 88
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00026",
+        "created_at": "2026-11-29T06:24:24.111235+00:00"
+      },
+      "C00028": {
+        "candidate_id": "C00028",
+        "text": "In an ablation comparing CBM FIGS + FIGS ATTI vs CBM Linear + Linear ATTI on CUB and TravelingBirds, the FIGS-BD CTT model quickly surpasses the linear model with practitioner interventions. In as few as 3 interaction interventions for CUB and 1 for TravelingBirds, the FIGS-BD CTTs outperform linear CTTs.",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "evidence": [
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 51,
+            "line_end": 51
+          },
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 96,
+            "line_end": 96
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00027",
+        "created_at": "2026-11-29T06:24:24.111242+00:00"
+      },
+      "C00029": {
+        "candidate_id": "C00029",
+        "text": "On TravelingBirds, FIGS-BD requires far fewer interventions (7) to reach the same accuracy as the maximum intervened (30) linear model, potentially further disentangling the detrimental spurious correlation that was propagated into the original linear CTT model.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 96,
+            "line_end": 96
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00028",
+        "created_at": "2026-11-29T06:24:24.111249+00:00"
+      },
+      "C00030": {
+        "candidate_id": "C00030",
+        "text": "The ablation highlights the impact of editing with binary values (rather than with predicted training data quantiles) and the effectiveness of FIGS ATTI.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 96,
+            "line_end": 96
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00029",
+        "created_at": "2026-11-29T06:24:24.111260+00:00"
+      },
+      "C00031": {
+        "candidate_id": "C00031",
+        "text": "On the combined AGNews and CEBaB experiment using the linear CTT model, FIGS ATTI has 3 uncorrectable samples, Linear ATTI has 4, and Random ATTI has 4. Three uncorrectable samples are shared by all methods, meaning FIGS uncorrectable samples are a strict subset of those from other methods.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 100,
+            "line_end": 108
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00030",
+        "created_at": "2026-11-29T06:24:24.111267+00:00"
+      },
+      "C00032": {
+        "candidate_id": "C00032",
+        "text": "On AGNews and CEBaB, FIGS ATTI consistently achieves successful prediction flips with fewer iterations compared to other ATTI strategies. Linear ATTI underperforms random ATTI, suggesting that linear models struggle to recommend reliable concepts for intervention.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 112,
+            "line_end": 112
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00031",
+        "created_at": "2026-11-29T06:24:24.111274+00:00"
+      },
+      "C00033": {
+        "candidate_id": "C00033",
+        "text": "AGNews and CEBaB lack human-labeled concepts. To address this, the authors manually annotated a small set of misclassified samples with concept labels, performed by three PhD students specializing in statistics or computer science.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 110,
+            "line_end": 110
+          },
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 116,
+            "line_end": 116
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00032",
+        "created_at": "2026-11-29T06:24:24.111281+00:00"
+      },
+      "C00034": {
+        "candidate_id": "C00034",
+        "text": "In a CEBaB case study, the linear CTT model misclassified a review with ground-truth rating 4 as rating 5, overemphasizing the concept 'Customer Expectations' which was not present in the review. FIGS ATTI was the only method able to correct this prediction, requiring just one intervention by identifying 'Customer Expectations', 'Overall Satisfaction', and 'Service Quality' as the most critical concepts.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 114,
+            "line_end": 114
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00033",
+        "created_at": "2026-11-29T06:24:24.111287+00:00"
+      },
+      "C00035": {
+        "candidate_id": "C00035",
+        "text": "The authors attribute FIGS-BD ATTI's superior performance to its ability to identify concept interactions that are crucial in determining between two competing classes effectively for human intervention.",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 114,
+            "line_end": 114
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00034",
+        "created_at": "2026-11-29T06:24:24.111294+00:00"
+      },
+      "C00036": {
+        "candidate_id": "C00036",
+        "text": "Figure 1 illustrates a scenario where the CBM incorrectly identifies 'long legs' in a bird image due to spurious correlations between water and long-legged birds like seagulls. FIGS ATTI recommends 2 concepts to intervene on, resulting in the correct prediction (Least Auklet instead of Pigeon Guillemot).",
+        "origin_section_id": "S003",
+        "origin_unit_id": "S003",
+        "evidence": [
+          {
+            "section_id": "S003",
+            "unit_id": "S003",
+            "line_start": 26,
+            "line_end": 31
+          }
+        ],
+        "verdict": "partial",
+        "reason": "The source hedges with 'perhaps due to the spurious correlations between water and long legged birds like seagulls,' but the fact states the cause definitively without the 'perhaps' qualifier.",
+        "accepted_fact_id": null,
+        "created_at": "2026-11-29T06:24:24.111298+00:00"
+      },
+      "C00037": {
+        "candidate_id": "C00037",
+        "text": "Future work involves extension to post-hoc CBMs, further empirical evaluation, and counterfactual predictions with FIGS.",
+        "origin_section_id": "S011",
+        "origin_unit_id": "S011",
+        "evidence": [
+          {
+            "section_id": "S011",
+            "unit_id": "S011",
+            "line_start": 120,
+            "line_end": 120
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00035",
+        "created_at": "2026-11-29T06:24:24.111304+00:00"
+      },
+      "C00038": {
+        "candidate_id": "C00038",
+        "text": "All code is made available on Github at https://github.com/mattyshen/adaptiveTTI.",
+        "origin_section_id": "S002",
+        "origin_unit_id": "S002",
+        "evidence": [
+          {
+            "section_id": "S002",
+            "unit_id": "S002",
+            "line_start": 16,
+            "line_end": 16
+          },
+          {
+            "section_id": "S002",
+            "unit_id": "S002",
+            "line_start": 18,
+            "line_end": 18
+          }
+        ],
+        "verdict": "supported",
+        "reason": "",
+        "accepted_fact_id": "F00036",
+        "created_at": "2026-11-29T06:24:24.111311+00:00"
+      }
+    },
+    "questions": {
+      "Q0001": {
+        "question_id": "Q0001",
+        "question": "The Figure 1 description in S003 specifies that concept predictions are binarized using a threshold of >0 before distillation into FIGS-BD. How sensitive is the fidelity of the FIGS-BD student to the teacher CBM (and consequently the quality of adaptive intervention recommendations) to the choice of this binarization threshold, and is >0 optimal across all four datasets or dataset-specific?",
+        "origin_section_id": "S002",
+        "origin_unit_id": "S002",
+        "motivating_candidate_ids": [
+          "C00004"
+        ],
+        "motivating_fact_ids": [
+          "F00003"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00004",
+            "accepted_fact_id": "F00003",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "open",
+        "answer": null,
+        "answer_fact_ids": [],
+        "answer_evidence": [],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111802+00:00"
+      },
+      "Q0002": {
+        "question_id": "Q0002",
+        "question": "The abstract states that FIGS-BD maintains 'competitive prediction performance of the CBM teacher.' What is the quantitative performance gap between FIGS-BD and the teacher CBM on each of the four datasets, and does this gap correlate with the complexity of the CTT relationships (e.g., number of concept interactions captured by the tree)?",
+        "origin_section_id": "S002",
+        "origin_unit_id": "S002",
+        "motivating_candidate_ids": [
+          "C00004"
+        ],
+        "motivating_fact_ids": [
+          "F00003"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00004",
+            "accepted_fact_id": "F00003",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "answered",
+        "answer": "The quantitative gaps are: CUB 3.9 pp (4.9% of teacher), TravelingBirds 3.9 pp (7.5%), AGNews 0.8 pp (0.9%), CEBaB −0.003 R² (FIGS-BD exceeds teacher). The gap does correlate with CTT complexity: it is larger on the 'fairly linear' CTT datasets (CUB, TravelingBirds; mean ~6.2% loss) and smaller or negative on the complex-CTT datasets (AGNews, CEBaB; mean ~0.3% loss). This implies FIGS-BD distillation is least effective where the teacher is already a simple linear model (the tree architecture adds unnecessary representational overhead) and most effective where the teacher is a complex Transformer (FIGS-BD matches or exceeds the teacher, delivering interpretability at no performance cost). Note: F00020's claim of 'over 92.5%' is marginally inaccurate for TravelingBirds (92.47%), but the overall characterization holds.",
+        "answer_fact_ids": [
+          "F00016",
+          "F00017",
+          "F00018",
+          "F00019",
+          "F00020",
+          "F00022"
+        ],
+        "answer_evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 75,
+            "line_end": 76
+          },
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 77,
+            "line_end": 78
+          },
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 79,
+            "line_end": 80
+          },
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 69,
+            "line_end": 69
+          },
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 81,
+            "line_end": 82
+          }
+        ],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111819+00:00"
+      },
+      "Q0003": {
+        "question_id": "Q0003",
+        "question": "The distillation process binarizes concept predictions using a threshold of >0 (line 30), and after intervention the corrected binary values are 'mapped back to the original concept representation for the CTT model' (line 31). What is the specific mapping function from the binary space back to the original continuous concept space, and how does this mapping affect the fidelity of the intervened prediction compared to directly modifying the original concept values?",
+        "origin_section_id": "S003",
+        "origin_unit_id": "S003",
+        "motivating_candidate_ids": [
+          "C00006"
+        ],
+        "motivating_fact_ids": [
+          "F00005"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00006",
+            "accepted_fact_id": "F00005",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "open",
+        "answer": null,
+        "answer_fact_ids": [],
+        "answer_evidence": [],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111827+00:00"
+      },
+      "Q0004": {
+        "question_id": "Q0004",
+        "question": "The FIGS model is described as capturing 'a sum of contributions depending on interactions of concepts' (line 24) and is constructed via a 'Fast Greedy' procedure. What is the formal mathematical definition of the FIGS prediction function, and how does the greedy tree construction guarantee that the resulting model is both interpretable (i.e., decomposable into concept interactions) and expressive beyond a linear CTT model?",
+        "origin_section_id": "S003",
+        "origin_unit_id": "S003",
+        "motivating_candidate_ids": [
+          "C00002"
+        ],
+        "motivating_fact_ids": [
+          "F00002"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00002",
+            "accepted_fact_id": "F00002",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "partial",
+        "answer": "The source establishes that the FIGS-BD prediction function is a sum of shallow decision trees that greedily approximates the Boolean function f: {0,1}^d → R. Interpretability is argued qualitatively: the 'flexible, yet upper bounded, number of trees and rules' allows practitioners to 'understand predictions as a sum of interactions between concepts' (L45). Expressiveness beyond a linear model is implied by the fact that decision trees can capture non-additive interactions (e.g., AND/OR/NOT combinations of concepts), which a linear model cannot represent. However, the formal mathematical definition (explicit functional form, greedy selection criterion, stopping condition) is not provided in the supplied sections.",
+        "answer_fact_ids": [
+          "F00009",
+          "F00012"
+        ],
+        "answer_evidence": [
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 45,
+            "line_end": 45
+          },
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 53,
+            "line_end": 59
+          }
+        ],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111834+00:00"
+      },
+      "Q0005": {
+        "question_id": "Q0005",
+        "question": "The FIGS-BD framework supports two binarization strategies — a data-driven threshold (minimizing distance to true concepts) and an interpretable threshold (>0). How does the choice between these thresholds affect the approximation quality of the FIGS-BD student and the effectiveness of adaptive test-time intervention, particularly in settings where concept predictions are noisy or miscalibrated?",
+        "origin_section_id": "S003",
+        "origin_unit_id": "S003",
+        "motivating_candidate_ids": [
+          "C00005"
+        ],
+        "motivating_fact_ids": [
+          "F00004"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00005",
+            "accepted_fact_id": "F00004",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "open",
+        "answer": null,
+        "answer_fact_ids": [],
+        "answer_evidence": [],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111843+00:00"
+      },
+      "Q0006": {
+        "question_id": "Q0006",
+        "question": "The FIGS-BD algorithm restricts the maximum depth of trees to maintain interpretability. What specific depth bound is used, and how does this constraint affect the approximation error of the learned Boolean function f: {0,1}^d → ℝ compared to the unrestricted FIGS algorithm, especially as the number of concepts d grows?",
+        "origin_section_id": "S003",
+        "origin_unit_id": "S003",
+        "motivating_candidate_ids": [
+          "C00005"
+        ],
+        "motivating_fact_ids": [
+          "F00004"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00005",
+            "accepted_fact_id": "F00004",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "partial",
+        "answer": "The source confirms that FIGS-BD restricts the maximum depth of trees 'to maintain interpretability' (L45) and refers to them as 'shallow trees' (L59), but does not state a specific numerical depth bound (e.g., depth ≤ 2 or depth ≤ 3). The rationale given is interpretability: shallower trees correspond to interactions involving fewer concepts, which are more readily understood by practitioners. The effect on approximation error as d grows is not quantified in the supplied sections.",
+        "answer_fact_ids": [
+          "F00008",
+          "F00012"
+        ],
+        "answer_evidence": [
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 45,
+            "line_end": 45
+          },
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 59,
+            "line_end": 59
+          },
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 53,
+            "line_end": 59
+          }
+        ],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111851+00:00"
+      },
+      "Q0007": {
+        "question_id": "Q0007",
+        "question": "What specific mechanism does the energy-based formulation in Xu et al. (2024) use to capture nonlinear interactions between concepts that standard CBMs cannot, and how does this differ from the additive structure of conventional CBMs?",
+        "origin_section_id": "S005",
+        "origin_unit_id": "S005",
+        "motivating_candidate_ids": [
+          "C00007"
+        ],
+        "motivating_fact_ids": [
+          "F00006"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00007",
+            "accepted_fact_id": "F00006",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "open",
+        "answer": null,
+        "answer_fact_ids": [],
+        "answer_evidence": [],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111856+00:00"
+      },
+      "Q0008": {
+        "question_id": "Q0008",
+        "question": "What does 'test-time intervention' specifically refer to in the context of concept-based models, and what would constitute a 'principled approach' to it as opposed to ad-hoc methods?",
+        "origin_section_id": "S005",
+        "origin_unit_id": "S005",
+        "motivating_candidate_ids": [
+          "C00007"
+        ],
+        "motivating_fact_ids": [
+          "F00006"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00007",
+            "accepted_fact_id": "F00006",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "open",
+        "answer": null,
+        "answer_fact_ids": [],
+        "answer_evidence": [],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111862+00:00"
+      },
+      "Q0009": {
+        "question_id": "Q0009",
+        "question": "What specific architectural constraints or model families must the student model adopt to ensure that the interpretability benefit of distillation is realized, given that interpretability is a property of the student's architecture rather than a direct transfer from the teacher?",
+        "origin_section_id": "S006",
+        "origin_unit_id": "S006",
+        "motivating_candidate_ids": [
+          "C00008"
+        ],
+        "motivating_fact_ids": [
+          "F00007"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00008",
+            "accepted_fact_id": "F00007",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "open",
+        "answer": null,
+        "answer_fact_ids": [],
+        "answer_evidence": [],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111867+00:00"
+      },
+      "Q0010": {
+        "question_id": "Q0010",
+        "question": "Under what conditions or task settings does the 'competitive predictive performance' of the distilled student model hold, and what is the typical quantified performance gap between teacher and student that the distillation literature considers acceptable?",
+        "origin_section_id": "S006",
+        "origin_unit_id": "S006",
+        "motivating_candidate_ids": [
+          "C00008"
+        ],
+        "motivating_fact_ids": [
+          "F00007"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00008",
+            "accepted_fact_id": "F00007",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "open",
+        "answer": null,
+        "answer_fact_ids": [],
+        "answer_evidence": [],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111872+00:00"
+      },
+      "Q0011": {
+        "question_id": "Q0011",
+        "question": "What is the specific architecture and training procedure of the multi-output variant of FIGS introduced for distilling soft-labels (target logits or probabilities) of CTT CBMs, and how does it differ from the standard single-output FIGS in terms of loss function and tree selection?",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "motivating_candidate_ids": [
+          "C00009"
+        ],
+        "motivating_fact_ids": [
+          "F00008"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00009",
+            "accepted_fact_id": "F00008",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "partial",
+        "answer": "The source states that a 'multi-output variant' of FIGS is introduced 'to distill the soft-labels (i.e. target logits or probabilities) of CTT CBMs' (L45). This implies the variant outputs multiple values (one per target class) rather than a single scalar, and the distillation target is the teacher's predicted logits/probabilities rather than hard labels. However, the specific architecture (e.g., whether each tree outputs a vector, whether a separate tree is trained per output, or whether a shared trunk with output-specific heads is used) and the specific loss function (e.g., cross-entropy on logits, MSE on probabilities) are not described in the supplied sections.",
+        "answer_fact_ids": [
+          "F00008"
+        ],
+        "answer_evidence": [
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 45,
+            "line_end": 45
+          },
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 47,
+            "line_end": 47
+          }
+        ],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111877+00:00"
+      },
+      "Q0012": {
+        "question_id": "Q0012",
+        "question": "What specific distance metric and optimization procedure are used for the data-driven binarization threshold that minimizes distance between true concepts, and how is this threshold determined in practice for each concept?",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "motivating_candidate_ids": [
+          "C00012"
+        ],
+        "motivating_fact_ids": [
+          "F00011"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00012",
+            "accepted_fact_id": "F00011",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "open",
+        "answer": null,
+        "answer_fact_ids": [],
+        "answer_evidence": [],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111883+00:00"
+      },
+      "Q0013": {
+        "question_id": "Q0013",
+        "question": "What is the CTT (Concept-to-Text) model referenced in previous TBM work (Ludan et al., 2024), and how does the non-linear model used in this paper differ from it in architecture and capacity to capture concept interactions?",
+        "origin_section_id": "S008",
+        "origin_unit_id": "S008",
+        "motivating_candidate_ids": [
+          "C00015"
+        ],
+        "motivating_fact_ids": [
+          "F00014"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00015",
+            "accepted_fact_id": "F00014",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "open",
+        "answer": null,
+        "answer_fact_ids": [],
+        "answer_evidence": [],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111889+00:00"
+      },
+      "Q0014": {
+        "question_id": "Q0014",
+        "question": "How does the CBM architecture specifically handle the distribution shift in TravelingBirds (changed image backgrounds from train to test), and is the concept bottleneck mechanism the source of robustness to this shift?",
+        "origin_section_id": "S008",
+        "origin_unit_id": "S008",
+        "motivating_candidate_ids": [
+          "C00014"
+        ],
+        "motivating_fact_ids": [
+          "F00013"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00014",
+            "accepted_fact_id": "F00013",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "open",
+        "answer": null,
+        "answer_fact_ids": [],
+        "answer_evidence": [],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111919+00:00"
+      },
+      "Q0015": {
+        "question_id": "Q0015",
+        "question": "On the CEBaB dataset, FIGS-BD (student) achieves 0.871 R-squared while its teacher TBM Transformer achieves 0.868 R-squared, meaning the student outperforms the teacher. What mechanism in the FIGS-BD distillation procedure enables the student to exceed the teacher's test performance, and is this consistent with the theoretical guarantees of the distillation framework?",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "motivating_candidate_ids": [
+          "C00020",
+          "C00021"
+        ],
+        "motivating_fact_ids": [
+          "F00019",
+          "F00020"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00020",
+            "accepted_fact_id": "F00019",
+            "verdict": "supported",
+            "checker_reason": ""
+          },
+          {
+            "candidate_id": "C00021",
+            "accepted_fact_id": "F00020",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "partial",
+        "answer": "The paper does not provide a mechanism for the student-teacher inversion on CEBaB; it merely observes the phenomenon. The 'over 92.5%' framing is technically consistent (0.871/0.868 ≈ 100.3% > 92.5%) but implies the student is always below the teacher, which CEBaB contradicts. From standard distillation theory, a student trained to mimic a teacher is not expected to exceed it; student-teacher inversion is empirically documented in ML but typically attributed to the student's inductive bias acting as an implicit regularizer or the teacher overfitting to training data. The paper offers no such explanation.",
+        "answer_fact_ids": [
+          "F00019",
+          "F00020"
+        ],
+        "answer_evidence": [
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 69,
+            "line_end": 69
+          },
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 81,
+            "line_end": 81
+          },
+          {
+            "section_id": "S009",
+            "unit_id": "S009",
+            "line_start": 81,
+            "line_end": 82
+          }
+        ],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111934+00:00"
+      },
+      "Q0016": {
+        "question_id": "Q0016",
+        "question": "The text states FIGS-BD is 'smaller (significantly fewer rules)' than XGBoost, yet achieves comparable or better accuracy. What are the specific rule counts for FIGS-BD versus XGBoost on each dataset, and how does the single multi-output model architecture of FIGS-BD compare in parameter count to the per-class XGBoost ensemble?",
+        "origin_section_id": "S009",
+        "origin_unit_id": "S009",
+        "motivating_candidate_ids": [
+          "C00022"
+        ],
+        "motivating_fact_ids": [
+          "F00021"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00022",
+            "accepted_fact_id": "F00021",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "open",
+        "answer": null,
+        "answer_fact_ids": [],
+        "answer_evidence": [],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111941+00:00"
+      },
+      "Q0017": {
+        "question_id": "Q0017",
+        "question": "The ATTI ranking algorithm (Algorithm 1) is referenced with details deferred to Appendix A.2. What is the precise mathematical formulation of the variance-based ranking, including how the 'variance of absolute predictions across the target dimension' is computed along the tree path for a given sample?",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "motivating_candidate_ids": [
+          "C00025",
+          "C00026"
+        ],
+        "motivating_fact_ids": [
+          "F00024",
+          "F00025"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00025",
+            "accepted_fact_id": "F00024",
+            "verdict": "supported",
+            "checker_reason": ""
+          },
+          {
+            "candidate_id": "C00026",
+            "accepted_fact_id": "F00025",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "partial",
+        "answer": "The supplied sections do not contain the precise mathematical formulation. The main text (line 92) states the ranking is based on 'the highest variance of absolute predictions (across the target dimension) path, from where the concepts are identified, that the sample falls down,' and defers full details to Algorithm 1 and Appendix A.2. For the linear CTT case, the ranking is based on 'the highest variation of absolute values of the product of fitted coefficients and predicted concept values.' The authors interpret higher variance as representing 'volatile' contributions most important to intervene on. The exact computation (e.g., whether variance is over the set of target-dimension outputs at each node, or over the sequence of predictions along the path, and how the path is defined) is not recoverable from the supplied text.",
+        "answer_fact_ids": [
+          "F00024",
+          "F00025"
+        ],
+        "answer_evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 92,
+            "line_end": 92
+          }
+        ],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111951+00:00"
+      },
+      "Q0018": {
+        "question_id": "Q0018",
+        "question": "In the CEBaB case study, FIGS ATTI identified three concepts ('Customer Expectations', 'Overall Satisfaction', 'Service Quality') as the most critical for intervention, yet only one intervention was required to correct the prediction. What specific intervention was applied, and why was a single intervention sufficient when three concepts were flagged as critical?",
+        "origin_section_id": "S010",
+        "origin_unit_id": "S010",
+        "motivating_candidate_ids": [
+          "C00034"
+        ],
+        "motivating_fact_ids": [
+          "F00033"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00034",
+            "accepted_fact_id": "F00033",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "open",
+        "answer": null,
+        "answer_fact_ids": [],
+        "answer_evidence": [],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.111958+00:00"
+      },
+      "Q0019": {
+        "question_id": "Q0019",
+        "question": "The text attributes FIGS-BD's superior intervention performance to 'the impact of editing with binary values (rather than with predicted training data quantiles).' What is the mechanistic or mathematical reason why binary concept editing produces more effective intervention rankings than continuous (logit-based) editing, and is this advantage consistent across all concept types or specific to certain interaction structures?",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "motivating_candidate_ids": [
+          "C00028"
+        ],
+        "motivating_fact_ids": [
+          "F00027"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00028",
+            "accepted_fact_id": "F00027",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "partial",
+        "answer": "The evidence does not isolate the binary-editing mechanism from the FIGS tree architecture. The ablation (F00027) compares 'CBM FIGS + FIGS ATTI' vs 'CBM Linear + Linear ATTI', conflating model structure and editing strategy. No ablation varies only the editing type (binary vs continuous) while holding the model fixed. The consistent Linear < Random pattern across all four datasets (F00026, F00031) suggests that the model's ability to identify relevant concepts (i.e., the tree structure capturing interactions per F00034) is the primary driver of intervention quality, since even uninformed Random selection outperforms Linear ATTI's informed-but-incorrect recommendations. This indirectly argues that architecture, not editing type, is the dominant factor, but the binary-vs-continuous question remains formally unresolved. Whether the advantage is specific to higher-order interaction structures (where binary values create sharper decision boundaries) is not tested.",
+        "answer_fact_ids": [
+          "F00026",
+          "F00027",
+          "F00031",
+          "F00034"
+        ],
+        "answer_evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 88,
+            "line_end": 88
+          },
+          {
+            "section_id": "S007",
+            "unit_id": "S007",
+            "line_start": 51,
+            "line_end": 51
+          },
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 96,
+            "line_end": 96
+          },
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 112,
+            "line_end": 112
+          },
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 114,
+            "line_end": 114
+          }
+        ],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.112028+00:00"
+      },
+      "Q0020": {
+        "question_id": "Q0020",
+        "question": "The claim that FIGS-BD on TravelingBirds 'potentially further disentangles the detrimental spurious correlation that was propagated into the original linear CTT model' is hedged with 'potentially.' What specific analysis or evidence (e.g., correlation structure comparison, concept-target weight inspection) supports or refutes the interpretation that the accuracy gain is due to spurious correlation removal rather than simply better concept ranking?",
+        "origin_section_id": "S007",
+        "origin_unit_id": "S007",
+        "motivating_candidate_ids": [
+          "C00028"
+        ],
+        "motivating_fact_ids": [
+          "F00027"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00028",
+            "accepted_fact_id": "F00027",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "answered",
+        "answer": "The paper provides no specific analysis or evidence that supports or refutes the spurious-correlation interpretation. The claim at L96 is explicitly hedged with 'potentially' and is appended after the authors' own stated explanation (binary-value editing + FIGS ATTI effectiveness). No correlation-structure comparison, no inspection of which concept-target weights are spurious, and no ablation that isolates the disentanglement effect from the ranking effect is present in the supplied sections. The interpretation remains a speculative hypothesis with no supporting evidence in the paper.",
+        "answer_fact_ids": [
+          "F00028",
+          "F00029"
+        ],
+        "answer_evidence": [
+          {
+            "section_id": "S010",
+            "unit_id": "S010",
+            "line_start": 96,
+            "line_end": 96
+          }
+        ],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.112034+00:00"
+      },
+      "Q0021": {
+        "question_id": "Q0021",
+        "question": "The future work mentions 'counterfactual predictions with FIGS' rather than 'FIGS-BD'. What is the relationship between FIGS and FIGS-BD in the context of counterfactual prediction, and does the binary-augmented distillation step play a role in generating counterfactuals?",
+        "origin_section_id": "S011",
+        "origin_unit_id": "S011",
+        "motivating_candidate_ids": [
+          "C00037"
+        ],
+        "motivating_fact_ids": [
+          "F00035"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00037",
+            "accepted_fact_id": "F00035",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "open",
+        "answer": null,
+        "answer_fact_ids": [],
+        "answer_evidence": [],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.112039+00:00"
+      },
+      "Q0022": {
+        "question_id": "Q0022",
+        "question": "What specific challenges would arise when extending the FIGS-BD binary-augmented distillation approach to post-hoc CBMs, where concepts are learned independently of the model's training process?",
+        "origin_section_id": "S011",
+        "origin_unit_id": "S011",
+        "motivating_candidate_ids": [
+          "C00037"
+        ],
+        "motivating_fact_ids": [
+          "F00035"
+        ],
+        "motivating_candidates": [
+          {
+            "candidate_id": "C00037",
+            "accepted_fact_id": "F00035",
+            "verdict": "supported",
+            "checker_reason": ""
+          }
+        ],
+        "status": "open",
+        "answer": null,
+        "answer_fact_ids": [],
+        "answer_evidence": [],
+        "related_question_ids": [],
+        "created_at": "2026-11-29T06:24:24.112054+00:00"
+      },
+      "Q0023": {
+        "question_id": "Q0023",
+        "question": "How does the choice of binarization threshold (fixed >0 vs data-driven) affect the approximation quality of the FIGS-BD student and the effectiveness of adaptive test-time intervention? Specifically: (a) is the student's fidelity sensitive to the specific threshold value, and is >0 optimal across all four datasets or dataset-specific? (b) how do the two strategies compare, particularly when concept predictions are noisy or miscalibrated?",
+        "origin_section_id": "S002",
+        "origin_unit_id": "S002",
+        "motivating_candidate_ids": [],
+        "motivating_fact_ids": [
+          "F00003",
+          "F00004"
+        ],
+        "motivating_candidates": [],
+        "status": "open",
+        "answer": null,
+        "answer_fact_ids": [],
+        "answer_evidence": [],
+        "related_question_ids": [
+          "Q0001",
+          "Q0005"
+        ],
+        "created_at": "2026-11-29T06:27:33.286820+00:00"
+      }
+    },
+    "clusters": {},
+    "contradictions": {}
+  },
+  "revision": 7,
+  "round": 4,
+  "pending": [
+    {
+      "action": "INVESTIGATE",
+      "prompt": "Examine whether the paper provides mechanistic evidence or explanation for the claim that FIGS-BD's binary distillation helps disentangle spurious correlations in TravelingBirds (F00028). Specifically: (a) does the paper discuss why the distribution shift (changed backgrounds) creates spurious correlations that the linear CTT propagates? (b) is there any evidence that the binary tree structure specifically addresses this, or is the claim purely speculative? (c) does the TravelingBirds result connect to the broader gap pattern (F00043) where linear-CTT datasets show larger distillation loss, or is TravelingBirds an exception to that pattern due to the distribution shift?",
+      "facts": [
+        "F00013",
+        "F00022",
+        "F00026",
+        "F00028",
+        "F00043"
+      ],
+      "questions": [
+        "Q0020"
+      ],
+      "assessments": [],
+      "sections": [
+        "S010"
+      ]
+    },
+    {
+      "action": "INVESTIGATE",
+      "prompt": "Determine whether the paper provides any experimental comparison, ablation, or justification for the choice of binarization threshold (fixed >0 vs data-driven threshold that minimizes distance to true concepts). Specifically: (a) is the >0 threshold used consistently across all experiments, or are data-driven thresholds used in any setting? (b) is there any discussion of sensitivity to the threshold value or of when one strategy might be preferable? (c) does the paper acknowledge this as a design limitation or open question?",
+      "facts": [
+        "F00004",
+        "F00011",
+        "F00038"
+      ],
+      "questions": [
+        "Q0023"
+      ],
+      "assessments": [],
+      "sections": [
+        "S007",
+        "S009"
+      ]
+    }
+  ],
+  "cursor": 1,
+  "round_start_revision": 6,
+  "substantive_revision": 7,
+  "round_start_substantive": 6,
+  "no_progress": 0,
+  "termination": "",
+  "types": {
+    "F00001": "extracted",
+    "F00002": "extracted",
+    "F00003": "extracted",
+    "F00004": "extracted",
+    "F00005": "extracted",
+    "F00006": "extracted",
+    "F00007": "extracted",
+    "F00008": "extracted",
+    "F00009": "extracted",
+    "F00010": "extracted",
+    "F00011": "extracted",
+    "F00012": "extracted",
+    "F00013": "extracted",
+    "F00014": "extracted",
+    "F00015": "extracted",
+    "F00016": "extracted",
+    "F00017": "extracted",
+    "F00018": "extracted",
+    "F00019": "extracted",
+    "F00020": "extracted",
+    "F00021": "extracted",
+    "F00022": "extracted",
+    "F00023": "extracted",
+    "F00024": "extracted",
+    "F00025": "extracted",
+    "F00026": "extracted",
+    "F00027": "extracted",
+    "F00028": "extracted",
+    "F00029": "extracted",
+    "F00030": "extracted",
+    "F00031": "extracted",
+    "F00032": "extracted",
+    "F00033": "extracted",
+    "F00034": "extracted",
+    "F00035": "extracted",
+    "F00036": "extracted",
+    "F00037": "boundary",
+    "F00038": "extracted",
+    "F00039": "boundary",
+    "F00040": "boundary",
+    "F00041": "boundary",
+    "F00042": "derived",
+    "F00043": "derived",
+    "F00044": "derived",
+    "F00045": "boundary",
+    "F00046": "boundary",
+    "F00047": "boundary"
+  },
+  "assessments": {
+    "A00001": {
+      "kind": "not_found",
+      "text": "The specific mapping function from the corrected binary concept values back to the original continuous concept representation is not described in the supplied sections. The text (referenced in F00005) states only that 'the corrected binary concept values are mapped back to the original concept representation for the CTT model' without specifying the functional form (e.g., identity mapping 0→0/1→1, inverse of the binarization threshold, or some other transformation). The relevant details may reside in the distillation section or Appendix, neither of which is included here.",
+      "facts": [
+        "F00005"
+      ],
+      "questions": [
+        "Q0003"
+      ],
+      "sections": [
+        "S010"
+      ],
+      "evidence": [],
+      "task": "R001_T02",
+      "target": "Recover the precise mathematical formulation of the FIGS-BD ATTI ranking algorithm: how the 'variance of absolute predictions across the target dimension' is computed along the tree path for a given sample, and how this differs from the linear CTT ATTI ranking. Additionally, clarify the specific mapping function used to convert corrected binary concept values back to the original continuous concept representation for the CTT model, and whether the paper provides any mechanistic justification for why binary editing outperforms continuous (logit-based) editing."
+    },
+    "A00002": {
+      "kind": "not_found",
+      "text": "No specific rule counts or model size numbers for FIGS-BD or XGBoost are provided in the supplied sections. The text only states FIGS-BD has 'significantly less rules' and uses a 'single multi-output model' versus XGBoost's per-class ensemble, without quantification.",
+      "facts": [
+        "F00021"
+      ],
+      "questions": [],
+      "sections": [
+        "S009"
+      ],
+      "evidence": [
+        {
+          "section_id": "S009",
+          "unit_id": "S009",
+          "line_start": 69,
+          "line_end": 69
+        }
+      ],
+      "task": "R002_T01",
+      "target": "Investigate two related issues from the distillation and prediction performance section: (1) On CEBaB, FIGS-BD (0.871 R²) outperforms its teacher TBM Transformer (0.868 R²). What explanation or mechanism does the paper provide for this, and is this consistent with standard distillation theory? (2) What are the specific rule counts or model sizes for FIGS-BD versus XGBoost on each dataset, supporting the claim that FIGS-BD is 'significantly fewer rules'? Select relevant facts about performance comparisons and the CEBaB results."
+    },
+    "A00003": {
+      "kind": "not_found",
+      "text": "Specific rule counts for FIGS-BD and XGBoost on any dataset are not present in the supplied sections. The only structural information given is that XGBoost 'fits a separate model for each class' while FIGS-BD 'fits a single multi-output model,' and that FIGS-BD has 'significantly less rules.' No numerical rule counts or parameter counts are provided.",
+      "facts": [
+        "F00021"
+      ],
+      "questions": [
+        "Q0016"
+      ],
+      "sections": [
+        "S009"
+      ],
+      "evidence": [
+        {
+          "section_id": "S009",
+          "unit_id": "S009",
+          "line_start": 69,
+          "line_end": 69
+        }
+      ],
+      "task": "R002_T01",
+      "target": "Investigate two related issues from the distillation and prediction performance section: (1) On CEBaB, FIGS-BD (0.871 R²) outperforms its teacher TBM Transformer (0.868 R²). What explanation or mechanism does the paper provide for this, and is this consistent with standard distillation theory? (2) What are the specific rule counts or model sizes for FIGS-BD versus XGBoost on each dataset, supporting the claim that FIGS-BD is 'significantly fewer rules'? Select relevant facts about performance comparisons and the CEBaB results."
+    }
+  },
+  "assessment_dependencies": {
+    "Q0004": [],
+    "Q0006": [],
+    "Q0011": [],
+    "Q0017": [],
+    "Q0019": [],
+    "Q0015": [],
+    "Q0002": [],
+    "Q0020": []
+  },
+  "question_evidence": {
+    "Q0023": [
+      {
+        "section_id": "S002",
+        "unit_id": "S002",
+        "line_start": 16,
+        "line_end": 16
+      },
+      {
+        "section_id": "S003",
+        "unit_id": "S003",
+        "line_start": 24,
+        "line_end": 24
+      },
+      {
+        "section_id": "S003",
+        "unit_id": "S003",
+        "line_start": 30,
+        "line_end": 30
+      },
+      {
+        "section_id": "S007",
+        "unit_id": "S007",
+        "line_start": 47,
+        "line_end": 47
+      }
+    ]
+  },
+  "question_triage": {
+    "Q0007": {
+      "decision": "defer",
+      "round": 2
+    },
+    "Q0008": {
+      "decision": "defer",
+      "round": 2
+    },
+    "Q0009": {
+      "decision": "defer",
+      "round": 2
+    },
+    "Q0010": {
+      "decision": "defer",
+      "round": 2
+    },
+    "Q0012": {
+      "decision": "defer",
+      "round": 2
+    },
+    "Q0013": {
+      "decision": "defer",
+      "round": 2
+    },
+    "Q0014": {
+      "decision": "defer",
+      "round": 2
+    },
+    "Q0018": {
+      "decision": "defer",
+      "round": 2
+    },
+    "Q0021": {
+      "decision": "defer",
+      "round": 2
+    },
+    "Q0022": {
+      "decision": "defer",
+      "round": 2
+    }
+  },
+  "question_merges": {
+    "Q0001": "Q0023",
+    "Q0005": "Q0023"
+  },
+  "episodes": [
+    {
+      "id": "R001_T01",
+      "action": "INVESTIGATE",
+      "prompt": "Recover the formal mathematical definition of the FIGS-BD prediction function, including: (a) the greedy tree construction procedure and how trees are selected/added, (b) the specific maximum depth bound used and its rationale, (c) the multi-output variant's architecture and loss function for distilling soft-labels, and (d) how the composition of trees and rules yields an interpretable sum of concept interactions. Also clarify the relationship between the data-driven and interpretable (>0) binarization thresholds in the distillation pipeline.",
+      "selected": {
+        "facts": [
+          "F00004",
+          "F00008",
+          "F00009",
+          "F00010",
+          "F00011",
+          "F00012",
+          "F00027"
+        ],
+        "questions": [
+          "Q0004",
+          "Q0006",
+          "Q0011"
+        ],
+        "assessments": [],
+        "sections": [
+          "S007"
+        ]
+      },
+      "note": "",
+      "accepted": [
+        "F00037",
+        "F00038",
+        "Q0004",
+        "Q0006",
+        "Q0011"
+      ],
+      "rejected": [],
+      "logs": [
+        "call_logs/R001_T01_executor_1795933598738321000_df51dd.json",
+        "call_logs/R001_T01_verifier_1795933614787252000_f97b34.json"
+      ],
+      "section_facts_added": [
+        "F00027"
+      ],
+      "context_hash": "ec987daaff409338883d7b87e1700cc83426a12a6237900ad27029bfd7730e51",
+      "validation_errors": [],
+      "executor_feedback": "The supplied source section (S007, L43–59) provides only a high-level overview of FIGS-BD. The formal mathematical details requested (greedy criterion, specific depth bound, multi-output architecture, loss function) are not present in these lines. The full algorithmic specification likely resides in the referenced FIGS paper or in a later section of this document not included in the supplied source.",
+      "proposals": [
+        {
+          "kind": "boundary",
+          "text": "The source (S007, L45, L59) states that FIGS-BD 'greedily approximates f by constructing a sum of shallow trees' and that the composition is 'a flexible, yet upper bounded, number of trees and rules,' but does not provide: (i) the formal mathematical expression of the prediction function (e.g., f(x) = Σ_i T_i(x) with explicit tree structure), (ii) the specific greedy selection criterion (e.g., residual minimization, gain-based splitting), (iii) the specific numerical depth bound, or (iv) the architecture/loss of the multi-output variant. These details are referenced but not elaborated in the supplied sections.",
+          "facts": [
+            "F00008",
+            "F00009",
+            "F00012"
+          ],
+          "questions": [],
+          "assessments": [],
+          "spans": [
+            {
+              "a": 45,
+              "b": 45
+            },
+            {
+              "a": 59,
+              "b": 59
+            }
+          ]
+        },
+        {
+          "kind": "fact",
+          "text": "The source presents two alternative binarization strategies for CBM predicted concepts: (1) data-driven thresholds that minimize the distance between true concepts, and (2) a fixed interpretable threshold of >0. Both are used as inputs to the FIGS-BD distillation pipeline alongside the teacher's predicted target logits. The source does not state a formal relationship between the two (e.g., whether one is a special case of the other, or whether they are applied in different experimental settings).",
+          "facts": [
+            "F00011",
+            "F00004"
+          ],
+          "questions": [],
+          "assessments": [],
+          "spans": [
+            {
+              "a": 47,
+              "b": 47
+            }
+          ]
+        },
+        {
+          "kind": "partial_answer",
+          "text": "The source establishes that the FIGS-BD prediction function is a sum of shallow decision trees that greedily approximates the Boolean function f: {0,1}^d → R. Interpretability is argued qualitatively: the 'flexible, yet upper bounded, number of trees and rules' allows practitioners to 'understand predictions as a sum of interactions between concepts' (L45). Expressiveness beyond a linear model is implied by the fact that decision trees can capture non-additive interactions (e.g., AND/OR/NOT combinations of concepts), which a linear model cannot represent. However, the formal mathematical definition (explicit functional form, greedy selection criterion, stopping condition) is not provided in the supplied sections.",
+          "facts": [
+            "F00009",
+            "F00012"
+          ],
+          "questions": [
+            "Q0004"
+          ],
+          "assessments": [],
+          "spans": [
+            {
+              "a": 45,
+              "b": 45
+            },
+            {
+              "a": 53,
+              "b": 59
+            }
+          ]
+        },
+        {
+          "kind": "partial_answer",
+          "text": "The source confirms that FIGS-BD restricts the maximum depth of trees 'to maintain interpretability' (L45) and refers to them as 'shallow trees' (L59), but does not state a specific numerical depth bound (e.g., depth ≤ 2 or depth ≤ 3). The rationale given is interpretability: shallower trees correspond to interactions involving fewer concepts, which are more readily understood by practitioners. The effect on approximation error as d grows is not quantified in the supplied sections.",
+          "facts": [
+            "F00008",
+            "F00012"
+          ],
+          "questions": [
+            "Q0006"
+          ],
+          "assessments": [],
+          "spans": [
+            {
+              "a": 45,
+              "b": 45
+            },
+            {
+              "a": 59,
+              "b": 59
+            }
+          ]
+        },
+        {
+          "kind": "partial_answer",
+          "text": "The source states that a 'multi-output variant' of FIGS is introduced 'to distill the soft-labels (i.e. target logits or probabilities) of CTT CBMs' (L45). This implies the variant outputs multiple values (one per target class) rather than a single scalar, and the distillation target is the teacher's predicted logits/probabilities rather than hard labels. However, the specific architecture (e.g., whether each tree outputs a vector, whether a separate tree is trained per output, or whether a shared trunk with output-specific heads is used) and the specific loss function (e.g., cross-entropy on logits, MSE on probabilities) are not described in the supplied sections.",
+          "facts": [
+            "F00008"
+          ],
+          "questions": [
+            "Q0011"
+          ],
+          "assessments": [],
+          "spans": [
+            {
+              "a": 45,
+              "b": 45
+            },
+            {
+              "a": 47,
+              "b": 47
+            }
+          ]
+        }
+      ],
+      "checks": [
+        {
+          "i": 0,
+          "ok": true,
+          "reason": "Accurately identifies that S007 (L45, L59) mentions the greedy sum-of-trees construction and multi-output variant but does not provide a formal mathematical expression, specific greedy selection criterion, numerical depth bound, or multi-output architecture/loss. All four omissions are verifiable from the supplied source text."
+        },
+        {
+          "i": 1,
+          "ok": true,
+          "reason": "Correctly reports L47's presentation of two binarization options (data-driven minimizing distance to true concepts, and fixed >0 threshold) and their use alongside teacher logits in FIGS-BD. The observation that no formal relationship between the two strategies is stated in the source is accurate—L47 lists them as alternatives without specifying which is used in which setting or whether one subsumes the other."
+        },
+        {
+          "i": 2,
+          "ok": true,
+          "reason": "Valid partial answer to Q0004. Correctly identifies that the source provides a qualitative interpretability argument (L45: sum of interactions between concepts) and a qualitative expressiveness argument (L59: sum of shallow trees approximating the Boolean function, contrasted with the exponential cost of exact Fourier representation). The inference that trees capture non-additive interactions beyond linear models is mathematically sound and properly framed as 'implied' rather than explicitly stated. Correctly notes the absence of a formal functional definition, selection criterion, and stopping condition."
+        },
+        {
+          "i": 3,
+          "ok": true,
+          "reason": "Valid partial answer to Q0006. Correctly identifies that L45 states the depth restriction is 'to maintain interpretability' and L59 uses the term 'shallow trees,' but no specific numerical bound is given. The inference that shallower trees correspond to fewer concepts per interaction is a reasonable reading of the interpretability rationale. Correctly notes the absence of any quantitative error analysis as d grows."
+        },
+        {
+          "i": 4,
+          "ok": true,
+          "reason": "Valid partial answer to Q0011. Correctly identifies that L45 introduces a 'multi-output variant' for distilling soft-labels (logits or probabilities), and that L47 confirms the distillation target is teacher-predicted logits. The inference that 'multi-output' implies one output per target class is reasonable. Correctly notes that the specific architecture (shared trunk vs separate trees, vector-valued leaves) and loss function are not described in the supplied sections."
+        }
+      ],
+      "unverified_questions": []
+    },
+    {
+      "id": "R001_T02",
+      "action": "INVESTIGATE",
+      "prompt": "Recover the precise mathematical formulation of the FIGS-BD ATTI ranking algorithm: how the 'variance of absolute predictions across the target dimension' is computed along the tree path for a given sample, and how this differs from the linear CTT ATTI ranking. Additionally, clarify the specific mapping function used to convert corrected binary concept values back to the original continuous concept representation for the CTT model, and whether the paper provides any mechanistic justification for why binary editing outperforms continuous (logit-based) editing.",
+      "selected": {
+        "facts": [
+          "F00005",
+          "F00024",
+          "F00025",
+          "F00027",
+          "F00029",
+          "F00023",
+          "F00026",
+          "F00028",
+          "F00030",
+          "F00031",
+          "F00032",
+          "F00033"
+        ],
+        "questions": [
+          "Q0003",
+          "Q0017",
+          "Q0019"
+        ],
+        "assessments": [],
+        "sections": [
+          "S010"
+        ]
+      },
+      "note": "",
+      "accepted": [
+        "F00039",
+        "F00040",
+        "Q0017",
+        "A00001",
+        "Q0019"
+      ],
+      "rejected": [],
+      "logs": [
+        "call_logs/R001_T02_executor_1795933617777671000_c16de1.json",
+        "call_logs/R001_T02_verifier_1795933634134639000_1931c8.json"
+      ],
+      "section_facts_added": [
+        "F00023",
+        "F00026",
+        "F00028",
+        "F00030",
+        "F00031",
+        "F00032",
+        "F00033"
+      ],
+      "context_hash": "41904445cfc7908a316754a5cc0a9bcae0ef4188c303e35cf524e00abd88a693",
+      "validation_errors": [],
+      "executor_feedback": "The core algorithmic details (Algorithm 1, Appendix A.2) and the binarization/mapping specifics are in sections not supplied here. To fully resolve Q0017 and Q0003, the appendix and the distillation section (around lines 28–35) would need to be provided.",
+      "proposals": [
+        {
+          "kind": "boundary",
+          "text": "The precise mathematical formulation of the FIGS-BD ATTI ranking (Algorithm 1) and the details of the variance computation along the tree path are explicitly deferred to Appendix A.2, which is not present in the supplied sections. The main text (line 92) provides only a high-level description: 'highest variance of absolute predictions (across the target dimension) path, from where the concepts are identified, that the sample falls down.' Without Appendix A.2, the exact formula (e.g., whether variance is computed over the set of target-dimension predictions at each node along the path, or over the sequence of predictions encountered) cannot be recovered.",
+          "facts": [
+            "F00024",
+            "F00025"
+          ],
+          "questions": [],
+          "assessments": [],
+          "spans": [
+            {
+              "a": 92,
+              "b": 92
+            }
+          ]
+        },
+        {
+          "kind": "boundary",
+          "text": "The paper provides no mechanistic or mathematical justification for why binary concept editing outperforms continuous (logit-based) editing. Line 96 states 'This highlights the impact of editing with binary values (rather than with predicted training data quantiles)' as an interpretive claim, and offers only a hedged hypothesis: 'potentially further disentangling the detrimental spurious correlation that was propagated into the original linear CTT model.' No ablation isolates the binary-editing mechanism from the FIGS tree structure, and no theoretical argument is provided.",
+          "facts": [
+            "F00029",
+            "F00028"
+          ],
+          "questions": [],
+          "assessments": [],
+          "spans": [
+            {
+              "a": 96,
+              "b": 96
+            }
+          ]
+        },
+        {
+          "kind": "partial_answer",
+          "text": "The supplied sections do not contain the precise mathematical formulation. The main text (line 92) states the ranking is based on 'the highest variance of absolute predictions (across the target dimension) path, from where the concepts are identified, that the sample falls down,' and defers full details to Algorithm 1 and Appendix A.2. For the linear CTT case, the ranking is based on 'the highest variation of absolute values of the product of fitted coefficients and predicted concept values.' The authors interpret higher variance as representing 'volatile' contributions most important to intervene on. The exact computation (e.g., whether variance is over the set of target-dimension outputs at each node, or over the sequence of predictions along the path, and how the path is defined) is not recoverable from the supplied text.",
+          "facts": [
+            "F00024",
+            "F00025"
+          ],
+          "questions": [
+            "Q0017"
+          ],
+          "assessments": [],
+          "spans": [
+            {
+              "a": 92,
+              "b": 92
+            }
+          ]
+        },
+        {
+          "kind": "not_found",
+          "text": "The specific mapping function from the corrected binary concept values back to the original continuous concept representation is not described in the supplied sections. The text (referenced in F00005) states only that 'the corrected binary concept values are mapped back to the original concept representation for the CTT model' without specifying the functional form (e.g., identity mapping 0→0/1→1, inverse of the binarization threshold, or some other transformation). The relevant details may reside in the distillation section or Appendix, neither of which is included here.",
+          "facts": [
+            "F00005"
+          ],
+          "questions": [
+            "Q0003"
+          ],
+          "assessments": [],
+          "spans": []
+        },
+        {
+          "kind": "partial_answer",
+          "text": "The paper does not provide a mechanistic or mathematical justification for why binary editing outperforms continuous editing. The authors make an interpretive claim (line 96) that results 'highlight the impact of editing with binary values (rather than with predicted training data quantiles),' and offer one hedged hypothesis: binary editing may 'potentially further disentangle the detrimental spurious correlation that was propagated into the original linear CTT model.' However, no ablation isolates the binary-editing mechanism from the FIGS tree structure (the ablation in Figure 2/line 96 conflates both the model architecture and the editing strategy), and no theoretical argument is given. Whether the advantage is specific to certain interaction structures (e.g., higher-order interactions where binary values create sharper decision boundaries) is not addressed.",
+          "facts": [
+            "F00029",
+            "F00028",
+            "F00027"
+          ],
+          "questions": [
+            "Q0019"
+          ],
+          "assessments": [],
+          "spans": [
+            {
+              "a": 96,
+              "b": 96
+            }
+          ]
+        }
+      ],
+      "checks": [
+        {
+          "i": 0,
+          "ok": true,
+          "reason": "Line 92 confirms Algorithm 1 and Appendix A.2 are referenced for full details but neither is present in the supplied sections; the main text provides only a high-level description ('highest variance of absolute predictions (across the target dimension) path, from where the concepts are identified, that the sample falls down'), making the exact formula unrecoverable. The boundary is correctly established."
+        },
+        {
+          "i": 1,
+          "ok": true,
+          "reason": "Line 96 contains only an interpretive claim ('highlights the impact of editing with binary values') and a hedged hypothesis ('potentially further disentangling the detrimental spurious correlation'). The ablation (CBM FIGS + FIGS ATTI vs CBM Linear + Linear ATTI) conflates model architecture with editing strategy, so no isolated test of the binary-editing mechanism exists. No theoretical argument is provided. The boundary is correctly established."
+        },
+        {
+          "i": 2,
+          "ok": true,
+          "reason": "The partial answer accurately reports what line 92 provides (high-level variance-based ranking description for FIGS, coefficient-product variation for linear, 'volatile' interpretation) and correctly identifies that the precise mathematical formulation is deferred to Algorithm 1 and Appendix A.2, neither of which is in the supplied sections. The ambiguity in what the variance is computed over (set of outputs at each node vs. sequence along the path) is a legitimate gap."
+        },
+        {
+          "i": 3,
+          "ok": true,
+          "reason": "The supplied section S010 (lines 84–117) covers Section 6 (ATTI) and contains no description of the mapping function from binary back to continuous concept values. F00005 confirms only that 'corrected binary concept values are mapped back to the original concept representation' without specifying the functional form. The not_found is a valid scoped search outcome over the supplied sections."
+        },
+        {
+          "i": 4,
+          "ok": true,
+          "reason": "The partial answer correctly identifies that line 96 provides only an interpretive claim and a hedged hypothesis, that the ablation (CBM FIGS + FIGS ATTI vs CBM Linear + Linear ATTI) conflates model architecture with editing strategy so the binary-editing effect is not isolated, and that no theoretical argument or analysis of interaction-structure specificity is provided. All claims are supported by the source."
+        }
+      ],
+      "unverified_questions": []
+    },
+    {
+      "id": "R002_T01",
+      "action": "INVESTIGATE",
+      "prompt": "Investigate two related issues from the distillation and prediction performance section: (1) On CEBaB, FIGS-BD (0.871 R²) outperforms its teacher TBM Transformer (0.868 R²). What explanation or mechanism does the paper provide for this, and is this consistent with standard distillation theory? (2) What are the specific rule counts or model sizes for FIGS-BD versus XGBoost on each dataset, supporting the claim that FIGS-BD is 'significantly fewer rules'? Select relevant facts about performance comparisons and the CEBaB results.",
+      "selected": {
+        "facts": [
+          "F00019",
+          "F00020",
+          "F00021",
+          "F00022",
+          "F00016",
+          "F00017",
+          "F00018"
+        ],
+        "questions": [
+          "Q0015",
+          "Q0016"
+        ],
+        "assessments": [],
+        "sections": [
+          "S009"
+        ]
+      },
+      "note": "",
+      "accepted": [
+        "F00041",
+        "A00002",
+        "Q0015",
+        "A00003"
+      ],
+      "rejected": [],
+      "logs": [
+        "call_logs/R002_T01_executor_1795933641095720000_148fa7.json",
+        "call_logs/R002_T01_verifier_1795933643843299000_0441d0.json"
+      ],
+      "section_facts_added": [
+        "F00016",
+        "F00017",
+        "F00018"
+      ],
+      "context_hash": "b2ae7b2c2fc22f0a265782f23cb30fbe9b36010ab96e175befe0b98fa18007a2",
+      "validation_errors": [],
+      "executor_feedback": "",
+      "proposals": [
+        {
+          "kind": "boundary",
+          "text": "The paper acknowledges that FIGS-BD 'generalizes better than the original CBM in some cases (CEBaB)' but provides no mechanism, explanation, or theoretical justification for the student outperforming the teacher. The supplied sections contain no discussion of why this inversion occurs.",
+          "facts": [
+            "F00019"
+          ],
+          "questions": [],
+          "assessments": [],
+          "spans": [
+            {
+              "a": 69,
+              "b": 69
+            }
+          ]
+        },
+        {
+          "kind": "not_found",
+          "text": "No specific rule counts or model size numbers for FIGS-BD or XGBoost are provided in the supplied sections. The text only states FIGS-BD has 'significantly less rules' and uses a 'single multi-output model' versus XGBoost's per-class ensemble, without quantification.",
+          "facts": [
+            "F00021"
+          ],
+          "questions": [],
+          "assessments": [],
+          "spans": [
+            {
+              "a": 69,
+              "b": 69
+            }
+          ]
+        },
+        {
+          "kind": "partial_answer",
+          "text": "The paper does not provide a mechanism for the student-teacher inversion on CEBaB; it merely observes the phenomenon. The 'over 92.5%' framing is technically consistent (0.871/0.868 ≈ 100.3% > 92.5%) but implies the student is always below the teacher, which CEBaB contradicts. From standard distillation theory, a student trained to mimic a teacher is not expected to exceed it; student-teacher inversion is empirically documented in ML but typically attributed to the student's inductive bias acting as an implicit regularizer or the teacher overfitting to training data. The paper offers no such explanation.",
+          "facts": [
+            "F00019",
+            "F00020"
+          ],
+          "questions": [
+            "Q0015"
+          ],
+          "assessments": [],
+          "spans": [
+            {
+              "a": 69,
+              "b": 69
+            },
+            {
+              "a": 81,
+              "b": 81
+            }
+          ]
+        },
+        {
+          "kind": "not_found",
+          "text": "Specific rule counts for FIGS-BD and XGBoost on any dataset are not present in the supplied sections. The only structural information given is that XGBoost 'fits a separate model for each class' while FIGS-BD 'fits a single multi-output model,' and that FIGS-BD has 'significantly less rules.' No numerical rule counts or parameter counts are provided.",
+          "facts": [
+            "F00021"
+          ],
+          "questions": [
+            "Q0016"
+          ],
+          "assessments": [],
+          "spans": [
+            {
+              "a": 69,
+              "b": 69
+            }
+          ]
+        }
+      ],
+      "checks": [
+        {
+          "i": 0,
+          "ok": true,
+          "reason": "Correctly identifies that L69 acknowledges the CEBaB generalization advantage without providing any mechanism or theoretical justification; the supplied section (L67–L83) indeed contains no explanation for the student-teacher inversion."
+        },
+        {
+          "i": 1,
+          "ok": true,
+          "reason": "Accurate scoped not_found: the supplied sections (L67–L83) contain only the qualitative phrase 'significantly less rules' and the architectural distinction (single multi-output vs. per-class ensemble), with no numerical rule or parameter counts."
+        },
+        {
+          "i": 2,
+          "ok": true,
+          "reason": "Correctly identifies the paper provides no mechanism (L69 merely observes the phenomenon); the 0.871/0.868 ≈ 100.3% calculation is accurate and the observation that 'over 92.5%' framing implicitly assumes student ≤ teacher is valid; the general ML explanation is appropriately framed as external context, not attributed to the paper; the answer appropriately addresses the core of Q0015 while acknowledging the paper's silence on theoretical guarantees."
+        },
+        {
+          "i": 3,
+          "ok": true,
+          "reason": "Accurate scoped not_found: the supplied sections contain no numerical rule counts or parameter counts; only the qualitative statements at L69 ('significantly less rules,' 'single multi-output model' vs. 'separate model for each class') are present, which the proposal correctly identifies as the extent of available structural information."
+        }
+      ],
+      "unverified_questions": []
+    },
+    {
+      "id": "R002_T02",
+      "action": "CONSOLIDATE",
+      "prompt": "Merge Q0001 and Q0005 into a single question about the binarization strategy choice in FIGS-BD. Both questions concern how the choice of binarization threshold (fixed >0 vs data-driven) affects the approximation quality of the FIGS-BD student and the effectiveness of adaptive test-time intervention. The merged question should capture: (a) sensitivity to the specific threshold value, (b) comparison between the two strategies, and (c) impact on both prediction fidelity and intervention quality.",
+      "selected": {
+        "facts": [
+          "F00004",
+          "F00011",
+          "F00038"
+        ],
+        "questions": [
+          "Q0001",
+          "Q0005"
+        ],
+        "assessments": [],
+        "sections": []
+      },
+      "note": "",
+      "accepted": [
+        "Q0023"
+      ],
+      "rejected": [],
+      "logs": [
+        "call_logs/R002_T02_executor_1795933646087991000_b4bf7a.json",
+        "call_logs/R002_T02_verifier_1795933647249736000_5b05d4.json"
+      ],
+      "section_facts_added": [],
+      "context_hash": "1f6f27603578e9385192405c0b78bfcb7f4e5d0df3373ea04bb296644453dc67",
+      "validation_errors": [],
+      "executor_feedback": "",
+      "proposals": [
+        {
+          "kind": "merge_questions",
+          "text": "How does the choice of binarization threshold (fixed >0 vs data-driven) affect the approximation quality of the FIGS-BD student and the effectiveness of adaptive test-time intervention? Specifically: (a) is the student's fidelity sensitive to the specific threshold value, and is >0 optimal across all four datasets or dataset-specific? (b) how do the two strategies compare, particularly when concept predictions are noisy or miscalibrated?",
+          "facts": [],
+          "questions": [
+            "Q0001",
+            "Q0005"
+          ],
+          "assessments": [],
+          "spans": []
+        }
+      ],
+      "checks": [
+        {
+          "i": 0,
+          "ok": true,
+          "reason": "The merged question preserves all distinct unresolved concerns from both source questions: (a) captures Q0001's sensitivity to the specific threshold value and the dataset-specific optimality of >0; (b) captures Q0005's comparison between the two strategies under noisy/miscalibrated conditions. The main clause preserves the shared concern about approximation quality and adaptive intervention effectiveness. No material detail is lost; the minor implicit reference to 'teacher CBM' as the fidelity target is contextually clear from the FIGS-BD framework description."
+        }
+      ],
+      "unverified_questions": []
+    },
+    {
+      "id": "R003_T01",
+      "action": "INVESTIGATE",
+      "prompt": "Compute the quantitative performance gap between FIGS-BD and its teacher model on each of the four datasets (CUB, TravelingBirds, AGNews, CEBaB), expressing the gap both in absolute terms and as a percentage of teacher performance. Then assess whether the magnitude of the gap is consistent with the characterization of CTT relationship complexity: F00022 states CUB and TravelingBirds have 'fairly linear CTT relationships' while AGNews and CEBaB require complex Transformer models. Determine whether the distillation loss is larger or smaller on the linear-CTT datasets versus the complex-CTT datasets, and what this pattern implies about where FIGS-BD distillation is most and least effective.",
+      "selected": {
+        "facts": [
+          "F00016",
+          "F00017",
+          "F00018",
+          "F00019",
+          "F00020",
+          "F00022"
+        ],
+        "questions": [
+          "Q0002"
+        ],
+        "assessments": [],
+        "sections": []
+      },
+      "note": "",
+      "accepted": [
+        "F00042",
+        "F00043",
+        "Q0002"
+      ],
+      "rejected": [],
+      "logs": [
+        "call_logs/R003_T01_executor_1795933659865534000_3e8695.json",
+        "call_logs/R003_T01_verifier_1795933675102565000_72971f.json"
+      ],
+      "section_facts_added": [],
+      "context_hash": "88a60fea9b40ebaa3e900371ecf0ac88314bfa30780d2b7515a66404d7ae6cda",
+      "validation_errors": [],
+      "executor_feedback": "",
+      "proposals": [
+        {
+          "kind": "derive",
+          "text": "Quantitative performance gaps (FIGS-BD vs. best teacher): CUB (linear CTT): absolute gap 3.9 pp, FIGS-BD retains 95.1% of teacher (4.9% loss). TravelingBirds (linear CTT): absolute gap 3.9 pp, FIGS-BD retains 92.5% of teacher (7.5% loss). AGNews (complex CTT): absolute gap 0.8 pp, FIGS-BD retains 99.1% of teacher (0.9% loss). CEBaB (complex CTT, R² metric): FIGS-BD EXCEEDS teacher by 0.003 R² (100.3% of teacher, i.e., negative gap). Mean gap on linear-CTT datasets: ~6.2%; mean gap on complex-CTT datasets: ~0.3% (including one negative gap).",
+          "facts": [
+            "F00016",
+            "F00017",
+            "F00018",
+            "F00019",
+            "F00022"
+          ],
+          "questions": [],
+          "assessments": [],
+          "spans": []
+        },
+        {
+          "kind": "derive",
+          "text": "The distillation loss is systematically LARGER on linear-CTT datasets (CUB: 4.9%, TravelingBirds: 7.5%) than on complex-CTT datasets (AGNews: 0.9%, CEBaB: −0.3%). This is counterintuitive if one expects distilling from a complex model to be harder. The pattern is consistent with the interpretation that on linear-CTT datasets the teacher (CBM Linear) is already near-optimal for the task, so FIGS-BD's tree-based inductive bias introduces a representational mismatch; on complex-CTT datasets the Transformer teacher's capacity does not translate into superior generalization, and FIGS-BD's structure provides comparable or better performance. FIGS-BD is therefore most effective (smallest loss or gain) precisely where the teacher is most complex—i.e., where the interpretability motivation for distillation is strongest.",
+          "facts": [
+            "F00016",
+            "F00017",
+            "F00018",
+            "F00019",
+            "F00022"
+          ],
+          "questions": [],
+          "assessments": [],
+          "spans": []
+        },
+        {
+          "kind": "answer",
+          "text": "The quantitative gaps are: CUB 3.9 pp (4.9% of teacher), TravelingBirds 3.9 pp (7.5%), AGNews 0.8 pp (0.9%), CEBaB −0.003 R² (FIGS-BD exceeds teacher). The gap does correlate with CTT complexity: it is larger on the 'fairly linear' CTT datasets (CUB, TravelingBirds; mean ~6.2% loss) and smaller or negative on the complex-CTT datasets (AGNews, CEBaB; mean ~0.3% loss). This implies FIGS-BD distillation is least effective where the teacher is already a simple linear model (the tree architecture adds unnecessary representational overhead) and most effective where the teacher is a complex Transformer (FIGS-BD matches or exceeds the teacher, delivering interpretability at no performance cost). Note: F00020's claim of 'over 92.5%' is marginally inaccurate for TravelingBirds (92.47%), but the overall characterization holds.",
+          "facts": [
+            "F00016",
+            "F00017",
+            "F00018",
+            "F00019",
+            "F00020",
+            "F00022"
+          ],
+          "questions": [
+            "Q0002"
+          ],
+          "assessments": [],
+          "spans": []
+        }
+      ],
+      "checks": [
+        {
+          "i": 0,
+          "ok": true,
+          "reason": "All arithmetic verified: CUB gap 79.8−75.9=3.9 pp, retention 75.9/79.8=95.1%; TravelingBirds 51.8−47.9=3.9 pp, retention 47.9/51.8=92.47%≈92.5%; AGNews 89.6−88.8=0.8 pp, retention 88.8/89.6=99.1%; CEBaB 0.871−0.868=+0.003 R², ratio 100.3%. Mean gaps: (4.9+7.5)/2=6.2% and (0.9+(−0.3))/2=0.3%. Linear/complex CTT assignment matches F00022."
+        },
+        {
+          "i": 1,
+          "ok": true,
+          "reason": "The observed pattern (larger loss on linear-CTT, smaller/negative on complex-CTT) is correctly stated from the data. The mechanistic explanation is explicitly hedged as 'consistent with the interpretation that…', making it a properly labeled hypothesis rather than a definitive causal claim. The concluding sentence is a descriptive summary of the observed pattern, not an unsupported assertion."
+        },
+        {
+          "i": 2,
+          "ok": true,
+          "reason": "All four gap values are arithmetically correct. The correlation with CTT complexity (larger on linear, smaller/negative on complex) is supported by F00022's classification. The note that F00020's 'over 92.5%' is marginally inaccurate for TravelingBirds (92.47%) is a valid numerical observation, not a supersession of an accurate claim. The interpretive implications are framed as inferences from the data pattern rather than proven mechanisms."
+        }
+      ],
+      "unverified_questions": []
+    },
+    {
+      "id": "R003_T02",
+      "action": "INVESTIGATE",
+      "prompt": "Critically evaluate the adaptive test-time intervention (ATTI) experimental evidence across all datasets. Specifically: (a) assess the robustness of the finding that Linear ATTI underperforms Random ATTI (F00031) — is this consistent across all datasets and intervention budgets, or limited to specific settings? (b) determine whether the convergence of Random selection to FIGS ATTI performance at high intervention budgets (F00026) qualifies the claimed superiority of FIGS ATTI, and at what intervention budget the advantage becomes negligible; (c) evaluate whether the difference in uncorrectable sample counts (FIGS: 3, Linear: 4, Random: 4, with 3 shared) on AGNews/CEBaB (F00030) constitutes meaningful evidence of FIGS ATTI's advantage or is within noise. Synthesize these findings to assess the strength of evidence supporting the paper's central claim that FIGS-BD enables more effective adaptive intervention than linear CTT models.",
+      "selected": {
+        "facts": [
+          "F00026",
+          "F00027",
+          "F00028",
+          "F00030",
+          "F00031",
+          "F00034"
+        ],
+        "questions": [
+          "Q0019"
+        ],
+        "assessments": [],
+        "sections": []
+      },
+      "note": "",
+      "accepted": [
+        "F00044",
+        "F00045",
+        "F00046",
+        "Q0019"
+      ],
+      "rejected": [],
+      "logs": [
+        "call_logs/R003_T02_executor_1795933678313503000_796ed7.json",
+        "call_logs/R003_T02_verifier_1795933683555445000_252bdf.json"
+      ],
+      "section_facts_added": [],
+      "context_hash": "5dcccc92edf16abd6e197bb91da87d4d88a12e16dd3be633eb221c22fcee481c",
+      "validation_errors": [],
+      "executor_feedback": "The central claim's strength rests primarily on FIGS > Linear (consistent across datasets), while FIGS > Random is a budget-limited efficiency gain that erodes at high budgets. The binary-editing mechanism is not isolated from architecture, so the 'superiority' is best characterized as a low-budget efficiency advantage of the FIGS-BD system over linear models, not a fundamental ceiling improvement over all strategies.",
+      "proposals": [
+        {
+          "kind": "derive",
+          "text": "The finding that Linear ATTI underperforms Random ATTI is consistent across all four datasets (AGNews, CEBaB per F00031; CUB, TravelingBirds per F00026). On CUB/TravelingBirds, F00026 confirms Linear is worse than both FIGS and Random at all budgets (Random approaches FIGS at high budgets but Linear stays below both). However, F00031 does not specify budget-dependence for the Linear < Random comparison on AGNews/CEBaB, so full budget-robustness on those datasets is unestablished.",
+          "facts": [
+            "F00026",
+            "F00031"
+          ],
+          "questions": [],
+          "assessments": [],
+          "spans": []
+        },
+        {
+          "kind": "boundary",
+          "text": "F00026 establishes that Random selection 'eventually approaches or slightly exceeds FIGS at high intervention budgets' but provides no specific budget threshold at which the gap closes. The FIGS advantage over Random is therefore a low-budget efficiency gain (fewer interventions to reach a target accuracy), not a ceiling improvement. This substantially qualifies any claim of unconditional 'superiority' of FIGS ATTI over Random: at sufficiently large budgets, Random achieves equivalent or better outcomes. The practical significance depends on the intervention budget constraint, which the paper does not explicitly define as a decision criterion.",
+          "facts": [
+            "F00026",
+            "F00027",
+            "F00028"
+          ],
+          "questions": [],
+          "assessments": [],
+          "spans": []
+        },
+        {
+          "kind": "boundary",
+          "text": "The uncorrectable sample difference on AGNews/CEBaB (FIGS: 3, Linear: 4, Random: 4; three shared) reduces to a single-sample difference between FIGS and the other methods. Without knowing the total number of misclassified samples under test, this cannot be assessed for statistical significance. The strict-subset relationship (FIGS's uncorrectable ⊂ others') is directionally consistent with FIGS superiority but a single sample is insufficient as standalone evidence of a meaningful advantage; it is plausibly within noise for any reasonable sample size.",
+          "facts": [
+            "F00030"
+          ],
+          "questions": [],
+          "assessments": [],
+          "spans": []
+        },
+        {
+          "kind": "partial_answer",
+          "text": "The evidence does not isolate the binary-editing mechanism from the FIGS tree architecture. The ablation (F00027) compares 'CBM FIGS + FIGS ATTI' vs 'CBM Linear + Linear ATTI', conflating model structure and editing strategy. No ablation varies only the editing type (binary vs continuous) while holding the model fixed. The consistent Linear < Random pattern across all four datasets (F00026, F00031) suggests that the model's ability to identify relevant concepts (i.e., the tree structure capturing interactions per F00034) is the primary driver of intervention quality, since even uninformed Random selection outperforms Linear ATTI's informed-but-incorrect recommendations. This indirectly argues that architecture, not editing type, is the dominant factor, but the binary-vs-continuous question remains formally unresolved. Whether the advantage is specific to higher-order interaction structures (where binary values create sharper decision boundaries) is not tested.",
+          "facts": [
+            "F00026",
+            "F00027",
+            "F00031",
+            "F00034"
+          ],
+          "questions": [
+            "Q0019"
+          ],
+          "assessments": [],
+          "spans": []
+        }
+      ],
+      "checks": [
+        {
+          "i": 0,
+          "ok": true,
+          "reason": "The core claim (Linear < Random across all four datasets) is directly supported: F00026 states 'Linear ATTI performs worse than both' on CUB/TravelingBirds, and F00031 explicitly states 'Linear ATTI underperforms random ATTI' on AGNews/CEBaB. The budget-dependence caveat is correctly noted—F00026's 'performs worse than both' is a general characterization without explicit all-budget qualification, and F00031 gives no budget structure. The derivation is appropriately scoped."
+        },
+        {
+          "i": 1,
+          "ok": true,
+          "reason": "The boundary correctly identifies that F00026 states Random 'eventually approaches or slightly exceeds FIGS at high intervention budgets' without specifying a threshold, making the FIGS advantage a low-budget efficiency gain rather than a ceiling improvement. The inference that practical significance depends on budget constraints is logically sound. References to F00027/F00028 (fewer interventions to reach same accuracy) support the efficiency-gain framing."
+        },
+        {
+          "i": 2,
+          "ok": true,
+          "reason": "The arithmetic is correct: FIGS has 3 uncorrectable, others have 4, three are shared, yielding a single-sample difference. The observation that the total number of misclassified samples (the denominator) is not provided in the facts is accurate, making statistical significance unassessable. The characterization that a single sample is 'plausibly within noise for any reasonable sample size' is a fair statistical boundary—without the denominator and variance, no significance claim can be made."
+        },
+        {
+          "i": 3,
+          "ok": true,
+          "reason": "The partial_answer correctly extends Q0019. The confounding identification is accurate: F00027's ablation compares 'CBM FIGS + FIGS ATTI' vs 'CBM Linear + Linear ATTI', varying both architecture and editing strategy simultaneously. The inference from Linear < Random (F00026, F00031) that architecture is the dominant factor is appropriately hedged ('suggests') and logically valid—if uninformed random beats informed-but-wrong linear, the model's concept identification is the bottleneck. The statement that the binary-vs-continuous question 'remains formally unresolved' and that interaction-structure specificity 'is not tested' are accurate given the available facts. No unsupported claims are made."
+        }
+      ],
+      "unverified_questions": []
+    },
+    {
+      "id": "R004_T01",
+      "action": "INVESTIGATE",
+      "prompt": "Examine whether the paper provides mechanistic evidence or explanation for the claim that FIGS-BD's binary distillation helps disentangle spurious correlations in TravelingBirds (F00028). Specifically: (a) does the paper discuss why the distribution shift (changed backgrounds) creates spurious correlations that the linear CTT propagates? (b) is there any evidence that the binary tree structure specifically addresses this, or is the claim purely speculative? (c) does the TravelingBirds result connect to the broader gap pattern (F00043) where linear-CTT datasets show larger distillation loss, or is TravelingBirds an exception to that pattern due to the distribution shift?",
+      "selected": {
+        "facts": [
+          "F00013",
+          "F00022",
+          "F00026",
+          "F00028",
+          "F00043",
+          "F00023",
+          "F00024",
+          "F00025",
+          "F00027",
+          "F00029",
+          "F00030",
+          "F00031"
+        ],
+        "questions": [
+          "Q0020"
+        ],
+        "assessments": [],
+        "sections": [
+          "S010"
+        ]
+      },
+      "note": "",
+      "accepted": [
+        "F00047",
+        "Q0020"
+      ],
+      "rejected": [],
+      "logs": [
+        "call_logs/R004_T01_executor_1795933693351862000_ed8714.json",
+        "call_logs/R004_T01_verifier_1795933702543475000_333502.json"
+      ],
+      "section_facts_added": [
+        "F00023",
+        "F00024",
+        "F00025",
+        "F00027",
+        "F00029",
+        "F00030",
+        "F00031"
+      ],
+      "context_hash": "11e05ab624c8ce3cbb38973a289902d7224603df8a01c3e0214cccddb0e226c9",
+      "validation_errors": [
+        "Proposal 1: Explicit or corrected fact needs source evidence"
+      ],
+      "executor_feedback": "",
+      "proposals": [
+        {
+          "kind": "boundary",
+          "text": "The paper provides no mechanistic evidence for the spurious-correlation-disentanglement claim on TravelingBirds. The sentence at L96 attributes the ATTI improvement to 'editing with binary values' and 'the effectiveness of FIGS ATTI,' then appends 'potentially further disentangling the detrimental spurious correlation' as a speculative interpretation. No correlation-structure comparison between train and test, no concept-target weight inspection, and no ablation isolating spurious-correlation removal from better concept ranking is presented. The claim is unsupported by any analysis in the supplied sections.",
+          "facts": [
+            "F00028",
+            "F00029"
+          ],
+          "questions": [],
+          "assessments": [],
+          "spans": [
+            {
+              "a": 96,
+              "b": 96
+            }
+          ]
+        },
+        {
+          "kind": "answer",
+          "text": "The paper provides no specific analysis or evidence that supports or refutes the spurious-correlation interpretation. The claim at L96 is explicitly hedged with 'potentially' and is appended after the authors' own stated explanation (binary-value editing + FIGS ATTI effectiveness). No correlation-structure comparison, no inspection of which concept-target weights are spurious, and no ablation that isolates the disentanglement effect from the ranking effect is present in the supplied sections. The interpretation remains a speculative hypothesis with no supporting evidence in the paper.",
+          "facts": [
+            "F00028",
+            "F00029"
+          ],
+          "questions": [
+            "Q0020"
+          ],
+          "assessments": [],
+          "spans": [
+            {
+              "a": 96,
+              "b": 96
+            }
+          ]
+        }
+      ],
+      "checks": [
+        {
+          "i": 0,
+          "ok": true,
+          "reason": "Accurately identifies that L96 attributes the improvement to 'editing with binary values' and 'effectiveness of FIGS ATTI,' with the spurious-correlation claim appended as speculative ('potentially'). No correlation-structure comparison, weight inspection, or isolating ablation is present in the supplied source (S010, L84–L117)."
+        },
+        {
+          "i": 1,
+          "ok": true,
+          "reason": "Correctly answers Q0020: no specific analysis supporting or refuting the spurious-correlation interpretation is present in the supplied sections. The 'potentially' hedging at L96 confirms the speculative nature, and no correlation-structure comparison, concept-target weight inspection, or ablation isolating disentanglement from ranking is found in S010. The negative answer is complete for this question."
+        }
+      ],
+      "unverified_questions": []
+    }
+  ],
+  "plans": [
+    {
+      "round": 1,
+      "eviction_report": {
+        "before_chars": 18742,
+        "after_chars": 18742,
+        "limit_chars": 45000,
+        "trigger_chars": 36000,
+        "fifo_chars": 42750,
+        "target_chars": 31499,
+        "triggered": false,
+        "events": [],
+        "evicted_fact_ids": [],
+        "persistent_memory_modified": false,
+        "evicted_question_ids": [],
+        "evicted_plan_instances": [],
+        "target_met": true,
+        "fits": true
+      },
+      "plan": {
+        "tasks": [
+          {
+            "action": "INVESTIGATE",
+            "prompt": "Recover the formal mathematical definition of the FIGS-BD prediction function, including: (a) the greedy tree construction procedure and how trees are selected/added, (b) the specific maximum depth bound used and its rationale, (c) the multi-output variant's architecture and loss function for distilling soft-labels, and (d) how the composition of trees and rules yields an interpretable sum of concept interactions. Also clarify the relationship between the data-driven and interpretable (>0) binarization thresholds in the distillation pipeline.",
+            "refs": [
+              "F00004",
+              "F00008",
+              "F00009",
+              "F00010",
+              "F00011",
+              "F00012",
+              "Q0004",
+              "Q0006",
+              "Q0011"
+            ],
+            "sections": [
+              "S007"
+            ]
+          },
+          {
+            "action": "INVESTIGATE",
+            "prompt": "Recover the precise mathematical formulation of the FIGS-BD ATTI ranking algorithm: how the 'variance of absolute predictions across the target dimension' is computed along the tree path for a given sample, and how this differs from the linear CTT ATTI ranking. Additionally, clarify the specific mapping function used to convert corrected binary concept values back to the original continuous concept representation for the CTT model, and whether the paper provides any mechanistic justification for why binary editing outperforms continuous (logit-based) editing.",
+            "refs": [
+              "F00005",
+              "F00024",
+              "F00025",
+              "F00027",
+              "F00029",
+              "Q0003",
+              "Q0017",
+              "Q0019"
+            ],
+            "sections": [
+              "S010"
+            ]
+          }
+        ],
+        "defer": [],
+        "reason": "Round 1: Two core methodological gaps dominate — (1) the formal FIGS-BD algorithm (tree construction, depth bound, multi-output variant) and (2) the ATTI variance-based ranking mechanism and binary-to-continuous mapping. These are the paper's central contributions and current facts only describe them at a high level."
+      },
+      "resolved_tasks": [
+        {
+          "action": "INVESTIGATE",
+          "prompt": "Recover the formal mathematical definition of the FIGS-BD prediction function, including: (a) the greedy tree construction procedure and how trees are selected/added, (b) the specific maximum depth bound used and its rationale, (c) the multi-output variant's architecture and loss function for distilling soft-labels, and (d) how the composition of trees and rules yields an interpretable sum of concept interactions. Also clarify the relationship between the data-driven and interpretable (>0) binarization thresholds in the distillation pipeline.",
+          "facts": [
+            "F00004",
+            "F00008",
+            "F00009",
+            "F00010",
+            "F00011",
+            "F00012"
+          ],
+          "questions": [
+            "Q0004",
+            "Q0006",
+            "Q0011"
+          ],
+          "assessments": [],
+          "sections": [
+            "S007"
+          ]
+        },
+        {
+          "action": "INVESTIGATE",
+          "prompt": "Recover the precise mathematical formulation of the FIGS-BD ATTI ranking algorithm: how the 'variance of absolute predictions across the target dimension' is computed along the tree path for a given sample, and how this differs from the linear CTT ATTI ranking. Additionally, clarify the specific mapping function used to convert corrected binary concept values back to the original continuous concept representation for the CTT model, and whether the paper provides any mechanistic justification for why binary editing outperforms continuous (logit-based) editing.",
+          "facts": [
+            "F00005",
+            "F00024",
+            "F00025",
+            "F00027",
+            "F00029"
+          ],
+          "questions": [
+            "Q0003",
+            "Q0017",
+            "Q0019"
+          ],
+          "assessments": [],
+          "sections": [
+            "S010"
+          ]
+        }
+      ],
+      "validation_errors": [],
+      "normalizations": [],
+      "log": "call_logs/R001_planner_1795933579685858000_83ea01.json"
+    },
+    {
+      "round": 2,
+      "eviction_report": {
+        "before_chars": 27172,
+        "after_chars": 27172,
+        "limit_chars": 45000,
+        "trigger_chars": 36000,
+        "fifo_chars": 42750,
+        "target_chars": 31499,
+        "triggered": false,
+        "events": [],
+        "evicted_fact_ids": [],
+        "persistent_memory_modified": false,
+        "evicted_question_ids": [],
+        "evicted_plan_instances": [],
+        "target_met": true,
+        "fits": true
+      },
+      "plan": {
+        "tasks": [
+          {
+            "action": "INVESTIGATE",
+            "prompt": "Investigate two related issues from the distillation and prediction performance section: (1) On CEBaB, FIGS-BD (0.871 R²) outperforms its teacher TBM Transformer (0.868 R²). What explanation or mechanism does the paper provide for this, and is this consistent with standard distillation theory? (2) What are the specific rule counts or model sizes for FIGS-BD versus XGBoost on each dataset, supporting the claim that FIGS-BD is 'significantly fewer rules'? Select relevant facts about performance comparisons and the CEBaB results.",
+            "refs": [
+              "F00019",
+              "F00020",
+              "F00021",
+              "F00022",
+              "Q0015",
+              "Q0016"
+            ],
+            "sections": [
+              "S009"
+            ]
+          },
+          {
+            "action": "CONSOLIDATE",
+            "prompt": "Merge Q0001 and Q0005 into a single question about the binarization strategy choice in FIGS-BD. Both questions concern how the choice of binarization threshold (fixed >0 vs data-driven) affects the approximation quality of the FIGS-BD student and the effectiveness of adaptive test-time intervention. The merged question should capture: (a) sensitivity to the specific threshold value, (b) comparison between the two strategies, and (c) impact on both prediction fidelity and intervention quality.",
+            "refs": [
+              "Q0001",
+              "Q0005",
+              "F00004",
+              "F00011",
+              "F00038"
+            ],
+            "sections": []
+          }
+        ],
+        "defer": [
+          "Q0007",
+          "Q0008",
+          "Q0009",
+          "Q0010",
+          "Q0012",
+          "Q0013",
+          "Q0014",
+          "Q0018",
+          "Q0020",
+          "Q0021",
+          "Q0022"
+        ],
+        "reason": "Round 2 focuses on two high-value targets: (1) recovering concrete evidence from S009 about the scientifically interesting CEBaB student>teacher phenomenon and the rule-count comparison with XGBoost, both of which are answerable and address consequential claims; (2) consolidating two closely related binarization questions (Q0001, Q0005) to reduce redundancy. Remaining questions are deferred as they either require unavailable sections (appendices, referenced papers) or have lower expected information gain given current budget."
+      },
+      "resolved_tasks": [
+        {
+          "action": "INVESTIGATE",
+          "prompt": "Investigate two related issues from the distillation and prediction performance section: (1) On CEBaB, FIGS-BD (0.871 R²) outperforms its teacher TBM Transformer (0.868 R²). What explanation or mechanism does the paper provide for this, and is this consistent with standard distillation theory? (2) What are the specific rule counts or model sizes for FIGS-BD versus XGBoost on each dataset, supporting the claim that FIGS-BD is 'significantly fewer rules'? Select relevant facts about performance comparisons and the CEBaB results.",
+          "facts": [
+            "F00019",
+            "F00020",
+            "F00021",
+            "F00022"
+          ],
+          "questions": [
+            "Q0015",
+            "Q0016"
+          ],
+          "assessments": [],
+          "sections": [
+            "S009"
+          ]
+        },
+        {
+          "action": "CONSOLIDATE",
+          "prompt": "Merge Q0001 and Q0005 into a single question about the binarization strategy choice in FIGS-BD. Both questions concern how the choice of binarization threshold (fixed >0 vs data-driven) affects the approximation quality of the FIGS-BD student and the effectiveness of adaptive test-time intervention. The merged question should capture: (a) sensitivity to the specific threshold value, (b) comparison between the two strategies, and (c) impact on both prediction fidelity and intervention quality.",
+          "facts": [
+            "F00004",
+            "F00011",
+            "F00038"
+          ],
+          "questions": [
+            "Q0001",
+            "Q0005"
+          ],
+          "assessments": [],
+          "sections": []
+        }
+      ],
+      "validation_errors": [],
+      "normalizations": [],
+      "log": "call_logs/R002_planner_1795933637852673000_b7adf1.json"
+    },
+    {
+      "round": 3,
+      "eviction_report": {
+        "before_chars": 27688,
+        "after_chars": 27688,
+        "limit_chars": 45000,
+        "trigger_chars": 36000,
+        "fifo_chars": 42750,
+        "target_chars": 31499,
+        "triggered": false,
+        "events": [],
+        "evicted_fact_ids": [],
+        "persistent_memory_modified": false,
+        "evicted_question_ids": [],
+        "evicted_plan_instances": [],
+        "target_met": true,
+        "fits": true
+      },
+      "plan": {
+        "tasks": [
+          {
+            "action": "INVESTIGATE",
+            "prompt": "Compute the quantitative performance gap between FIGS-BD and its teacher model on each of the four datasets (CUB, TravelingBirds, AGNews, CEBaB), expressing the gap both in absolute terms and as a percentage of teacher performance. Then assess whether the magnitude of the gap is consistent with the characterization of CTT relationship complexity: F00022 states CUB and TravelingBirds have 'fairly linear CTT relationships' while AGNews and CEBaB require complex Transformer models. Determine whether the distillation loss is larger or smaller on the linear-CTT datasets versus the complex-CTT datasets, and what this pattern implies about where FIGS-BD distillation is most and least effective.",
+            "refs": [
+              "F00016",
+              "F00017",
+              "F00018",
+              "F00019",
+              "F00020",
+              "F00022",
+              "Q0002"
+            ],
+            "sections": []
+          },
+          {
+            "action": "INVESTIGATE",
+            "prompt": "Critically evaluate the adaptive test-time intervention (ATTI) experimental evidence across all datasets. Specifically: (a) assess the robustness of the finding that Linear ATTI underperforms Random ATTI (F00031) — is this consistent across all datasets and intervention budgets, or limited to specific settings? (b) determine whether the convergence of Random selection to FIGS ATTI performance at high intervention budgets (F00026) qualifies the claimed superiority of FIGS ATTI, and at what intervention budget the advantage becomes negligible; (c) evaluate whether the difference in uncorrectable sample counts (FIGS: 3, Linear: 4, Random: 4, with 3 shared) on AGNews/CEBaB (F00030) constitutes meaningful evidence of FIGS ATTI's advantage or is within noise. Synthesize these findings to assess the strength of evidence supporting the paper's central claim that FIGS-BD enables more effective adaptive intervention than linear CTT models.",
+            "refs": [
+              "F00026",
+              "F00027",
+              "F00028",
+              "F00030",
+              "F00031",
+              "F00034",
+              "Q0019"
+            ],
+            "sections": []
+          }
+        ],
+        "defer": [],
+        "reason": "Round 3 focuses on two high-value memory-only investigations: (1) resolving Q0002 by computing and analyzing the performance gap pattern across datasets, which reveals a counterintuitive relationship with CTT complexity; (2) critically evaluating the ATTI experimental evidence to determine how robust the claimed superiority of FIGS ATTI actually is, particularly given the convergence of Random at high budgets and the small differences in uncorrectable samples. Both are deducible from existing facts without additional source retrieval."
+      },
+      "resolved_tasks": [
+        {
+          "action": "INVESTIGATE",
+          "prompt": "Compute the quantitative performance gap between FIGS-BD and its teacher model on each of the four datasets (CUB, TravelingBirds, AGNews, CEBaB), expressing the gap both in absolute terms and as a percentage of teacher performance. Then assess whether the magnitude of the gap is consistent with the characterization of CTT relationship complexity: F00022 states CUB and TravelingBirds have 'fairly linear CTT relationships' while AGNews and CEBaB require complex Transformer models. Determine whether the distillation loss is larger or smaller on the linear-CTT datasets versus the complex-CTT datasets, and what this pattern implies about where FIGS-BD distillation is most and least effective.",
+          "facts": [
+            "F00016",
+            "F00017",
+            "F00018",
+            "F00019",
+            "F00020",
+            "F00022"
+          ],
+          "questions": [
+            "Q0002"
+          ],
+          "assessments": [],
+          "sections": []
+        },
+        {
+          "action": "INVESTIGATE",
+          "prompt": "Critically evaluate the adaptive test-time intervention (ATTI) experimental evidence across all datasets. Specifically: (a) assess the robustness of the finding that Linear ATTI underperforms Random ATTI (F00031) — is this consistent across all datasets and intervention budgets, or limited to specific settings? (b) determine whether the convergence of Random selection to FIGS ATTI performance at high intervention budgets (F00026) qualifies the claimed superiority of FIGS ATTI, and at what intervention budget the advantage becomes negligible; (c) evaluate whether the difference in uncorrectable sample counts (FIGS: 3, Linear: 4, Random: 4, with 3 shared) on AGNews/CEBaB (F00030) constitutes meaningful evidence of FIGS ATTI's advantage or is within noise. Synthesize these findings to assess the strength of evidence supporting the paper's central claim that FIGS-BD enables more effective adaptive intervention than linear CTT models.",
+          "facts": [
+            "F00026",
+            "F00027",
+            "F00028",
+            "F00030",
+            "F00031",
+            "F00034"
+          ],
+          "questions": [
+            "Q0019"
+          ],
+          "assessments": [],
+          "sections": []
+        }
+      ],
+      "validation_errors": [],
+      "normalizations": [],
+      "log": "call_logs/R003_planner_1795933653319742000_cfde06.json"
+    },
+    {
+      "round": 4,
+      "eviction_report": {
+        "before_chars": 32760,
+        "after_chars": 32760,
+        "limit_chars": 45000,
+        "trigger_chars": 36000,
+        "fifo_chars": 42750,
+        "target_chars": 31499,
+        "triggered": false,
+        "events": [],
+        "evicted_fact_ids": [],
+        "persistent_memory_modified": false,
+        "evicted_question_ids": [],
+        "evicted_plan_instances": [],
+        "target_met": false,
+        "fits": true
+      },
+      "plan": {
+        "tasks": [
+          {
+            "action": "INVESTIGATE",
+            "prompt": "Examine whether the paper provides mechanistic evidence or explanation for the claim that FIGS-BD's binary distillation helps disentangle spurious correlations in TravelingBirds (F00028). Specifically: (a) does the paper discuss why the distribution shift (changed backgrounds) creates spurious correlations that the linear CTT propagates? (b) is there any evidence that the binary tree structure specifically addresses this, or is the claim purely speculative? (c) does the TravelingBirds result connect to the broader gap pattern (F00043) where linear-CTT datasets show larger distillation loss, or is TravelingBirds an exception to that pattern due to the distribution shift?",
+            "refs": [
+              "F00013",
+              "F00022",
+              "F00026",
+              "F00028",
+              "F00043",
+              "Q0020"
+            ],
+            "sections": [
+              "S010"
+            ]
+          },
+          {
+            "action": "INVESTIGATE",
+            "prompt": "Determine whether the paper provides any experimental comparison, ablation, or justification for the choice of binarization threshold (fixed >0 vs data-driven threshold that minimizes distance to true concepts). Specifically: (a) is the >0 threshold used consistently across all experiments, or are data-driven thresholds used in any setting? (b) is there any discussion of sensitivity to the threshold value or of when one strategy might be preferable? (c) does the paper acknowledge this as a design limitation or open question?",
+            "refs": [
+              "F00004",
+              "F00011",
+              "F00038",
+              "Q0023"
+            ],
+            "sections": [
+              "S007",
+              "S009"
+            ]
+          }
+        ],
+        "defer": [],
+        "reason": "Round 4 focuses on two scientifically consequential open issues: (1) the TravelingBirds spurious correlation claim (F00028) is hedged and unverified, and understanding whether binary distillation genuinely addresses distribution shift connects CBM interpretability to a practical problem; (2) the binarization threshold choice is a key design decision affecting the entire FIGS-BD pipeline, and determining whether it's empirically validated or arbitrary affects the method's generalizability. Both are feasible from remaining sections and have high expected information gain."
+      },
+      "resolved_tasks": [
+        {
+          "action": "INVESTIGATE",
+          "prompt": "Examine whether the paper provides mechanistic evidence or explanation for the claim that FIGS-BD's binary distillation helps disentangle spurious correlations in TravelingBirds (F00028). Specifically: (a) does the paper discuss why the distribution shift (changed backgrounds) creates spurious correlations that the linear CTT propagates? (b) is there any evidence that the binary tree structure specifically addresses this, or is the claim purely speculative? (c) does the TravelingBirds result connect to the broader gap pattern (F00043) where linear-CTT datasets show larger distillation loss, or is TravelingBirds an exception to that pattern due to the distribution shift?",
+          "facts": [
+            "F00013",
+            "F00022",
+            "F00026",
+            "F00028",
+            "F00043"
+          ],
+          "questions": [
+            "Q0020"
+          ],
+          "assessments": [],
+          "sections": [
+            "S010"
+          ]
+        },
+        {
+          "action": "INVESTIGATE",
+          "prompt": "Determine whether the paper provides any experimental comparison, ablation, or justification for the choice of binarization threshold (fixed >0 vs data-driven threshold that minimizes distance to true concepts). Specifically: (a) is the >0 threshold used consistently across all experiments, or are data-driven thresholds used in any setting? (b) is there any discussion of sensitivity to the threshold value or of when one strategy might be preferable? (c) does the paper acknowledge this as a design limitation or open question?",
+          "facts": [
+            "F00004",
+            "F00011",
+            "F00038"
+          ],
+          "questions": [
+            "Q0023"
+          ],
+          "assessments": [],
+          "sections": [
+            "S007",
+            "S009"
+          ]
+        }
+      ],
+      "validation_errors": [],
+      "normalizations": [],
+      "log": "call_logs/R004_planner_1795933688041314000_a7b7bf.json"
+    }
+  ]
+}

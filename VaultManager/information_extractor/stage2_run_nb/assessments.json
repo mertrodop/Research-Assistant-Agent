@@ -1,0 +1,84 @@
+{
+  "A00001": {
+    "kind": "not_found",
+    "text": "The specific mapping function from the corrected binary concept values back to the original continuous concept representation is not described in the supplied sections. The text (referenced in F00005) states only that 'the corrected binary concept values are mapped back to the original concept representation for the CTT model' without specifying the functional form (e.g., identity mapping 0→0/1→1, inverse of the binarization threshold, or some other transformation). The relevant details may reside in the distillation section or Appendix, neither of which is included here.",
+    "facts": [
+      "F00005"
+    ],
+    "questions": [
+      "Q0003"
+    ],
+    "sections": [
+      "S010"
+    ],
+    "evidence": [],
+    "task": "R001_T02",
+    "target": "Recover the precise mathematical formulation of the FIGS-BD ATTI ranking algorithm: how the 'variance of absolute predictions across the target dimension' is computed along the tree path for a given sample, and how this differs from the linear CTT ATTI ranking. Additionally, clarify the specific mapping function used to convert corrected binary concept values back to the original continuous concept representation for the CTT model, and whether the paper provides any mechanistic justification for why binary editing outperforms continuous (logit-based) editing."
+  },
+  "A00002": {
+    "kind": "not_found",
+    "text": "No specific rule counts or model size numbers for FIGS-BD or XGBoost are provided in the supplied sections. The text only states FIGS-BD has 'significantly less rules' and uses a 'single multi-output model' versus XGBoost's per-class ensemble, without quantification.",
+    "facts": [
+      "F00021"
+    ],
+    "questions": [],
+    "sections": [
+      "S009"
+    ],
+    "evidence": [
+      {
+        "section_id": "S009",
+        "unit_id": "S009",
+        "line_start": 69,
+        "line_end": 69
+      }
+    ],
+    "task": "R002_T01",
+    "target": "Investigate two related issues from the distillation and prediction performance section: (1) On CEBaB, FIGS-BD (0.871 R²) outperforms its teacher TBM Transformer (0.868 R²). What explanation or mechanism does the paper provide for this, and is this consistent with standard distillation theory? (2) What are the specific rule counts or model sizes for FIGS-BD versus XGBoost on each dataset, supporting the claim that FIGS-BD is 'significantly fewer rules'? Select relevant facts about performance comparisons and the CEBaB results."
+  },
+  "A00003": {
+    "kind": "not_found",
+    "text": "Specific rule counts for FIGS-BD and XGBoost on any dataset are not present in the supplied sections. The only structural information given is that XGBoost 'fits a separate model for each class' while FIGS-BD 'fits a single multi-output model,' and that FIGS-BD has 'significantly less rules.' No numerical rule counts or parameter counts are provided.",
+    "facts": [
+      "F00021"
+    ],
+    "questions": [
+      "Q0016"
+    ],
+    "sections": [
+      "S009"
+    ],
+    "evidence": [
+      {
+        "section_id": "S009",
+        "unit_id": "S009",
+        "line_start": 69,
+        "line_end": 69
+      }
+    ],
+    "task": "R002_T01",
+    "target": "Investigate two related issues from the distillation and prediction performance section: (1) On CEBaB, FIGS-BD (0.871 R²) outperforms its teacher TBM Transformer (0.868 R²). What explanation or mechanism does the paper provide for this, and is this consistent with standard distillation theory? (2) What are the specific rule counts or model sizes for FIGS-BD versus XGBoost on each dataset, supporting the claim that FIGS-BD is 'significantly fewer rules'? Select relevant facts about performance comparisons and the CEBaB results."
+  },
+  "A00004": {
+    "kind": "not_found",
+    "text": "S007 (L43–L60) does not specify the mapping function from binary concept values back to the original continuous concept representation. The section describes only the forward direction (continuous → binary via thresholding at L47) and the distillation of the CTT CBM using binary concepts and teacher logits. No inverse mapping, reconstruction rule, or interpolation scheme is stated anywhere in the section.",
+    "facts": [
+      "F00005",
+      "F00004"
+    ],
+    "questions": [],
+    "sections": [
+      "S007"
+    ],
+    "evidence": [
+      {
+        "section_id": "S007",
+        "unit_id": "S007",
+        "line_start": 43,
+        "line_end": 60
+      }
+    ],
+    "task": "R005_T01",
+    "target": "Search the FIGS-BD distillation section (S007) for the specific mapping function used to convert corrected binary concept values back to the original continuous concept representation for the CTT model during adaptive test-time intervention. The ATTI pipeline (F00005) states that 'the corrected binary concept values are mapped back to the original concept representation for the CTT model,' but the functional form of this mapping (e.g., identity 0→0/1→1, inverse threshold, mean of training data per class, or another transformation) has not been found in S010. Determine whether S007 specifies this mapping as part of the distillation or intervention pipeline description, and if so, record the exact formulation."
+  }
+}

@@ -1,0 +1,477 @@
+{
+  "goal": "Improve scientific completeness, correctness, conciseness and depth within the available budget.",
+  "round": 1,
+  "facts": {
+    "F00001": [
+      "Concept bottleneck models (CBMs) aim to improve model interpretability by predicting human-level concepts in a bottleneck within a deep learning model architecture, but the concept-to-target (CTT) portion either remains black-box or is simplified to a linear model at the cost of prediction performance.",
+      [
+        "S002",
+        "S003"
+      ],
+      "extracted"
+    ],
+    "F00002": [
+      "CBMs can functionally be decomposed into two models: an input-to-concept (ITC) model and a concept-to-target (CTT) model. Prior CBM work typically uses a linear CTT model for interpretability, which limits the expressivity of the overall CBM and hurts downstream performance that requires capturing more complex relationships between concepts.",
+      [
+        "S003"
+      ],
+      "extracted"
+    ],
+    "F00003": [
+      "The authors propose distilling the CTT portion of a CBM with a Fast Interpretable Greedy Sum-Trees (FIGS) model, creating FIGS-BD, which allows practitioners to understand CTT CBM predictions as a sum of contributions depending on interactions of concepts, and adaptively proposes and ranks concepts of highest priority for intervention.",
+      [
+        "S002",
+        "S003"
+      ],
+      "extracted"
+    ],
+    "F00004": [
+      "In the FIGS-BD distillation process, the original concept predictions are binarized using a threshold of >0, and the FIGS-BD student is distilled using the binary concepts and the teacher's target outputs.",
+      [
+        "S003",
+        "S007"
+      ],
+      "extracted"
+    ],
+    "F00005": [
+      "In the adaptive test-time intervention (ATTI) process, the FIGS-BD student ranks concept interactions for a particular sample; the practitioner intervenes on the highest-ranked concepts, and the corrected binary concept values are mapped back to the original concept representation for the CTT model.",
+      [
+        "S003"
+      ],
+      "extracted"
+    ],
+    "F00006": [
+      "Xu et al. (2024) propose energy-based CBMs to address limitations of CBMs in capturing nonlinear interactions, and similarly recognize the lack of a principled approach to test-time intervention.",
+      [
+        "S005"
+      ],
+      "extracted"
+    ],
+    "F00007": [
+      "In knowledge and model distillation, a compact student model is trained on the predictions of a larger, more complex teacher model to improve inference speed, computation, or interpretability while maintaining competitive predictive performance.",
+      [
+        "S006"
+      ],
+      "extracted"
+    ],
+    "F00008": [
+      "The FIGS-BD method modifies the original FIGS algorithm by restricting the maximum depth of the trees learned to maintain interpretability and introduces a multi-output variant to distill the soft-labels (target logits or probabilities) of CTT CBMs.",
+      [
+        "S007"
+      ],
+      "extracted"
+    ],
+    "F00009": [
+      "The FIGS composition of a flexible yet upper-bounded number of trees and rules is inherently interpretable, allowing practitioners to understand predictions as a sum of interactions between concepts.",
+      [
+        "S007"
+      ],
+      "extracted"
+    ],
+    "F00010": [
+      "In traditional CBMs, predicted concepts are often logits, which are highly uninterpretable and bring unnecessary uncertainty to practitioners. A binary 'on' or 'off' representation alleviates this uncertainty and lack of interpretability.",
+      [
+        "S007"
+      ],
+      "extracted"
+    ],
+    "F00011": [
+      "CBM predicted concepts can be binarized with either data-driven thresholds (minimizing distance between true concepts) or interpretable thresholds (>0).",
+      [
+        "S007"
+      ],
+      "extracted"
+    ],
+    "F00012": [
+      "Predicting targets from binary concepts constitutes learning a Boolean function f: {0,1}^d → R. All Boolean functions can be expressed as Fourier series, but learning this Fourier series exactly requires exponential samples and time. FIGS-BD instead greedily approximates f by constructing a sum of shallow trees.",
+      [
+        "S007"
+      ],
+      "extracted"
+    ],
+    "F00013": [
+      "The experiments use two CV datasets: Caltech-UCSD Birds-200-2011 (CUB) and TravelingBirds (a variant of CUB where image backgrounds associated with each bird class are changed from train to test time, introducing distribution shift). Both have a high number of classes.",
+      [
+        "S008"
+      ],
+      "extracted"
+    ],
+    "F00014": [
+      "The experiments use two NLP datasets: AGNews (topic classification) and CEBaB restaurant reviews (regression task). These datasets are deemed to have complicated concept interactions that could not be captured by a linear CTT model in previous TBM work.",
+      [
+        "S008"
+      ],
+      "extracted"
+    ],
+    "F00015": [
+      "For CV tasks, CBMs (Koh et al., 2020) are used as teacher models. For NLP tasks, LLM-based Text Bottleneck Models (TBMs) (Ludan et al., 2024) are used. A TBM is also a CBM, but is referred to as TBM in NLP sections to differentiate from CBMs in CV tasks.",
+      [
+        "S008"
+      ],
+      "extracted"
+    ],
+    "F00016": [
+      "On the CUB dataset, the best teacher model (CBM Linear) achieves 79.8% test accuracy, while FIGS-BD achieves 75.9% and XGBoost achieves 75.9%.",
+      [
+        "S009"
+      ],
+      "extracted"
+    ],
+    "F00017": [
+      "On the TravelingBirds dataset, the best teacher model (CBM Linear) achieves 51.8% test accuracy, while FIGS-BD achieves 47.9% and XGBoost achieves 47.7%.",
+      [
+        "S009"
+      ],
+      "extracted"
+    ],
+    "F00018": [
+      "On the AGNews dataset, the best teacher model (TBM Transformer) achieves 89.6% test accuracy, while FIGS-BD achieves 88.8% and XGBoost achieves 88.0%.",
+      [
+        "S009"
+      ],
+      "extracted"
+    ],
+    "F00019": [
+      "On the CEBaB dataset, the best teacher model (TBM Transformer) achieves 0.868 R-squared, while FIGS-BD achieves 0.871 R-squared and XGBoost achieves 0.877 R-squared. FIGS-BD generalizes better than the original CBM on this dataset.",
+      [
+        "S009"
+      ],
+      "extracted"
+    ],
+    "F00020": [
+      "FIGS-BD achieves over 92.5% of the performance of its teacher CBM on the test sets of all four surveyed datasets.",
+      [
+        "S009"
+      ],
+      "extracted"
+    ],
+    "F00021": [
+      "FIGS-BD performs closely with XGBoost on CUB and CEBaB, and outperforms XGBoost on AGNews and TravelingBirds despite being smaller (significantly fewer rules) and more interpretable. XGBoost fits a separate model for each class, while FIGS-BD fits a single multi-output model.",
+      [
+        "S009"
+      ],
+      "extracted"
+    ],
+    "F00022": [
+      "CUB and TravelingBirds have a fairly linear CTT relationship, while for AGNews and CEBaB, complex Transformer models capture the CTT relationship best, necessitating distillation to improve interpretability and prediction understanding.",
+      [
+        "S009"
+      ],
+      "extracted"
+    ],
+    "F00023": [
+      "The adaptive test-time intervention (ATTI) task is defined as: a human is allowed to intervene on a small number of concepts for a given test example, and the goal is to adaptively rank the most important concepts for a human to validate before prediction.",
+      [
+        "S010"
+      ],
+      "extracted"
+    ],
+    "F00024": [
+      "The FIGS-BD ATTI ranking constructs a sample-specific ranking of concepts based on the highest variance of absolute predictions (across the target dimension) along the path from where the concepts are identified that the sample falls down in the tree.",
+      [
+        "S010"
+      ],
+      "extracted"
+    ],
+    "F00025": [
+      "For linear CTT portions, the ATTI ranking is based on the highest variation of absolute values of the product of fitted coefficients and predicted concept values. The authors believe higher variance across the target dimension represents 'volatile' contributions that are most important to intervene on.",
+      [
+        "S010"
+      ],
+      "extracted"
+    ],
+    "F00026": [
+      "On CUB and TravelingBirds, FIGS ATTI yields faster accuracy improvements than Linear ATTI and Random selection at low intervention budgets. Random selection eventually approaches or slightly exceeds FIGS at high intervention budgets, while Linear ATTI performs worse than both.",
+      [
+        "S010"
+      ],
+      "extracted"
+    ],
+    "F00027": [
+      "In an ablation comparing CBM FIGS + FIGS ATTI vs CBM Linear + Linear ATTI on CUB and TravelingBirds, the FIGS-BD CTT model quickly surpasses the linear model with practitioner interventions. In as few as 3 interaction interventions for CUB and 1 for TravelingBirds, the FIGS-BD CTTs outperform linear CTTs.",
+      [
+        "S007",
+        "S010"
+      ],
+      "extracted"
+    ],
+    "F00028": [
+      "On TravelingBirds, FIGS-BD requires far fewer interventions (7) to reach the same accuracy as the maximum intervened (30) linear model, potentially further disentangling the detrimental spurious correlation that was propagated into the original linear CTT model.",
+      [
+        "S010"
+      ],
+      "extracted"
+    ],
+    "F00029": [
+      "The ablation highlights the impact of editing with binary values (rather than with predicted training data quantiles) and the effectiveness of FIGS ATTI.",
+      [
+        "S010"
+      ],
+      "extracted"
+    ],
+    "F00030": [
+      "On the combined AGNews and CEBaB experiment using the linear CTT model, FIGS ATTI has 3 uncorrectable samples, Linear ATTI has 4, and Random ATTI has 4. Three uncorrectable samples are shared by all methods, meaning FIGS uncorrectable samples are a strict subset of those from other methods.",
+      [
+        "S010"
+      ],
+      "extracted"
+    ],
+    "F00031": [
+      "On AGNews and CEBaB, FIGS ATTI consistently achieves successful prediction flips with fewer iterations compared to other ATTI strategies. Linear ATTI underperforms random ATTI, suggesting that linear models struggle to recommend reliable concepts for intervention.",
+      [
+        "S010"
+      ],
+      "extracted"
+    ],
+    "F00032": [
+      "AGNews and CEBaB lack human-labeled concepts. To address this, the authors manually annotated a small set of misclassified samples with concept labels, performed by three PhD students specializing in statistics or computer science.",
+      [
+        "S010"
+      ],
+      "extracted"
+    ],
+    "F00033": [
+      "In a CEBaB case study, the linear CTT model misclassified a review with ground-truth rating 4 as rating 5, overemphasizing the concept 'Customer Expectations' which was not present in the review. FIGS ATTI was the only method able to correct this prediction, requiring just one intervention by identifying 'Customer Expectations', 'Overall Satisfaction', and 'Service Quality' as the most critical concepts.",
+      [
+        "S010"
+      ],
+      "extracted"
+    ],
+    "F00034": [
+      "The authors attribute FIGS-BD ATTI's superior performance to its ability to identify concept interactions that are crucial in determining between two competing classes effectively for human intervention.",
+      [
+        "S010"
+      ],
+      "extracted"
+    ],
+    "F00035": [
+      "Future work involves extension to post-hoc CBMs, further empirical evaluation, and counterfactual predictions with FIGS.",
+      [
+        "S011"
+      ],
+      "extracted"
+    ],
+    "F00036": [
+      "All code is made available on Github at https://github.com/mattyshen/adaptiveTTI.",
+      [
+        "S002"
+      ],
+      "extracted"
+    ]
+  },
+  "questions": {
+    "Q0001": {
+      "text": "The Figure 1 description in S003 specifies that concept predictions are binarized using a threshold of >0 before distillation into FIGS-BD. How sensitive is the fidelity of the FIGS-BD student to the teacher CBM (and consequently the quality of adaptive intervention recommendations) to the choice of this binarization threshold, and is >0 optimal across all four datasets or dataset-specific?",
+      "facts": [
+        "F00003"
+      ],
+      "searched": []
+    },
+    "Q0002": {
+      "text": "The abstract states that FIGS-BD maintains 'competitive prediction performance of the CBM teacher.' What is the quantitative performance gap between FIGS-BD and the teacher CBM on each of the four datasets, and does this gap correlate with the complexity of the CTT relationships (e.g., number of concept interactions captured by the tree)?",
+      "facts": [
+        "F00003"
+      ],
+      "searched": []
+    },
+    "Q0003": {
+      "text": "The distillation process binarizes concept predictions using a threshold of >0 (line 30), and after intervention the corrected binary values are 'mapped back to the original concept representation for the CTT model' (line 31). What is the specific mapping function from the binary space back to the original continuous concept space, and how does this mapping affect the fidelity of the intervened prediction compared to directly modifying the original concept values?",
+      "facts": [
+        "F00005"
+      ],
+      "searched": []
+    },
+    "Q0004": {
+      "text": "The FIGS model is described as capturing 'a sum of contributions depending on interactions of concepts' (line 24) and is constructed via a 'Fast Greedy' procedure. What is the formal mathematical definition of the FIGS prediction function, and how does the greedy tree construction guarantee that the resulting model is both interpretable (i.e., decomposable into concept interactions) and expressive beyond a linear CTT model?",
+      "facts": [
+        "F00002"
+      ],
+      "searched": []
+    },
+    "Q0005": {
+      "text": "The FIGS-BD framework supports two binarization strategies — a data-driven threshold (minimizing distance to true concepts) and an interpretable threshold (>0). How does the choice between these thresholds affect the approximation quality of the FIGS-BD student and the effectiveness of adaptive test-time intervention, particularly in settings where concept predictions are noisy or miscalibrated?",
+      "facts": [
+        "F00004"
+      ],
+      "searched": []
+    },
+    "Q0006": {
+      "text": "The FIGS-BD algorithm restricts the maximum depth of trees to maintain interpretability. What specific depth bound is used, and how does this constraint affect the approximation error of the learned Boolean function f: {0,1}^d → ℝ compared to the unrestricted FIGS algorithm, especially as the number of concepts d grows?",
+      "facts": [
+        "F00004"
+      ],
+      "searched": []
+    },
+    "Q0007": {
+      "text": "What specific mechanism does the energy-based formulation in Xu et al. (2024) use to capture nonlinear interactions between concepts that standard CBMs cannot, and how does this differ from the additive structure of conventional CBMs?",
+      "facts": [
+        "F00006"
+      ],
+      "searched": []
+    },
+    "Q0008": {
+      "text": "What does 'test-time intervention' specifically refer to in the context of concept-based models, and what would constitute a 'principled approach' to it as opposed to ad-hoc methods?",
+      "facts": [
+        "F00006"
+      ],
+      "searched": []
+    },
+    "Q0009": {
+      "text": "What specific architectural constraints or model families must the student model adopt to ensure that the interpretability benefit of distillation is realized, given that interpretability is a property of the student's architecture rather than a direct transfer from the teacher?",
+      "facts": [
+        "F00007"
+      ],
+      "searched": []
+    },
+    "Q0010": {
+      "text": "Under what conditions or task settings does the 'competitive predictive performance' of the distilled student model hold, and what is the typical quantified performance gap between teacher and student that the distillation literature considers acceptable?",
+      "facts": [
+        "F00007"
+      ],
+      "searched": []
+    },
+    "Q0011": {
+      "text": "What is the specific architecture and training procedure of the multi-output variant of FIGS introduced for distilling soft-labels (target logits or probabilities) of CTT CBMs, and how does it differ from the standard single-output FIGS in terms of loss function and tree selection?",
+      "facts": [
+        "F00008"
+      ],
+      "searched": []
+    },
+    "Q0012": {
+      "text": "What specific distance metric and optimization procedure are used for the data-driven binarization threshold that minimizes distance between true concepts, and how is this threshold determined in practice for each concept?",
+      "facts": [
+        "F00011"
+      ],
+      "searched": []
+    },
+    "Q0013": {
+      "text": "What is the CTT (Concept-to-Text) model referenced in previous TBM work (Ludan et al., 2024), and how does the non-linear model used in this paper differ from it in architecture and capacity to capture concept interactions?",
+      "facts": [
+        "F00014"
+      ],
+      "searched": []
+    },
+    "Q0014": {
+      "text": "How does the CBM architecture specifically handle the distribution shift in TravelingBirds (changed image backgrounds from train to test), and is the concept bottleneck mechanism the source of robustness to this shift?",
+      "facts": [
+        "F00013"
+      ],
+      "searched": []
+    },
+    "Q0015": {
+      "text": "On the CEBaB dataset, FIGS-BD (student) achieves 0.871 R-squared while its teacher TBM Transformer achieves 0.868 R-squared, meaning the student outperforms the teacher. What mechanism in the FIGS-BD distillation procedure enables the student to exceed the teacher's test performance, and is this consistent with the theoretical guarantees of the distillation framework?",
+      "facts": [
+        "F00019",
+        "F00020"
+      ],
+      "searched": []
+    },
+    "Q0016": {
+      "text": "The text states FIGS-BD is 'smaller (significantly fewer rules)' than XGBoost, yet achieves comparable or better accuracy. What are the specific rule counts for FIGS-BD versus XGBoost on each dataset, and how does the single multi-output model architecture of FIGS-BD compare in parameter count to the per-class XGBoost ensemble?",
+      "facts": [
+        "F00021"
+      ],
+      "searched": []
+    },
+    "Q0017": {
+      "text": "The ATTI ranking algorithm (Algorithm 1) is referenced with details deferred to Appendix A.2. What is the precise mathematical formulation of the variance-based ranking, including how the 'variance of absolute predictions across the target dimension' is computed along the tree path for a given sample?",
+      "facts": [
+        "F00024",
+        "F00025"
+      ],
+      "searched": []
+    },
+    "Q0018": {
+      "text": "In the CEBaB case study, FIGS ATTI identified three concepts ('Customer Expectations', 'Overall Satisfaction', 'Service Quality') as the most critical for intervention, yet only one intervention was required to correct the prediction. What specific intervention was applied, and why was a single intervention sufficient when three concepts were flagged as critical?",
+      "facts": [
+        "F00033"
+      ],
+      "searched": []
+    },
+    "Q0019": {
+      "text": "The text attributes FIGS-BD's superior intervention performance to 'the impact of editing with binary values (rather than with predicted training data quantiles).' What is the mechanistic or mathematical reason why binary concept editing produces more effective intervention rankings than continuous (logit-based) editing, and is this advantage consistent across all concept types or specific to certain interaction structures?",
+      "facts": [
+        "F00027"
+      ],
+      "searched": []
+    },
+    "Q0020": {
+      "text": "The claim that FIGS-BD on TravelingBirds 'potentially further disentangles the detrimental spurious correlation that was propagated into the original linear CTT model' is hedged with 'potentially.' What specific analysis or evidence (e.g., correlation structure comparison, concept-target weight inspection) supports or refutes the interpretation that the accuracy gain is due to spurious correlation removal rather than simply better concept ranking?",
+      "facts": [
+        "F00027"
+      ],
+      "searched": []
+    },
+    "Q0021": {
+      "text": "The future work mentions 'counterfactual predictions with FIGS' rather than 'FIGS-BD'. What is the relationship between FIGS and FIGS-BD in the context of counterfactual prediction, and does the binary-augmented distillation step play a role in generating counterfactuals?",
+      "facts": [
+        "F00035"
+      ],
+      "searched": []
+    },
+    "Q0022": {
+      "text": "What specific challenges would arise when extending the FIGS-BD binary-augmented distillation approach to post-hoc CBMs, where concepts are learned independently of the model's training process?",
+      "facts": [
+        "F00035"
+      ],
+      "searched": []
+    }
+  },
+  "sections": {
+    "S001": [
+      "Adaptive Test-Time Intervention for Concept Bottleneck Models",
+      8
+    ],
+    "S002": [
+      "Abstract",
+      2
+    ],
+    "S003": [
+      "1. Introduction",
+      6
+    ],
+    "S005": [
+      "2.1 Concept Models",
+      1
+    ],
+    "S006": [
+      "2.2 Knowledge and Model Distillation",
+      1
+    ],
+    "S007": [
+      "3. FIGS Binary Distillation – FIGS-BD",
+      9
+    ],
+    "S008": [
+      "4. Datasets and Teacher Models",
+      2
+    ],
+    "S009": [
+      "5. Distillation and Prediction Performance",
+      12
+    ],
+    "S010": [
+      "6. Adaptive Test-Time Intervention Using FIGS-BD",
+      18
+    ],
+    "S011": [
+      "7. Conclusion",
+      1
+    ],
+    "S012": [
+      "Acknowledgements",
+      1
+    ]
+  },
+  "budget": {
+    "rounds_left": 6,
+    "calls_left": 36,
+    "tokens_left": 150000
+  },
+  "limits": {
+    "tasks": 2,
+    "sections": 3,
+    "facts": 12,
+    "questions": 6
+  }
+}
