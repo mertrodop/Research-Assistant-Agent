@@ -166,7 +166,10 @@ def format_arg_names(line: str) -> list[str | None] | None:
 
 
 def placeholder_count(line: str) -> int:
-    """Placeholders of the line's first string literal (0 if none; ValueError if no literal)."""
+    """Placeholders of the line's first string literal (0 if none; ValueError if no literal).
+    A two-line metric has one value."""
+    if TWO_LINE_SEP in line:
+        return 1
     prefix, body, after = _string_literal(line)
     if "f" in prefix or re.match(r"\s*\.format\s*\(", after):
         return _brace_pieces(body).count(None)
@@ -188,11 +191,100 @@ def metric_value_index(line: str, metric: str, unit: str | None) -> int | None:
     return hits[0] if len(hits) == 1 else None
 
 
+TWO_LINE_SEP = "\n"  # a two-line metric: "<label line>\n<value line>"
+
+
+def two_line_parts(line: str) -> tuple[str, str] | None:
+    """(label line, value line) of a two-line metric `label\nvalue`: the label prints only a
+    literal (print('Best acc:')), the value line prints one value (print(best_acc)). None for
+    a one-line metric; ValueError for two lines that are not this shape."""
+    if TWO_LINE_SEP not in line:
+        return None
+    label, _, value = line.partition(TWO_LINE_SEP)
+    label, value = label.strip(), value.strip()
+    try:
+        tree = ast.parse(label)
+        ast.parse(value)
+    except SyntaxError:
+        raise ValueError(f"two-line metric {line!r}: each line must be a whole statement") from None
+    lab = tree.body[0] if len(tree.body) == 1 else None
+    if not (
+        isinstance(lab, ast.Expr)
+        and isinstance(lab.value, ast.Call)
+        and len(lab.value.args) == 1
+        and not lab.value.keywords
+        and isinstance(lab.value.args[0], ast.Constant)
+        and isinstance(lab.value.args[0].value, str)
+        and placeholder_count(label) == 0
+    ):
+        raise ValueError(f"two-line metric {line!r}: the first line must print only a label")
+    if value_line_name(value) is None:
+        raise ValueError(f"two-line metric {line!r}: the second line must print one value")
+    return label, value
+
+
+def value_line_name(line: str) -> str | None:
+    """The value a bare value line prints (print(best_acc) -> best_acc), else None."""
+    try:
+        tree = ast.parse(line.strip())
+    except SyntaxError:
+        return None
+    st = tree.body[0] if len(tree.body) == 1 else None
+    if not (isinstance(st, ast.Expr) and isinstance(st.value, ast.Call)):
+        return None
+    call = st.value
+    if (
+        len(call.args) != 1
+        or call.keywords
+        or isinstance(call.args[0], (ast.Constant, ast.JoinedStr))
+    ):
+        return None
+    return _value_name(call.args[0])
+
+
+def metric_candidates(results: Sequence[Mapping[str, Any]]) -> list[tuple[str, str, int | None]]:
+    """(metric line key, path, line_no of the printed value) for every metric line of a
+    '#metric_lines' result, plus every two-line metric: a label-only print followed, on the
+    next source line, by a bare value print (key "label\nvalue", line_no of the value)."""
+    out: list[tuple[str, str, int | None]] = []
+    for i, r in enumerate(results):
+        no = r.get("line_no") if isinstance(r.get("line_no"), int) else None
+        out.append((str(r["line"]), str(r.get("path")), no))
+        if i + 1 < len(results) and no is not None:
+            nxt = results[i + 1]
+            if nxt.get("path") == r.get("path") and nxt.get("line_no") == no + 1:
+                key = f"{r['line']}{TWO_LINE_SEP}{nxt['line']}"
+                try:
+                    if two_line_parts(key) is not None:
+                        out.append((key, str(r.get("path")), no + 1))
+                except ValueError:
+                    pass
+    return out
+
+
+def _two_line_pattern(label: str, value: str) -> MetricPattern:
+    _, body, _ = _string_literal(label)
+    lead = body.strip()
+    out = [r"\s+" if c.isspace() else re.escape(c) for c in re.split(r"(\s+)", lead) if c]
+    anchor = r"(?<!\w)" if re.match(r"\w", lead) else ""
+    name = value_line_name(value) or "value"
+    # the label, the rest of its line, then the value alone at the start of the next line
+    return MetricPattern(
+        name=name,
+        pattern=rf"{anchor}{''.join(out)}[ \t]*\r?\n[ \t]*(?P<value>{NUMBER_RE})",
+    )
+
+
 def parse_metric_line(line: str, index: int | None = None) -> MetricPattern:
     """Pattern + name for a metric line. The first string literal is the format; its
     placeholders become numbers, the `index`-th (needed when there are several) the "value"
     group. A literal without placeholders followed by `,` (print('acc:', acc)) reads the
-    next whitespace-separated number. Text after the value is not matched."""
+    next whitespace-separated number. Text after the value is not matched. A two-line metric
+    ("print('Best acc:')\nprint(best_acc)", two_line_parts) reads the number printed alone on
+    the line after the label."""
+    parts = two_line_parts(line)
+    if parts is not None:
+        return _two_line_pattern(*parts)
     prefix, body, after = _string_literal(line)
     if "f" in prefix or re.match(r"\s*\.format\s*\(", after):
         pieces = _brace_pieces(body)
@@ -349,8 +441,7 @@ def metric_conversions(
         if not ev.locator.endswith("#metric_lines"):
             continue
         per_line: dict[str, dict[str, frozenset[Conversion]]] = {}
-        for r in _result_lines(ev):
-            line = r["line"]
+        for line, _, _ in metric_candidates(_result_lines(ev)):
             try:
                 name = parse_metric_line(line).name
             except ValueError:
@@ -400,6 +491,9 @@ class ClaimMapping(_Frozen):
     metric_line: str  # one line of that evidence
     metric_index: int | None = None  # placeholder of the value, if the line has several
     conversion: Conversion
+    # the printed value is a running best (metric_resolve: best = max(..., best)): where, as
+    # "path:line: code"; the plan then reads which=best (eval_checkpoint assumption)
+    running_best: str | None = None
 
 
 # deviation: the repo differs from a stated paper setup value that no flag can change
@@ -711,7 +805,7 @@ def build_run_plan(
     metric_ev = evidence.get(mapping.metric_line_evidence_id)
     if metric_ev is None or metric_ev.locator != f"{ep}#metric_lines":
         raise ValueError(f"metric line evidence is not the '#metric_lines' evidence of {ep}")
-    if not any(r["line"] == mapping.metric_line for r in _result_lines(metric_ev)):
+    if not any(k == mapping.metric_line for k, _, _ in metric_candidates(_result_lines(metric_ev))):
         raise ValueError(f"metric line is not in the cited evidence: {mapping.metric_line!r}")
     mp = parse_metric_line(mapping.metric_line, mapping.metric_index)
 
@@ -724,11 +818,17 @@ def build_run_plan(
         ckpt_label = f" ({_answer_label(answers['eval_checkpoint'], evidence)})"
     if ckpt_value is None:
         detail = "which=last: the final evaluation printed"
+        if mapping.running_best is not None:  # decided here, at plan time, from the code
+            which = "best"
+            detail = (
+                "which=best: repository reports only the best test accuracy "
+                f"({mapping.running_best})"
+            )
         if ckpt is not None:
             assumptions.append(
                 Assumption(
                     unknown_id=unknown_id_for("eval_checkpoint"),
-                    value="last",
+                    value=which,
                     evidence_id=metric_ev.evidence_id,
                 )
             )

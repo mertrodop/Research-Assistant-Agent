@@ -197,10 +197,11 @@ def test_smoke_log_value_above_one_proves_percent() -> None:
     from reproducer.domain.run_plan import parse_metric_line
 
     pattern = parse_metric_line(LINE, 1).pattern
-    log = ["Epoch 1", " Test Loss:  1.23456789, Test Acc:  42.99", "done"]
-    assert _percent_log_line(log, pattern) == (2, 42.99)
-    assert _percent_log_line([" Test Loss:  1.2, Test Acc:  0.43"], pattern) is None  # ambiguous
-    assert _percent_log_line([" Test Loss:  1.2, Test Acc:  nan"], pattern) is None
+    log = "Epoch 1\n Test Loss:  1.23456789, Test Acc:  42.99\ndone\n"
+    assert _percent_log_line(log, pattern) == (
+        2, 42.99, "Test Loss:  1.23456789, Test Acc:  42.99")  # fmt: skip
+    assert _percent_log_line(" Test Loss:  1.2, Test Acc:  0.43\n", pattern) is None
+    assert _percent_log_line(" Test Loss:  1.2, Test Acc:  nan\n", pattern) is None
     assert not math.isnan(42.99)
 
 
@@ -228,7 +229,8 @@ def _evidence(files: dict[str, str], smoke_log: str | None = None) -> dict[str, 
     if smoke_log is not None:
         out.append(make_evidence(
             kind="smoke_result", source=src, locator="smoke:s1",
-            content={"passed": True, "log_ref": "smoke/s1/run.log"},
+            content={"passed": True, "log_ref": "smoke/s1/run.log",
+                     "command": "python cifar.py --epochs 1"},
             confidence="observed", authority="execution",
         ))  # fmt: skip
     return {e.evidence_id: e for e in out}

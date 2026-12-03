@@ -3,7 +3,9 @@ curve summary and the trial budget, all from the store.
 
   run_curve   per run that exited 0: the curve from its per-epoch CSV artifact (the
               run_result's "artifacts" refs, else the files under <run dir>/artifacts for
-              older records), else from the metric lines of its log (domain/curve.py), stored
+              older records), else, for an accuracy metric, from the repo's tab-separated
+              logger artifact (log.txt with a 'Valid Acc.' column: last vs best test accuracy
+              as info), else from the metric lines of its log (domain/curve.py), stored
               as run_curve evidence (authority rule, derived; links the run_result).
               A crashed or diverged run (not aborted; a non-zero exit other than -1, or a
               non-finite metric) that produced points gets a partial one (content
@@ -31,20 +33,28 @@ from reproducer.domain.breaker import (
 )
 from reproducer.domain.contracts import ResultClaim
 from reproducer.domain.curve import (
+    LOGGER_COLUMN,
     CurveSummary,
     points_from_csv,
     points_from_log,
+    points_from_logger,
     summarize,
 )
 from reproducer.domain.evaluate import ClaimEvaluation, is_aborted, run_plan_for
 from reproducer.domain.evidence import Evidence, make_evidence
-from reproducer.domain.run_plan import metric_direction, parse_metric_line
+from reproducer.domain.run_plan import (
+    metric_candidates,
+    metric_direction,
+    metric_kind,
+    parse_metric_line,
+)
 from reproducer.domain.telemetry import token_totals
 from reproducer.providers.store import RunStore, make_ref, resolve_ref
 from reproducer.rules.classify import ClassifyContext
 from reproducer.rules.classify_run import RunOutcome, classify_run
 
 LOG_TAIL_BYTES = 64 * 1024
+LOGGER_FILE = "log.txt"  # the repo's tab-separated per-epoch logger (e.g. checkpoint/log.txt)
 RAW_PREFIX = "raw:"
 
 
@@ -108,11 +118,11 @@ def curve_spec_for(run: Evidence, evidence: Mapping[str, Evidence]) -> CurveSpec
         return None
     ms = body["metric_source"]
     line_ev = evidence.get(str(ms.get("metric_line_evidence_id")))
-    lines = [
-        str(r.get("line"))
-        for r in (line_ev.content.get("result", []) if line_ev is not None else [])
-        if isinstance(r, Mapping)
-    ]
+    results = [
+        r for r in (line_ev.content.get("result", []) if line_ev is not None else [])
+        if isinstance(r, Mapping) and isinstance(r.get("line"), str)
+    ]  # fmt: skip
+    lines = [key for key, _, _ in metric_candidates(results)]  # two-line metrics included
     pattern = str(ms["pattern"])
     return CurveSpec(
         claim_metric=str(body.get("metric")),
@@ -126,15 +136,22 @@ def run_dir_of(out: Path, run: Evidence) -> Path:
     return resolve_ref(out, str(run.content.get("log_ref", ""))).parent
 
 
-def artifact_csvs(out: Path, run: Evidence) -> list[Path]:
-    """The run's kept CSV artifacts: its "artifacts" refs, else <run dir>/artifacts/**.csv."""
+def _artifacts(out: Path, run: Evidence) -> list[Path]:
     refs = run.content.get("artifacts")
     if isinstance(refs, list):
-        paths = [resolve_ref(out, str(r)) for r in refs]
-    else:
-        root = run_dir_of(out, run) / "artifacts"
-        paths = sorted(root.rglob("*")) if root.is_dir() else []
-    return sorted(p for p in paths if p.suffix.lower() == ".csv" and p.is_file())
+        return [resolve_ref(out, str(r)) for r in refs]
+    root = run_dir_of(out, run) / "artifacts"
+    return sorted(root.rglob("*")) if root.is_dir() else []
+
+
+def artifact_csvs(out: Path, run: Evidence) -> list[Path]:
+    """The run's kept CSV artifacts: its "artifacts" refs, else <run dir>/artifacts/**.csv."""
+    return sorted(p for p in _artifacts(out, run) if p.suffix.lower() == ".csv" and p.is_file())
+
+
+def artifact_logger_files(out: Path, run: Evidence) -> list[Path]:
+    """The run's kept repo logger files (log.txt), e.g. checkpoint/log.txt."""
+    return sorted(p for p in _artifacts(out, run) if p.name == LOGGER_FILE and p.is_file())
 
 
 def read_log_tail(out: Path, run: Evidence, max_bytes: int = LOG_TAIL_BYTES) -> str:
@@ -173,6 +190,17 @@ def compute_curve(out: Path, run: Evidence, spec: CurveSpec) -> CurveSummary | N
         pts = points_from_csv(text, spec.raw_name) if text is not None else None
         if pts:
             return summarize(pts, source="csv", source_ref=make_ref(out, path), **common)  # type: ignore[arg-type]
+    if metric_kind(spec.raw_name) == "accuracy":  # the logger's column is test accuracy
+        for path in artifact_logger_files(out, run):
+            text = _read_text(path)
+            pts = points_from_logger(text) if text is not None else None
+            if pts:
+                return summarize(
+                    pts,
+                    source="logger",
+                    source_ref=make_ref(out, path),
+                    **{**common, "column": LOGGER_COLUMN},
+                )  # type: ignore[arg-type]
     log_path = resolve_ref(out, str(run.content.get("log_ref", "")))
     text = _read_text(log_path)
     pts = points_from_log(text, spec.pattern) if text is not None else []

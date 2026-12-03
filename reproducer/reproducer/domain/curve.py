@@ -6,6 +6,11 @@ Sources, in order:
   csv  a per-epoch artifact (e.g. logs/<name>.csv): the first row with an "epoch" cell and
        the metric column is the header (rows before it, e.g. an args dump, are skipped); the
        data rows follow it (same width, numeric epoch). Rows that do not parse are skipped.
+  logger  the repo's tab-separated logger file (e.g. checkpoint/log.txt: a header row of
+       names such as 'Valid Acc.', then one row per epoch, trailing tabs allowed), used for an
+       accuracy metric when there is no CSV: the per-epoch test accuracy, so a repo printing
+       only its best value still shows last vs best (info for the reader, never the verdict,
+       which reads the plan's metric regex). epoch = the row index (0-based).
   log  every match of the plan's metric regex in the log, one point per match; epoch = the
        match index (0-based).
 Values are converted with the plan's conversion (repo value -> claim metric), so best / final
@@ -43,7 +48,8 @@ PLATEAU_SIGMA = 3.0
 DECIMALS = 6
 EPOCH_COLUMN = "epoch"
 
-CurveSource = Literal["csv", "log"]
+LOGGER_COLUMN = "Valid Acc."  # the test accuracy column of the repo logger file
+CurveSource = Literal["csv", "logger", "log"]
 
 
 class _Frozen(BaseModel):
@@ -102,6 +108,25 @@ def points_from_csv(text: str, column: str) -> list[Point] | None:
             out.append((int(epoch), value))
         return out
     return None
+
+
+def points_from_logger(text: str, column: str = LOGGER_COLUMN) -> list[Point] | None:
+    """(row index, value) of `column` from a tab-separated logger file whose first non-empty
+    row is the header; None if that header has no such column. Rows that do not parse are
+    skipped."""
+    rows = [ln.rstrip().split("\t") for ln in text.splitlines() if ln.strip()]
+    if not rows:
+        return None
+    header = [c.strip() for c in rows[0]]
+    if column not in header:
+        return None
+    vi = header.index(column)
+    out: list[Point] = []
+    for data in rows[1:]:
+        value = _num(data[vi]) if len(data) == len(header) else None
+        if value is not None:
+            out.append((len(out), value))
+    return out
 
 
 def points_from_log(log_text: str, pattern: str) -> list[Point]:

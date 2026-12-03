@@ -69,6 +69,7 @@ from reproducer.domain.run_plan import (
     SetupArg,
     build_run_plan,
     command_flags,
+    metric_candidates,
     metric_value_index,
     parse_metric_line,
     placeholder_count,
@@ -531,6 +532,7 @@ def to_plan_mapping(cm: ClaimMap, target: PlanTarget, context: Mapping[str, Any]
         metric_line=metric_line,
         # several placeholders: the one whose value has a conversion to the claim (else None)
         metric_index=metric_value_index(metric_line, claim.metric, claim.unit),
+        running_best=context.get("running_best", {}).get(metric_line),
         conversion=cm.metric.conversion,
     )
 
@@ -822,6 +824,12 @@ def _prepare(
             for line, per in facts.items()
         }  # fmt: skip
         prompt += scale_facts_prompt(context["scale_facts"])
+    claims = context["claims"]
+    context["running_best"] = running_bests(evidence, target, claims, repo_dir)
+    printed = smoke_printed(evidence, target, claims, run_dir)
+    if printed is not None:
+        context["smoke_printed"] = printed
+    prompt += metric_lines_prompt(printed)
     return target, tc, evidence, context, prompt, input_digest(evidence, target, context)
 
 
@@ -845,11 +853,54 @@ def _code_reader(
     return read
 
 
-def _passed_smoke(evidence: Mapping[str, Evidence], source: str) -> Evidence | None:
-    return next((ev for ev in reversed(list(evidence.values()))
-                 if ev.kind == "smoke_result" and ev.content.get("passed") is True
-                 and ev.source == source and isinstance(ev.content.get("log_ref"), str)),
-                None)  # fmt: skip
+def passed_smoke(evidence: Mapping[str, Evidence], source: str, entrypoint: str) -> Evidence | None:
+    """The newest passed smoke_result of `source` whose command runs `entrypoint`."""
+    for ev in reversed(list(evidence.values())):
+        c = ev.content
+        if (ev.kind != "smoke_result" or c.get("passed") is not True or ev.source != source
+                or not isinstance(c.get("log_ref"), str)):  # fmt: skip
+            continue
+        try:
+            tokens = shlex.split(str(c.get("command", "")))
+        except ValueError:
+            continue
+        if entrypoint in tokens or f"./{entrypoint}" in tokens:
+            return ev
+    return None
+
+
+def _smoke_log(
+    evidence: Mapping[str, Evidence], target: PlanTarget, run_dir: Path | None
+) -> tuple[Evidence, str] | None:
+    smoke = passed_smoke(evidence, target.source, target.entrypoint)
+    if smoke is None or run_dir is None:
+        return None
+    try:
+        return smoke, (run_dir / str(smoke.content["log_ref"])).read_text(errors="replace")
+    except OSError:
+        return None
+
+
+def _claim_metric_lines(
+    lines_ev: Evidence, target: PlanTarget, claims: Mapping[str, ResultClaim]
+) -> list[tuple[str, int, str, int, int | None]]:
+    """(metric line key, line_no of the printed value, claim_id, value index for the resolver,
+    index for parse_metric_line) for every entrypoint metric line (two-line metrics included)
+    code can read the claim's value from."""
+    out = []
+    for key, path, line_no in metric_candidates(_result(lines_ev)):
+        if path != target.entrypoint or line_no is None:
+            continue
+        try:
+            n = placeholder_count(key)
+        except ValueError:
+            continue
+        for cid, claim in claims.items():
+            idx = 0 if n == 1 else metric_value_index(key, claim.metric, claim.unit)
+            if n == 0 or idx is None:
+                continue
+            out.append((key, line_no, cid, idx, idx if n > 1 else None))
+    return out
 
 
 def scale_facts(
@@ -868,76 +919,122 @@ def scale_facts(
     if lines_ev is None:
         return {}
     read = _code_reader(repo, repo_dir)
-    smoke = _passed_smoke(evidence, target.source)
-    log: list[str] | None = None
+    smoke: tuple[Evidence, str] | None | bool = False  # read once, when first needed
     out: dict[str, dict[str, Evidence]] = {}
-    for r in _result(lines_ev):
-        line, line_no = str(r.get("line", "")), r.get("line_no")
-        if r.get("path") != target.entrypoint or not isinstance(line_no, int):
-            continue
-        try:
-            n = placeholder_count(line)
-        except ValueError:
-            continue
-        for cid, claim in claims.items():
-            idx = 0 if n == 1 else metric_value_index(line, claim.metric, claim.unit)
-            if n == 0 or idx is None:
+    for line, line_no, cid, idx, pidx in _claim_metric_lines(lines_ev, target, claims):
+        mp = parse_metric_line(line, pidx)
+        res = resolve_metric_value(read, target.repo_files, target.entrypoint, line_no, idx)
+        base = {"metric_line": line, "value_name": mp.name, "scale": "percent"}
+        if res.scale is not None:
+            s = res.scale
+            links = [lines_ev.evidence_id] + [
+                ev.evidence_id for p in sorted(res.lines)
+                if (ev := _observed_code(repo, p)) is not None
+            ]  # fmt: skip
+            fact = make_evidence(
+                kind="metric_scale", source=target.source, locator=f"{s.path}:{s.line}",
+                content={**base, "method": "code", "quote": s.quote,
+                         "path": s.path, "line": s.line,
+                         "chain": {p: sorted(ls) for p, ls in sorted(res.lines.items())}},
+                confidence="derived", authority="rule", links=links,
+            )  # fmt: skip
+        else:
+            if smoke is False:
+                smoke = _smoke_log(evidence, target, run_dir)
+            if not smoke:
                 continue
-            mp = parse_metric_line(line, idx if n > 1 else None)
-            res = resolve_metric_value(read, target.repo_files, target.entrypoint, line_no, idx)
-            base = {"metric_line": line, "value_name": mp.name, "scale": "percent"}
-            if res.scale is not None:
-                s = res.scale
-                links = [lines_ev.evidence_id] + [
-                    ev.evidence_id for p in sorted(res.lines)
-                    if (ev := _observed_code(repo, p)) is not None
-                ]  # fmt: skip
-                fact = make_evidence(
-                    kind="metric_scale", source=target.source, locator=f"{s.path}:{s.line}",
-                    content={**base, "method": "code", "quote": s.quote,
-                             "path": s.path, "line": s.line,
-                             "chain": {p: sorted(ls) for p, ls in sorted(res.lines.items())}},
-                    confidence="derived", authority="rule", links=links,
-                )  # fmt: skip
-            else:
-                if smoke is None or run_dir is None:
-                    continue
-                if log is None:
-                    try:
-                        text = (run_dir / str(smoke.content["log_ref"])).read_text(errors="replace")
-                    except OSError:
-                        text = ""
-                    log = text.splitlines()
-                hit = _percent_log_line(log, mp.pattern)
-                if hit is None:
-                    continue
-                k, value = hit
-                fact = make_evidence(
-                    kind="metric_scale", source=target.source,
-                    locator=f"{smoke.content['log_ref']}:{k}",
-                    content={**base, "method": "smoke_log", "quote": log[k - 1].strip(),
-                             "value": value},
-                    confidence="observed", authority="execution",
-                    links=[smoke.evidence_id, lines_ev.evidence_id],
-                )  # fmt: skip
-            out.setdefault(line, {})[cid] = fact
+            smoke_ev, log = smoke  # type: ignore[misc]
+            hit = _percent_log_line(log, mp.pattern)
+            if hit is None:
+                continue
+            k, value, quote = hit
+            fact = make_evidence(
+                kind="metric_scale", source=target.source,
+                locator=f"{smoke_ev.content['log_ref']}:{k}",
+                content={**base, "method": "smoke_log", "quote": quote, "value": value},
+                confidence="observed", authority="execution",
+                links=[smoke_ev.evidence_id, lines_ev.evidence_id],
+            )  # fmt: skip
+        out.setdefault(line, {})[cid] = fact
     return out
 
 
-def _percent_log_line(log: Sequence[str], pattern: str) -> tuple[int, float] | None:
-    """(1-based line, value) of the last log line where the metric pattern reads a finite
-    value > 1 (a fraction cannot exceed 1), else None."""
-    rx = re.compile(pattern)
-    found: tuple[int, float] | None = None
-    for k, text in enumerate(log, start=1):
-        for m in rx.finditer(text):
-            try:
-                v = float(m.group("value"))
-            except ValueError:
-                continue
-            if math.isfinite(v) and v > 1.0:
-                found = (k, v)
+def _percent_log_line(log: str, pattern: str) -> tuple[int, float, str] | None:
+    """(1-based line of the value, value, the matched log text) of the last match of the
+    metric pattern reading a finite value > 1 (a fraction cannot exceed 1), else None."""
+    found: tuple[int, float, str] | None = None
+    for m in re.finditer(pattern, log):
+        try:
+            v = float(m.group("value"))
+        except ValueError:
+            continue
+        if math.isfinite(v) and v > 1.0:
+            k = log.count("\n", 0, m.start("value")) + 1
+            found = (k, v, " / ".join(x.strip() for x in m.group(0).splitlines() if x.strip()))
     return found
+
+
+def smoke_printed(
+    evidence: Mapping[str, Evidence],
+    target: PlanTarget,
+    claims: Mapping[str, ResultClaim],
+    run_dir: Path | None,
+) -> dict[str, Any] | None:
+    """{"log_ref", "smoke_evidence_id", "lines": metric line -> claim_id -> whether its pattern
+    matches at least once in the passed smoke log of the entrypoint}; None without a passed
+    smoke log (nothing to check against)."""
+    smoke = _smoke_log(evidence, target, run_dir)
+    _, _, repo = repo_evidence(evidence)
+    lines_ev = metric_lines_evidence(repo, target.entrypoint)
+    if smoke is None or lines_ev is None:
+        return None
+    smoke_ev, log = smoke
+    lines: dict[str, dict[str, bool]] = {}
+    for line, _, cid, _, pidx in _claim_metric_lines(lines_ev, target, claims):
+        try:
+            pattern = parse_metric_line(line, pidx).pattern
+        except ValueError:
+            continue
+        lines.setdefault(line, {})[cid] = re.search(pattern, log) is not None
+    return {"log_ref": smoke_ev.content["log_ref"], "smoke_evidence_id": smoke_ev.evidence_id,
+            "lines": lines}  # fmt: skip
+
+
+def running_bests(
+    evidence: Mapping[str, Evidence],
+    target: PlanTarget,
+    claims: Mapping[str, ResultClaim],
+    repo_dir: Path | None,
+) -> dict[str, str]:
+    """metric line -> "path:line: code" of the running-best binding of its printed value
+    (metric_resolve), for the lines whose value is one."""
+    _, _, repo = repo_evidence(evidence)
+    lines_ev = metric_lines_evidence(repo, target.entrypoint)
+    if lines_ev is None:
+        return {}
+    read = _code_reader(repo, repo_dir)
+    out: dict[str, str] = {}
+    for line, line_no, _, idx, _ in _claim_metric_lines(lines_ev, target, claims):
+        if line in out:
+            continue
+        b = resolve_metric_value(read, target.repo_files, target.entrypoint, line_no,
+                                 idx).running_best  # fmt: skip
+        if b is not None:
+            out[line] = f"{b.path}:{b.line}: {b.quote}"
+    return out
+
+
+def metric_lines_prompt(printed: Mapping[str, Any] | None) -> str:
+    out = ["\n\n## Metric lines: printed by a training run?",
+           "- A label line followed by the line printing the value (print('Best acc:') then "
+           "print(best_acc)) is ONE metric: quote both lines, joined by a newline."]  # fmt: skip
+    if printed is None:
+        out.append("- No passed smoke run to check against.")
+    else:
+        for line, per in printed["lines"].items():
+            seen = "printed" if any(per.values()) else "NEVER printed"
+            out.append(f"- {seen} in the smoke run ({printed['log_ref']}): {line!r}")
+    return "\n".join(out)
 
 
 def scale_facts_prompt(facts: Mapping[str, Mapping[str, Mapping[str, str]]]) -> str:

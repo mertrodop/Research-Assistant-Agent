@@ -20,6 +20,11 @@ and the metric-feeding lines in helper modules (a patch to them is flagged, D203
                         What is not found stays unresolved; nothing is guessed.
   scale site            the first expression on that path multiplying by 100 (`x * 100`,
                         `100. * c / t`, `x.mul_(100.0 / n)`, `x *= 100`): the value is a percent.
+  running best          the printed name's own binding keeps the best so far
+                        (`best_acc = max(test_acc, best_acc)`, or min): the repo reports only
+                        the best value, not the last one.
+A print without a format string (print(best_acc), the value line of a two-line metric) prints
+its one argument.
 """
 
 from __future__ import annotations
@@ -96,6 +101,7 @@ class Resolution:
     scale: ScaleSite | None
     unresolved: tuple[str, ...] = ()  # names of calls code could not follow (no guess)
     hops: int = 0
+    running_best: ScaleSite | None = None  # `best = max(x, best)` binding the printed name
 
     def texts(self, files: Mapping[str, str]) -> dict[str, list[str]]:
         """path -> stripped text of each resolved line (to find them again after patches)."""
@@ -301,11 +307,17 @@ def resolve_metric_value(
         return empty
     stmt, scope = hit
     args = format_arg_exprs(stmt)
+    if args is None and isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+        call = stmt.value  # print(best_acc): its one argument is the value
+        if len(call.args) == 1 and not call.keywords:
+            if not isinstance(call.args[0], (ast.Constant, ast.JoinedStr)):
+                args = [call.args[0]]
     if args is None or not 0 <= index < len(args):
         return empty
 
     lines: dict[str, set[int]] = {}
     scale: list[ScaleSite] = []
+    best: list[ScaleSite] = []
     unresolved: list[str] = []
     seen: set[tuple[str, int, str, int]] = set()
     hops_used = 0
@@ -365,6 +377,10 @@ def resolve_metric_value(
             seen.add(key)
             for _name, plain, d_line, span, value in _feeding_defs(_defs(scope), n.id, at):
                 mark(mod, span)
+                if plain and hops == 0 and not best and _keeps_best(value, n.id):
+                    best.append(
+                        ScaleSite(mod.path, d_line, mod.text.splitlines()[d_line - 1].strip())
+                    )
                 idx = _target_index(span, n.id) if plain else None
                 work.append((mod, scope, value, d_line, hops, idx))
                 if not plain:  # x += ..., x[k] = ...: also reads the old x
@@ -384,6 +400,18 @@ def resolve_metric_value(
         scale=scale[0] if scale else None,
         unresolved=tuple(dict.fromkeys(unresolved)),
         hops=hops_used,
+        running_best=best[0] if best else None,
+    )
+
+
+def _keeps_best(value: ast.AST, name: str) -> bool:
+    """`max(..., name)` / `min(name, ...)`: the new value is the best of the old and another."""
+    return (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Name)
+        and value.func.id in ("max", "min")
+        and len(value.args) >= 2
+        and any(isinstance(a, ast.Name) and a.id == name for a in value.args)
     )
 
 

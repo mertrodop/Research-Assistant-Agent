@@ -1037,7 +1037,23 @@ def _check_setup_name(name: str, ctx: Mapping[str, Any]) -> None:
 
 def metric_line_of(text: str, quote: str) -> str:
     """The one line of a '#metric_lines' text (one verified line per text line) containing the
-    (already snapped) quote. Raises ValueError if none or several lines contain it."""
+    (already snapped) quote. A quote over two lines (a label line, then the line printing the
+    value) gives both lines, "label\nvalue", the two-line metric key. Raises ValueError if
+    none or several lines contain it."""
+    if "\n" in quote.strip():
+        parts = [p.strip() for p in quote.strip().split("\n")]
+        lines = text.split("\n")
+        pairs = [
+            f"{lines[i]}\n{lines[i + 1]}"
+            for i in range(len(lines) - 1)
+            if len(parts) == 2 and parts[0] in lines[i] and parts[1] in lines[i + 1]
+        ]
+        if len(pairs) != 1:
+            raise ValueError(
+                "a metric_line_quote over two lines must be one label line and the value line "
+                f"right after it, found {len(pairs)}"
+            )
+        return pairs[0]
     hits = [ln for ln in text.split("\n") if quote.strip() and quote.strip() in ln]
     if len(hits) != 1:
         raise ValueError(
@@ -1282,7 +1298,19 @@ class ClaimMap(_Frozen):
             line = metric_line_of(ctx["texts"][ref], self.metric.metric_line_quote.quote)
             per_line = ctx["metric_conversions"][ref]
             if line not in per_line:
+                pair = next((k for k in per_line if k.startswith(f"{line}\n")), None)
+                if pair is not None:  # model-fixable: the value is on the next line
+                    raise ValueError(
+                        f"{line!r} prints only a label: quote it together with the value line "
+                        f"right after it ({pair!r})"
+                    )
                 raise ValueError(f"no metric pattern can be built from {line!r}")
+            printed = ctx.get("smoke_printed")
+            if printed is not None and printed["lines"].get(line, {}).get(self.claim_id) is False:
+                raise ValueError(
+                    f"metric line never printed in the smoke run ({printed['log_ref']}): "
+                    f"{line!r}; pick a metric line a training run prints"
+                )
             allowed = per_line[line].get(self.claim_id, frozenset())
             if self.metric.conversion not in allowed:
                 raise ValueError(
