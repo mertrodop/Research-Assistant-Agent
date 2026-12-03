@@ -22,6 +22,8 @@ class CallRecord(BaseModel):
     # titles of the prompt sections dropped / truncated by context eviction for this call
     # (additive; empty -> not written to llm_calls.jsonl, so older lines stay identical)
     evicted: tuple[str, ...] = ()
+    # the gate's validation error for this call's answer (additive; None -> not written)
+    gate_error: str | None = None
 
 
 def token_totals(records: Sequence[CallRecord]) -> dict[str, int]:

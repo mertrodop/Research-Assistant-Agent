@@ -440,8 +440,9 @@ def test_metered_records_hash_only() -> None:
         "latency_s",
         "prompt_sha256",
         "evicted",
+        "gate_error",
     }
-    assert rec.evicted == ()
+    assert rec.evicted == () and rec.gate_error is None
 
 
 def test_metered_records_returns_copy() -> None:

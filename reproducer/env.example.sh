@@ -35,6 +35,13 @@ export REPRODUCER_LLM_ORCHESTRATOR=openrouter:anthropic/claude-haiku-5.5
 # calls per claim) and judgment-heavy (localize the gap, ground one change), so a stronger
 # model than the local default is worth its small cost.
 export REPRODUCER_LLM_REFLECT=openrouter:anthropic/claude-haiku-5.5
+# Subtask fallback (D58): when a configure subtask (A env, B entrypoints, C workflow) fails on
+# the default model (gate rejections or a backend error, not the token budget), it runs once
+# more with REPRODUCER_LLM_SUBTASK_<A|B|C>_FALLBACK. Unset -> no fallback. The evidence key
+# "model" records which model produced the accepted output.
+export REPRODUCER_LLM_SUBTASK_A_FALLBACK=openrouter:anthropic/claude-haiku-5.5
+export REPRODUCER_LLM_SUBTASK_B_FALLBACK=openrouter:anthropic/claude-haiku-5.5
+export REPRODUCER_LLM_SUBTASK_C_FALLBACK=openrouter:anthropic/claude-haiku-5.5
 
 # Reflexion loop limits (breaker, ledger, vault notes and CLI read them).
 # Paper token budget: LLM calls recorded in the store count against it.

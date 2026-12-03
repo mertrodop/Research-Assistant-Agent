@@ -228,11 +228,9 @@ class RunStore:
 
     def append_call_record(self, record: CallRecord) -> None:
         """Append one LLM CallRecord (telemetry; prompt is stored only as its sha256)."""
-        line = (
-            to_jsonl_line(record)
-            if record.evicted
-            else canonical_json(record.model_dump(mode="json", exclude={"evicted"}))
-        )
+        # additive fields are left out when empty, so older lines stay identical
+        empty = {k for k in ("evicted", "gate_error") if not getattr(record, k)}
+        line = canonical_json(record.model_dump(mode="json", exclude=empty))
         data = (line + "\n").encode("utf-8")
         with open(self.llm_calls_path, "a+b") as f, _flocked(f, fcntl.LOCK_EX):
             _check_tail(f, self.llm_calls_path, os.fstat(f.fileno()).st_size)

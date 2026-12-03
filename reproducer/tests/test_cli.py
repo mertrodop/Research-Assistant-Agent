@@ -232,7 +232,7 @@ def test_subtasks_appends_evidence_events_and_call_records(
     assert main(["subtasks", "--out", str(out)]) == 1  # B failed
     text = capsys.readouterr().out
     assert "A env           ok=True attempts=1" in text
-    assert "B entrypoints   ok=False attempts=3" in text
+    assert "B entrypoints   ok=False attempts=2" in text  # repeat guard stops at 2
     assert "C workflow      ok=True attempts=1" in text
 
     store = RunStore(out)
@@ -250,7 +250,8 @@ def test_subtasks_appends_evidence_events_and_call_records(
     opened = [e.unknown_id for e in events if isinstance(e, UnknownOpened)]
     assert opened == ["unk:python_version", "unk:dataset_source"]
     nodes = [r.node for r in store.load_call_records()]
-    assert nodes == ["subtask_a", "subtask_b", "subtask_b", "subtask_b", "subtask_c"]
+    # B: 2 calls, the 3rd prompt would repeat the 2nd (repeat guard)
+    assert nodes == ["subtask_a", "subtask_b", "subtask_b", "subtask_c"]
 
     # rerun: same answers -> same evidence ids (deduped), no re-opened unknowns
     n_lines = _evidence_lines(out)
@@ -401,7 +402,7 @@ def test_configure_failed_subtask_exit_code(
     assert main(["configure", URL, "--out", str(out)]) == 1
     text = capsys.readouterr().out
     assert "status:         configure_failed" in text
-    assert "B entrypoints   ok=False attempts=3" in text
+    assert "B entrypoints   ok=False attempts=2" in text  # repeat guard stops at 2
     assert "  error attempt 1:" in text
     kinds = {ev.kind for ev in RunStore(out).load_evidence().values()}
     assert {"env_spec", "workflow"} <= kinds and "entrypoints" not in kinds

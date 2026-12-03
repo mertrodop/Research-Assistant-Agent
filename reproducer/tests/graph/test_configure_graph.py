@@ -152,7 +152,8 @@ def test_failed_subtask_c_keeps_a_and_b_evidence(tmp_path: Path) -> None:
     final = run_graph(out, answers)
     assert final["status"] == "configure_failed"
     c = next(o for o in final["outcomes"] if o.kind == "C")
-    assert not c.ok and c.attempts == 3 and len(c.errors) == 3
+    # same answer twice -> the 3rd prompt would repeat the 2nd: the repeat guard stops at 2
+    assert not c.ok and c.attempts == 2 and len(c.errors) == 2
     kinds = {ev.kind for ev in RunStore(out).load_evidence().values()}
     assert {"env_spec", "entrypoints"} <= kinds and "workflow" not in kinds
     opened = [e.unknown_id for e in RunStore(out).load_events() if isinstance(e, UnknownOpened)]

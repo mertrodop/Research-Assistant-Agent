@@ -2,6 +2,9 @@
 
 Deterministic: the only feedback is the real ValidationError (or JSON error) text plus the
 previous answer. No LLM self-critique. BudgetExceeded / LLMError propagate immediately.
+A retry whose prompt is byte-identical to the previous attempt's (same answer, same error)
+is not sent: the gate fails with the last error. Each rejected answer's error is written
+into that call's telemetry record (CallRecord.gate_error) when the LLM is metered.
 """
 
 from __future__ import annotations
@@ -13,7 +16,7 @@ from typing import Any, Generic, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
-from reproducer.providers.llm import LLM
+from reproducer.providers.llm import LLM, prompt_sha256
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -28,6 +31,7 @@ class GateResult(Generic[T]):
     value: T | None
     attempts: int
     errors: tuple[str, ...]  # one per failed attempt, each <= MAX_ERROR_CHARS
+    repeated_prompt: bool = False  # stopped early: the retry prompt was identical
 
 
 def strip_fence(text: str) -> str:
@@ -78,7 +82,8 @@ def gated_call(
     required_context: Iterable[str] = ("repo_files",),
     examples: Mapping[str, str] | None = None,
 ) -> GateResult[T]:
-    """Call llm until its JSON validates as `schema` under `context` (1 + max_retries tries).
+    """Call llm until its JSON validates as `schema` under `context` (1 + max_retries tries;
+    fewer when a retry prompt would repeat the previous one byte for byte).
 
     Missing `required_context` keys are a programming error: ValueError before any LLM call.
     `examples` (field name -> short example) is appended to the retry feedback.
@@ -95,13 +100,31 @@ def gated_call(
     json_schema = schema.model_json_schema()
     errors: list[str] = []
     current = prompt
+    previous_sha: str | None = None
+    holds = callable(getattr(llm, "hold_next_record", None))
     for attempt in range(1, max_retries + 2):
-        resp = llm.complete(system, current, max_tokens=max_tokens, json_schema=json_schema)
+        sha = prompt_sha256(system, current)
+        if sha == previous_sha:  # same prompt again: a deterministic model answers the same
+            return GateResult(
+                ok=False, value=None, attempts=attempt - 1, errors=tuple(errors),
+                repeated_prompt=True,
+            )  # fmt: skip
+        previous_sha = sha
+        error: str | None = None
+        if holds:
+            llm.hold_next_record()  # type: ignore[attr-defined]
         try:
-            value = schema.model_validate_json(strip_fence(resp.text), context=dict(context))
-        except ValidationError as e:  # covers invalid JSON (json_invalid) and grounding
-            errors.append(summarize_errors(e, examples)[:MAX_ERROR_CHARS])
-            current = _feedback_prompt(prompt, errors[-1], resp.text)
+            resp = llm.complete(system, current, max_tokens=max_tokens, json_schema=json_schema)
+            try:
+                value = schema.model_validate_json(strip_fence(resp.text), context=dict(context))
+            except ValidationError as e:  # covers invalid JSON (json_invalid) and grounding
+                error = summarize_errors(e, examples)[:MAX_ERROR_CHARS]
+        finally:
+            if holds:
+                llm.release_record(gate_error=error)  # type: ignore[attr-defined]
+        if error is not None:
+            errors.append(error)
+            current = _feedback_prompt(prompt, error, resp.text)
             continue
         return GateResult(ok=True, value=value, attempts=attempt, errors=tuple(errors))
     return GateResult(ok=False, value=None, attempts=max_retries + 1, errors=tuple(errors))

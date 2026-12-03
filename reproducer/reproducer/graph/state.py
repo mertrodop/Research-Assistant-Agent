@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Annotated, Any, Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict
+from typing_extensions import NotRequired
 
 from reproducer.domain.contracts import ReproSpec
 from reproducer.domain.evidence import Evidence
@@ -89,7 +90,8 @@ class ConfigureState(TypedDict, total=False):
     # produced by the graph
     spec: ReproSpec  # set by ingest_spec
     paper_source: str  # "paper:<spec folder name>", set by ingest_spec
-    failure_reason: str  # set when ingest_spec fails (graph ends before configure)
+    failure_reason: str  # ingest_spec failed (graph ends before configure) or, from persist,
+    # "subtask <kind> failed: <first line of its last error>"
     source: str
     evidence: Annotated[list[Evidence], merge_evidence]
     events: Annotated[list[UnknownEventT], merge_events]
@@ -107,11 +109,13 @@ class ConfigureState(TypedDict, total=False):
 
 class ConfigureDeps(TypedDict):
     """Injected IO. store: the single writer target (persist + telemetry); llm_for(node) ->
-    MeteredLLM sharing `budget`."""
+    MeteredLLM sharing `budget`; llm_fallback_for(node) -> the subtask fallback or None."""
 
     store: RunStore
     llm_for: Callable[[str], MeteredLLM]
     budget: Budget
+    # optional (D58): node -> fallback MeteredLLM (REPRODUCER_LLM_<NODE>_FALLBACK) or None
+    llm_fallback_for: NotRequired[Callable[[str], MeteredLLM | None]]
 
 
 # --- setup graph (configure -> env -> data -> smoke, fixes / critic) --------------------------

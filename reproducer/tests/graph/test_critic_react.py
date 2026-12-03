@@ -233,7 +233,8 @@ def test_fallback_invalid_counts_as_one_attempt(tmp_path: Path) -> None:
                                                          ("list_dir", {"path": "."})])  # fmt: skip
     out = _critic(llm, _repo(tmp_path))
     assert out.status == "invalid" and out.counts_as_attempt
-    assert out.gate_attempts == 1 + 3 and len(out.errors) == 4  # ReAct submit + 3 answers
+    # ReAct submit + 2 answers: the 3rd retry would repeat the 2nd prompt (repeat guard)
+    assert out.gate_attempts == 1 + 2 and len(out.errors) == 3
     assert out.trace is not None and out.trace.fallback_status == "invalid"
 
 

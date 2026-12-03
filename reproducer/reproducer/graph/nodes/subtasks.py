@@ -33,7 +33,7 @@ from reproducer.domain.unknowns import UnknownOpened, unknown_id_for
 from reproducer.graph.eviction import call_with_eviction
 from reproducer.graph.nodes.configure import MAX_CONFIG_BYTES
 from reproducer.graph.state import SubtaskSummary
-from reproducer.providers.llm import LLM, BudgetExceeded, LLMError
+from reproducer.providers.llm import LLM, BudgetExceeded, LLMError, MeteredLLM
 
 if sys.version_info >= (3, 11):  # pragma: no cover - project targets 3.10
     import tomllib
@@ -580,6 +580,22 @@ class EntrypointCandidate(_Frozen):
 class EntrypointScan(_Frozen):
     candidates: tuple[EntrypointCandidate, ...]
     unparsable: dict[str, str]  # path -> error (e.g. Python 2 syntax)
+    # candidates parsed only with the Python 3.6 grammar (e.g. `x.cuda(async=True)`; async is
+    # a keyword since 3.7). Additive.
+    legacy_syntax: tuple[str, ...] = ()
+
+
+LEGACY_FEATURE_VERSION = (3, 6)  # retry grammar after a SyntaxError (async/await as names)
+
+
+def parse_python(text: str) -> tuple[ast.Module, bool]:
+    """ast.parse(text); on SyntaxError retry once with the Python 3.6 grammar. Returns
+    (tree, legacy) where legacy is True iff the retry was needed. The retry's error, if
+    any, propagates (callers record the file as unparsable)."""
+    try:
+        return ast.parse(text), False
+    except SyntaxError:
+        return ast.parse(text, feature_version=LEGACY_FEATURE_VERSION), True
 
 
 def _is_main_guard(node: ast.stmt) -> bool:
@@ -702,19 +718,26 @@ def _scan_module(path: str, tree: ast.Module) -> EntrypointCandidate | None:
 
 
 def candidate_entrypoints(texts: Mapping[str, str]) -> EntrypointScan:
-    """Python files with a main guard, argparse or click; sorted by path. ast only."""
+    """Python files with a main guard, argparse or click; sorted by path. ast only. A file
+    that fails ast.parse is retried once with the Python 3.6 grammar (legacy_syntax);
+    files that still fail are unparsable."""
     candidates: list[EntrypointCandidate] = []
     errors: dict[str, str] = {}
+    legacy: list[str] = []
     for path in sorted(texts):
         try:
-            tree = ast.parse(texts[path])
+            tree, used_legacy = parse_python(texts[path])
         except _PARSE_ERRORS as e:
             errors[path] = f"{type(e).__name__}: {e}"
             continue
         c = _scan_module(path, tree)
         if c is not None:
             candidates.append(c)
-    return EntrypointScan(candidates=tuple(candidates), unparsable=errors)
+            if used_legacy:
+                legacy.append(path)
+    return EntrypointScan(
+        candidates=tuple(candidates), unparsable=errors, legacy_syntax=tuple(legacy)
+    )
 
 
 # --------------------------------------------------------------------------- context packing
@@ -845,14 +868,24 @@ def digest_evidence(source: str, path: str, text: str, truncated: bool, size: in
 
 
 def facts_to_evidence(
-    *, source: str, path: str, parser: str, result: Any, source_evidence_id: str
+    *,
+    source: str,
+    path: str,
+    parser: str,
+    result: Any,
+    source_evidence_id: str,
+    legacy_syntax: bool = False,
 ) -> Evidence:
-    """Derived evidence for parsed facts, linked to the observed evidence of the source file."""
+    """Derived evidence for parsed facts, linked to the observed evidence of the source file.
+    legacy_syntax (additive, written only when True): parsed with the Python 3.6 grammar."""
+    content: dict[str, Any] = {"parser": parser, "result": _jsonable(result)}
+    if legacy_syntax:
+        content["legacy_syntax"] = True
     return make_evidence(
         kind="repo_file",
         source=source,
         locator=f"{path}#parsed",
-        content={"parser": parser, "result": _jsonable(result)},
+        content=content,
         confidence="derived",
         authority="repo",
         links=(source_evidence_id,),
@@ -900,7 +933,9 @@ def extract_repo_facts(
     sizes = {f.path: f.size for f in inv.files}
     texts = {p: t for p, t in texts.items() if not is_skipped_path(p)}
 
-    def emit(path: str, parser: str, result: Any, full_text: bool = False) -> None:
+    def emit(
+        path: str, parser: str, result: Any, full_text: bool = False, legacy: bool = False
+    ) -> None:
         text, truncated = texts[path]
         if full_text:
             src = file_evidence(source, path, text, truncated)
@@ -915,6 +950,7 @@ def extract_repo_facts(
                 parser=parser,
                 result=result,
                 source_evidence_id=src.evidence_id,
+                legacy_syntax=legacy,
             )
         )
 
@@ -930,7 +966,7 @@ def extract_repo_facts(
     py = {p: texts[p][0] for p in inv.python_files if p in texts}
     scan = candidate_entrypoints(py)
     for c in scan.candidates:
-        emit(c.path, "entrypoint", c)
+        emit(c.path, "entrypoint", c, legacy=c.path in scan.legacy_syntax)
     for path, err in sorted(scan.unparsable.items()):
         emit(path, "entrypoint", {"error": err})
     return tuple(out)
@@ -1232,6 +1268,27 @@ def command_evidence(evidence: Mapping[str, Evidence]) -> tuple[Evidence, ...]:
     return tuple(out)
 
 
+def unparsable_command_targets(
+    evidence: Mapping[str, Evidence], scan: EntrypointScan
+) -> dict[str, str]:
+    """Unparsable Python files that a README / shell-script command runs (pure):
+    path -> "<parse error> (run by <source>: <command>)", first command per path."""
+    if not scan.unparsable:
+        return {}
+    targets = set(scan.unparsable)
+    out: dict[str, str] = {}
+    for ev in evidence.values():
+        text = ev.content.get("text")
+        path = str(ev.content.get("path", ev.locator))
+        if ev.confidence != "observed" or not isinstance(text, str):
+            continue
+        if ev.kind != "readme" and not (ev.kind == "repo_file" and is_shell_script(path)):
+            continue
+        for c in find_example_commands({path: text}, targets):
+            out.setdefault(c.path, f"{scan.unparsable[c.path]} (run by {c.source}: {c.line})")
+    return dict(sorted(out.items()))
+
+
 # --------------------------------------------------------------------------- LLM subtasks
 # A env, B entrypoints, C workflow. The LLM classifies and locates; the contracts' validators
 # (grounding against repo_files / evidence texts / entrypoint args) verify in code.
@@ -1323,7 +1380,7 @@ SubtaskKind = Literal["A", "B", "C"]
 SUBTASK_KINDS: tuple[SubtaskKind, ...] = ("A", "B", "C")
 # node metadata stored next to the schema fields in A/B/C evidence content (not schema data):
 # strip them before re-validating the content with the schema (extra="forbid")
-SUBTASK_META_KEYS = frozenset({"evicted", "gate_attempts"})
+SUBTASK_META_KEYS = frozenset({"evicted", "gate_attempts", "model"})
 _SUBTASKS: dict[str, tuple[type[BaseModel], str, EvidenceKind]] = {
     "A": (EnvSpec, SYSTEM_A, "env_spec"),
     "B": (EntrypointList, SYSTEM_B, "entrypoints"),
@@ -1359,6 +1416,7 @@ def load_repo_facts(
     )
     candidates: list[EntrypointCandidate] = []
     unparsable: dict[str, str] = {}
+    legacy: list[str] = []
     for ev in facts:
         if ev.content["parser"] != "entrypoint":
             continue
@@ -1368,8 +1426,12 @@ def load_repo_facts(
             unparsable[path] = str(result["error"])
         else:
             candidates.append(EntrypointCandidate.model_validate(result))
+            if ev.content.get("legacy_syntax") is True:
+                legacy.append(path)
     candidates.sort(key=lambda c: c.path)
-    return facts, EntrypointScan(candidates=tuple(candidates), unparsable=unparsable)
+    return facts, EntrypointScan(
+        candidates=tuple(candidates), unparsable=unparsable, legacy_syntax=tuple(sorted(legacy))
+    )
 
 
 def _inventory(evidence: Mapping[str, Evidence]) -> RepoInventory:
@@ -1659,6 +1721,9 @@ def run_subtask(
     if call.evicted:
         content["evicted"] = list(call.evicted)
     content["gate_attempts"] = result.attempts  # additive: tries of the gate that answered
+    records = llm.records() if isinstance(llm, MeteredLLM) else ()
+    if records:  # additive: "<backend>:<model>" of the call that gave the accepted output
+        content["model"] = f"{records[-1].backend}:{records[-1].model}"
     ev = make_evidence(
         kind=ev_kind,
         source=source,
@@ -1696,33 +1761,59 @@ def _subtask_node(
 ) -> dict[str, Any]:
     """Run one gated subtask on the configure evidence in the state. Returns evidence,
     events and one SubtaskSummary; writes only LLM telemetry (on_record). BudgetExceeded /
-    LLMError become a failed summary so the other branches' evidence is still persisted."""
+    LLMError become a failed summary so the other branches' evidence is still persisted.
+
+    B fails in code, with no LLM call, when a README / shell-script command runs a file that
+    cannot be parsed (no candidate could ever be cited for it). If the outcome is not ok
+    (other than BudgetExceeded) and deps["llm_fallback_for"](node) gives an LLM
+    (REPRODUCER_LLM_<NODE>_FALLBACK), the subtask runs once more with it (D58)."""
     evidence = {ev.evidence_id: ev for ev in state["evidence"]}
     facts, scan = load_repo_facts(evidence)
+    if kind == "B" and (blocked := unparsable_command_targets(evidence, scan)):
+        reason = "; ".join(
+            f"unparsable entrypoint {p}: {why}" for p, why in blocked.items()
+        )  # fmt: skip
+        summary = SubtaskSummary(
+            kind=kind, ok=False, attempts=0, tokens=0, latency_s=0.0, errors=(reason,)
+        )
+        return {"evidence": [], "events": [], "outcomes": [summary]}
     max_chars = state.get("max_chars", 12_000)
     context, sections = subtask_sections(evidence, facts, scan)
     packed = pack_context(sections[kind], max_chars)
     existing = {e.unknown_id for e in state.get("events", ()) if isinstance(e, UnknownOpened)}
-    llm = deps["llm_for"](f"subtask_{kind.lower()}")
-    llm.on_record = deps["store"].append_call_record
-    try:
-        out = run_subtask(
-            kind,
-            llm,
-            context,
-            packed,
-            source=state["source"],
-            existing_unknown_ids=existing,
-            max_tokens=state.get("max_tokens", 1_500),
-            repack=lambda b: pack_context_report(sections[kind], b),
-            budget=max_chars,
-        )
-        ok, attempts, errors = out.ok, out.attempts, out.errors
-        new_evidence, events = list(out.evidence), list(out.events)
-    except (BudgetExceeded, LLMError) as e:
-        ok, attempts, errors = False, len(llm.records()) + 1, (f"{type(e).__name__}: {e}",)
-        new_evidence, events = [], []
-    records = llm.records()
+    node = f"subtask_{kind.lower()}"
+
+    def attempt(llm: Any) -> tuple[SubtaskOutcome | None, BaseException | None, int]:
+        llm.on_record = deps["store"].append_call_record
+        try:
+            out = run_subtask(
+                kind,
+                llm,
+                context,
+                packed,
+                source=state["source"],
+                existing_unknown_ids=existing,
+                max_tokens=state.get("max_tokens", 1_500),
+                repack=lambda b: pack_context_report(sections[kind], b),
+                budget=max_chars,
+            )
+        except (BudgetExceeded, LLMError) as e:
+            return None, e, len(llm.records()) + 1
+        return out, None, out.attempts
+
+    llms = [deps["llm_for"](node)]
+    out, exc, attempts = attempt(llms[0])
+    errors = out.errors if out is not None else (f"{type(exc).__name__}: {exc}",)
+    fallback_for = deps.get("llm_fallback_for")
+    if (out is None or not out.ok) and not isinstance(exc, BudgetExceeded) and fallback_for:
+        fallback = fallback_for(node)
+        if fallback is not None:
+            llms.append(fallback)
+            out, exc, more = attempt(fallback)
+            attempts += more
+            errors += out.errors if out is not None else (f"{type(exc).__name__}: {exc}",)
+    ok = out is not None and out.ok
+    records = [r for llm in llms for r in llm.records()]
     summary = SubtaskSummary(
         kind=kind,
         ok=ok,
@@ -1731,6 +1822,8 @@ def _subtask_node(
         latency_s=sum(r.latency_s for r in records),
         errors=errors,
     )
+    new_evidence = list(out.evidence) if out is not None else []
+    events = list(out.events) if out is not None else []
     return {"evidence": new_evidence, "events": events, "outcomes": [summary]}
 
 

@@ -243,7 +243,8 @@ def test_gate_failure_stores_nothing(oot: tuple[Path, RunStore, str]) -> None:
     d, breaker = _diagnose(out, store)
     bad = _lesson_json(step="training")  # eval_protocol change at step training
     r = reflect_claim(store, d, breaker, llm=FakeLLM([bad] * 3), argparse_spec=SPEC)
-    assert r.status == "failed" and r.attempts == 3 and len(r.errors) == 3
+    # same answer twice -> the 3rd prompt would repeat the 2nd: the repeat guard stops at 2
+    assert r.status == "failed" and r.attempts == 2 and len(r.errors) == 2
     assert lessons_for(store.load_evidence(), "c10") == []
 
 

@@ -285,6 +285,7 @@ from reproducer.providers.llm import (
     LLMError,
     OllamaLLM,
     OllamaOpenAILLM,
+    fallback_llm_for_node,
     llm_for_node,
     make_llm,
     parse_spec,
@@ -584,12 +585,18 @@ def _cmd_configure(args: argparse.Namespace) -> int:
     try:  # fail on missing LLM config before any clone or call (constructors do no IO)
         for kind in SUBTASK_KINDS:
             llm_for_node(f"subtask_{kind.lower()}", budget)
+            fallback_llm_for_node(f"subtask_{kind.lower()}", budget)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     store = RunStore(Path(args.out))
     graph = build_configure_graph(
-        {"store": store, "llm_for": lambda node: llm_for_node(node, budget), "budget": budget}
+        {
+            "store": store,
+            "llm_for": lambda node: llm_for_node(node, budget),
+            "llm_fallback_for": lambda node: fallback_llm_for_node(node, budget),
+            "budget": budget,
+        }
     )
     inputs: dict[str, Any] = {
         "out_dir": args.out,
@@ -616,7 +623,9 @@ def _cmd_configure(args: argparse.Namespace) -> int:
         print(f"status:         {final.get('status')}")
         print_fallback(final)
         return 1
-    if "failure_reason" in final:  # ingest_spec failed: nothing cloned or written
+    # ingest_spec failed: nothing cloned or written (persist, which also sets failure_reason
+    # for a failed subtask, never ran)
+    if "failure_reason" in final and "evidence_written" not in final:
         print(f"status:         {final['status']}")
         print(f"error: {final['failure_reason']}", file=sys.stderr)
         return 1
@@ -1059,6 +1068,7 @@ def setup_deps(store: RunStore, budget: Budget, critic_budget: Budget) -> SetupD
         "llm_for": lambda node: llm_for_node(
             node, critic_budget if node == CRITIC_NODE else budget
         ),
+        "llm_fallback_for": lambda node: fallback_llm_for_node(node, budget),
         "budget": budget,
         "plan_env": _plan_env,
         "build_image": build_image,
@@ -1353,6 +1363,7 @@ def _cmd_reproduce(args: argparse.Namespace) -> int:
     try:
         for kind in SUBTASK_KINDS:
             llm_for_node(f"subtask_{kind.lower()}", budget)
+            fallback_llm_for_node(f"subtask_{kind.lower()}", budget)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

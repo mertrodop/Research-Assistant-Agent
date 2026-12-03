@@ -872,6 +872,10 @@ class MeteredLLM:
         # section titles context eviction dropped from the prompts now being sent (set by
         # graph.eviction.call_with_eviction; copied into each CallRecord)
         self.evicted: tuple[str, ...] = ()
+        # hold_next_record(): complete() keeps its record until release_record(gate_error),
+        # so the gate can write its validation error into that call's record
+        self._hold = False
+        self._held: CallRecord | None = None
         self._records: list[CallRecord] = []
         self._lock = threading.Lock()
 
@@ -905,8 +909,24 @@ class MeteredLLM:
             prompt_sha256=prompt_sha256(system, prompt),
             evicted=self.evicted,
         )
-        self._record(record)
+        if self._hold:
+            self._held = record
+        else:
+            self._record(record)
         return resp
+
+    def hold_next_record(self) -> None:
+        """Keep the next complete() record until release_record (used by the gate)."""
+        self._hold = True
+
+    def release_record(self, gate_error: str | None = None) -> None:
+        """Stop holding; record the held call (if any) with the gate's error, if given."""
+        record, self._held, self._hold = self._held, None, False
+        if record is None:
+            return
+        if gate_error:
+            record = record.model_copy(update={"gate_error": gate_error})
+        self._record(record)
 
     def chat(
         self,
@@ -1063,3 +1083,13 @@ def llm_for_node(node: str, budget: Budget, env: Mapping[str, str] | None = None
             "'openai:gpt-4o-mini' or 'openrouter:meta-llama/llama-3.1-8b-instruct:free')"
         )
     return MeteredLLM(make_llm(spec, env), budget, node)
+
+
+def fallback_llm_for_node(
+    node: str, budget: Budget, env: Mapping[str, str] | None = None
+) -> MeteredLLM | None:
+    """D58: REPRODUCER_LLM_<NODE>_FALLBACK, the model a failed node runs once more with;
+    None when unset. Budget is shared."""
+    env = os.environ if env is None else env
+    spec = env.get(f"REPRODUCER_LLM_{node.upper()}_FALLBACK")
+    return MeteredLLM(make_llm(spec, env), budget, node) if spec else None
