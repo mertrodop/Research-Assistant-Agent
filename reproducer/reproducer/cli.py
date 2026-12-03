@@ -1712,7 +1712,7 @@ def print_evaluation(e: ClaimEvaluation, decimals: int, skip: str | None = None)
         else f" ({diff} {'<=' if e.within_tolerance else '>'} {fmt(bound)})"
     )
     print(f"  verdict:      {VERDICT_TEXT[e.verdict]}{cmp}")
-    print(f"  status:       {e.status}")
+    print(f"  status:       {e.status}" + (f" ({e.status_reason})" if e.status_reason else ""))
     fid = e.fidelity or f"- (best run: {e.run_fidelity or '-'})"
     print(f"  fidelity:     {fid}")
     print(f"  runs:         {e.completed_runs} completed / {e.attempts} attempt(s) "

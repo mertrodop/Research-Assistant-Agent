@@ -456,3 +456,31 @@ def test_default_tolerance_claim_is_inferred_2sigma_unchanged(
     assert c10.tolerance.abs == 0.5  # |4.3 - 3.99| = 0.31 <= 0.5
     assert (c100.status, c100.fidelity, c100.inferred_reasons) == ("verified", "spec_faithful", ())
     assert compute_ledger(claims, store, {}, FALLBACK)[C10].fidelity == "inferred"
+
+
+def test_default_tolerance_miss_is_open_never_contradicted(
+    cutout_evidence: dict[str, Evidence], cutout_claims: dict[str, ResultClaim],
+    claims: tuple[ResultClaim, ...],
+) -> None:  # fmt: skip
+    from reproducer.domain.ledger import TOLERANCE_DEFAULT_MISS
+
+    no_std = cutout_claims[C10].model_copy(update={"quote": "ResNet18 + cutout 3.99"})
+    default = tolerance_evidence(
+        no_std, source="p", claim_evidence_id=_paper_claim_id(cutout_evidence, C10)
+    )
+    sigma = tolerance_evidence(
+        cutout_claims[C100], source="p", claim_evidence_id=_paper_claim_id(cutout_evidence, C100)
+    )
+    runs = [_run(cid, v, run_id=f"{cid}{i}", faithful=True)
+            for cid, v in ((C10, 5.0), (C100, 23.0)) for i in range(5)]  # fmt: skip
+    store = _store(default, sigma, *runs, base=cutout_evidence)
+    ledger = compute_ledger(claims, store, {}, FALLBACK)
+    assert (ledger[C10].status, ledger[C10].status_reason) == ("open", TOLERANCE_DEFAULT_MISS)
+    assert TOLERANCE_DEFAULT_MISS == (
+        "tolerance_default: miss against a default tolerance, not the paper's"
+    )
+    # the same misses against a 2 sigma tolerance still contradict (unchanged rule)
+    assert (ledger[C100].status, ledger[C100].status_reason) == ("contradicted", "")
+    got = evaluate_claims(claims, store, {})
+    assert (got[C10].status, got[C10].status_reason) == ("open", TOLERANCE_DEFAULT_MISS)
+    assert got[C100].status == "contradicted"

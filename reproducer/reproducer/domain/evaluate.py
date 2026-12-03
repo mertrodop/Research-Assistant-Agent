@@ -102,6 +102,7 @@ class ClaimEvaluation(_Frozen):
     gpu_hours: float  # all run_results of the claim
     inferred_reasons: tuple[InferredReason, ...]
     info: tuple[InferredReason, ...] = ()  # informational; never affects fidelity
+    status_reason: str = ""  # compute_ledger's: why open where it would be contradicted
 
 
 # --- helpers ---------------------------------------------------------------------------------
@@ -479,5 +480,6 @@ def evaluate_claims(
             gpu_hours=round(gpu, 4),
             inferred_reasons=reasons,
             info=info,
+            status_reason=entry.status_reason,
         )
     return out

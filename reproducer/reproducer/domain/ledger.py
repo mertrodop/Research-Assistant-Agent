@@ -307,6 +307,7 @@ class LedgerEntry(_Frozen):
     evidence_ids: tuple[str, ...] = ()  # claim evidence + its runs
     tolerance: Tolerance | None = None  # the tolerance used for this claim
     tolerance_evidence_id: str | None = None  # None: the ToleranceConfig fallback was used
+    status_reason: str = ""  # why a claim is open where it would otherwise be contradicted
 
     @model_validator(mode="after")
     def _fidelity_only_when_verified(self) -> Self:
@@ -380,6 +381,9 @@ def stored_tolerance_evidence(
     return None
 
 
+TOLERANCE_DEFAULT_MISS = "tolerance_default: miss against a default tolerance, not the paper's"
+
+
 def is_default_tolerance(tolerance: Evidence) -> bool:
     """A pre-registered tolerance with no paper std (sigma None): the default bound."""
     return tolerance.kind == "tolerance" and tolerance.content.get("sigma") is None
@@ -415,7 +419,9 @@ def compute_ledger(
     Tolerance: the claim's pre-registered tolerance evidence; `tolerance` (the config) is only
     the fallback for a claim without one. The entry records which was used. A pre-registered
     DEFAULT tolerance (sigma None: the paper states no std) is a guessed bound, so a claim
-    verified with it is inferred (evaluate: reason tolerance_default); works on old stores.
+    verified with it is inferred (evaluate: reason tolerance_default), and a claim missing it
+    is never contradicted: it stays open (status_reason TOLERANCE_DEFAULT_MISS); works on old
+    stores.
 
     Smoke blocking is per paper/repo; scope by repo@commit when multiple code_links are
     supported.
@@ -463,6 +469,7 @@ def compute_ledger(
 
         status: ClaimStatus
         fidelity: Fidelity | None = None
+        status_reason = ""
         if passing:
             chosen = min(passing, key=lambda c: (not faithful(c[0]), c[1], c[0].evidence_id))
             status = "verified"
@@ -476,7 +483,10 @@ def compute_ledger(
             and any(not c[2] for c in completed)
             and not open_unknowns
         ):
-            status = "contradicted"
+            if tol_default:  # a guessed bound cannot contradict the paper
+                status, status_reason = "open", TOLERANCE_DEFAULT_MISS
+            else:
+                status = "contradicted"
         elif not runs and smoke_blocked:
             status = "blocked"
         else:
@@ -493,5 +503,6 @@ def compute_ledger(
             evidence_ids=(*claim_ev_ids, *(r.evidence_id for r in runs)),
             tolerance=tol,
             tolerance_evidence_id=stored[1] if stored else None,
+            status_reason=status_reason,
         )
     return ledger

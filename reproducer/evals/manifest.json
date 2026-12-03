@@ -33,7 +33,7 @@
     {
       "name": "clip",
       "spec": "evals/clip/spec.json",
-      "out": "runs/clip",
+      "out": "runs/clip_eval",
       "note": "CLIP (Radford et al. 2021), zero-shot CIFAR-10 ViT-B/32; pinned openai/CLIP@d05afc436d78f1c48dc0dbf8e5980a9d471f35f6; expected blocked/open (no runnable entrypoint, weights need network); not run yet"
     }
   ]
