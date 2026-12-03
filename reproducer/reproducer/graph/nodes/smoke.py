@@ -43,6 +43,7 @@ from reproducer.domain.data_plan import DataMountPlan
 from reproducer.domain.evidence import Evidence
 from reproducer.domain.import_scan import local_import_modules
 from reproducer.domain.ledger import make_smoke_evidence
+from reproducer.domain.metric_resolve import feeding_line_texts
 from reproducer.domain.patching import diff_sha256, error_signature
 from reproducer.domain.smoke_plan import (
     PASSING_SIGNALS,
@@ -600,6 +601,9 @@ class SmokeSetup:
     metric_texts: dict[str, list[str]]  # path -> metric lines (critic protection)
     ctx: ClassifyContext
     cache: str
+    # path -> lines computing the printed metric values, across imported repo modules
+    # (metric_resolve; a critic patch touching them is flagged)
+    feeding_texts: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def base_mounts(self) -> list[tuple[str, str]]:
@@ -627,6 +631,21 @@ def prepare_smoke(out: Path, store: RunStore, entrypoint: str | None = None) -> 
         if ev.source == source and ev.locator.endswith("#metric_lines"):
             for m in ev.content.get("result", []):
                 metric_texts.setdefault(str(m.get("path")), []).append(str(m.get("line", "")))
+    entry_metric = [
+        (int(m["line_no"]), str(m.get("line", "")))
+        for ev in evidence.values()
+        if ev.locator == f"{path}#metric_lines"
+        for m in ev.content.get("result", [])
+        if isinstance(m.get("line_no"), int)
+    ]
+
+    def read_repo(p: str) -> str | None:
+        try:
+            return read_text(repo_dir, p)[0]
+        except (ValueError, OSError):
+            return None
+
+    feeding_texts = feeding_line_texts(read_repo, repo_paths, path, entry_metric)
     ctx = ClassifyContext(
         repo_files=repo_paths,
         arguments=arguments,
@@ -640,7 +659,7 @@ def prepare_smoke(out: Path, store: RunStore, entrypoint: str | None = None) -> 
         known_fixes0=len({e.evidence_id for e in stored if e.kind == "known_fix"}),
         critic_state0=fold_critic_state(stored),
         metric_lines=metric_lines, metric_texts=metric_texts, ctx=ctx,
-        cache=str(data_cache_dir().resolve()),
+        cache=str(data_cache_dir().resolve()), feeding_texts=feeding_texts,
     )  # fmt: skip
 
 

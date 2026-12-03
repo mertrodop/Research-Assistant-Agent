@@ -5,8 +5,10 @@ paper_claim / paper_setup evidence plus UnknownOpened events for null setup valu
 picks the repo to configure from its code_links: the first GitHub link, else the first local
 "file:<dir>" link (a folder relative to the spec file, e.g. a SYNTHETIC fixture; configure
 snapshots it into <out>/repo as a deterministic one-commit git repo). Reads only the spec
-file; writes nothing (persist is the single writer). Without state["spec_path"] it is a
-no-op (URL-only entry).
+file and the store; writes nothing (persist is the single writer). Without
+state["spec_path"] it is a no-op (URL-only entry). Re-ingesting an edited spec into a store
+that holds the paper records of another one adds a spec_version record after the new records,
+so readers use only the latest spec's (domain/spec_version.py).
 """
 
 from __future__ import annotations
@@ -18,6 +20,8 @@ from typing import Any
 from pydantic import ValidationError
 
 from reproducer.domain.contracts import ReproSpec
+from reproducer.domain.evidence import canonical_json
+from reproducer.domain.spec_version import spec_digest, spec_version_evidence
 from reproducer.domain.unknowns import spec_to_evidence
 from reproducer.graph.nodes.configure import parse_github_url
 
@@ -82,6 +86,13 @@ def ingest_spec(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, 
         )
     source = paper_source_for(spec_path)
     evidence, opened = spec_to_evidence(spec, source)
+    store = deps.get("store")
+    if store is not None:
+        digest = spec_digest(canonical_json(spec.model_dump(mode="json")))
+        version = spec_version_evidence(store.load_evidence(all_specs=True), evidence, digest,
+                                        source)  # fmt: skip
+        if version is not None:
+            evidence = (*evidence, version)
     return {
         "spec": spec,
         "paper_source": source,

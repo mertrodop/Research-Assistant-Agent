@@ -32,8 +32,10 @@ Repo code is only read (ast / text), never imported or executed.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import posixpath
+import re
 import shlex
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -59,6 +61,7 @@ from reproducer.domain.ledger import (
     stored_tolerance_evidence,
     tolerance_evidence,
 )
+from reproducer.domain.metric_resolve import resolve_metric_value
 from reproducer.domain.run_plan import (
     ClaimArg,
     LessonOverride,
@@ -67,6 +70,8 @@ from reproducer.domain.run_plan import (
     build_run_plan,
     command_flags,
     metric_value_index,
+    parse_metric_line,
+    placeholder_count,
     render_command,
 )
 from reproducer.domain.run_plan import ClaimMapping as PlanMapping
@@ -443,6 +448,7 @@ def orchestrator_prompt_builder(prompt: str) -> Callable[[int | None], tuple[str
 CODE_LIMITATION_ERRORS = (
     "no metric pattern can be built",
     "has no argparse choices and no verified command sets it",
+    "metric scale ambiguous",
 )
 _DERIVED_ERRORS = ("Tuple should have at least 1 item",)  # follows from per-claim errors
 
@@ -540,7 +546,9 @@ def input_digest(
         for ev in evidence.values()
         if ev.kind in ("paper_claim", "paper_setup")
     )
-    used = sorted({*target.used_ids, *context["texts"]})
+    facts = {f["evidence_id"] for per in context.get("scale_facts", {}).values()
+             for f in per.values()}  # fmt: skip
+    used = sorted({*target.used_ids, *context["texts"], *facts})
     payload = canonical_json({"paper": paper, "source": target.source, "evidence_ids": used})
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -791,15 +799,156 @@ def plan_claims(
 
 
 def _prepare(
-    evidence: Mapping[str, Evidence], tolerances: Mapping[str, Evidence], repo_dir: Path | None
+    evidence: Mapping[str, Evidence],
+    tolerances: Mapping[str, Evidence],
+    repo_dir: Path | None,
+    run_dir: Path | None = None,
 ) -> tuple[PlanTarget, Evidence, dict[str, Evidence], dict[str, Any], str, str]:
-    """(target, train_config, evidence incl. tolerances + train_config, context, prompt,
-    input digest): steps 2-4 before the LLM call (pure but for reading the clone)."""
+    """(target, train_config, evidence incl. tolerances + train_config + scale facts, context,
+    prompt, input digest): steps 2-4 before the LLM call (pure but for reading the clone and
+    the passed smoke log)."""
     target = plan_target(evidence)
     tc = train_config_for(evidence, target, repo_dir)
     evidence = {**evidence, **tolerances, tc.evidence_id: tc}
     context, prompt = build_orchestrator_context(evidence, target, train_config=tc)
+    facts = scale_facts(evidence, target, context["claims"], repo_dir, run_dir)
+    if facts:
+        new = {f.evidence_id: f for per in facts.values() for f in per.values()}
+        evidence = {**evidence, **new}
+        context["scale_facts"] = {
+            line: {cid: {"evidence_id": f.evidence_id, "locator": f.locator,
+                         "quote": f.content["quote"], "method": f.content["method"]}
+                   for cid, f in per.items()}
+            for line, per in facts.items()
+        }  # fmt: skip
+        prompt += scale_facts_prompt(context["scale_facts"])
     return target, tc, evidence, context, prompt, input_digest(evidence, target, context)
+
+
+# --------------------------------------------------------------------------- metric scale
+
+
+def _code_reader(
+    repo: Mapping[str, Evidence], repo_dir: Path | None
+) -> Callable[[str], str | None]:
+    """Repo file text: the clone when present, else the stored observed head."""
+
+    def read(path: str) -> str | None:
+        if repo_dir is not None and repo_dir.is_dir():
+            try:
+                return read_text(repo_dir, path)[0]
+            except (ValueError, OSError):
+                pass
+        ev = _observed_code(repo, path)
+        return None if ev is None else str(ev.content["head"])
+
+    return read
+
+
+def _passed_smoke(evidence: Mapping[str, Evidence], source: str) -> Evidence | None:
+    return next((ev for ev in reversed(list(evidence.values()))
+                 if ev.kind == "smoke_result" and ev.content.get("passed") is True
+                 and ev.source == source and isinstance(ev.content.get("log_ref"), str)),
+                None)  # fmt: skip
+
+
+def scale_facts(
+    evidence: Mapping[str, Evidence],
+    target: PlanTarget,
+    claims: Mapping[str, ResultClaim],
+    repo_dir: Path | None,
+    run_dir: Path | None,
+) -> dict[str, dict[str, Evidence]]:
+    """metric line -> claim_id -> metric_scale evidence (not stored here) for every entrypoint
+    metric line code can read a value of: the resolved code multiplies the value by 100
+    (authority rule, derived), else the passed smoke log printed it > 1 (authority execution,
+    observed). Neither -> no fact (values <= 1 or no log: the scale stays ambiguous)."""
+    _, _, repo = repo_evidence(evidence)
+    lines_ev = metric_lines_evidence(repo, target.entrypoint)
+    if lines_ev is None:
+        return {}
+    read = _code_reader(repo, repo_dir)
+    smoke = _passed_smoke(evidence, target.source)
+    log: list[str] | None = None
+    out: dict[str, dict[str, Evidence]] = {}
+    for r in _result(lines_ev):
+        line, line_no = str(r.get("line", "")), r.get("line_no")
+        if r.get("path") != target.entrypoint or not isinstance(line_no, int):
+            continue
+        try:
+            n = placeholder_count(line)
+        except ValueError:
+            continue
+        for cid, claim in claims.items():
+            idx = 0 if n == 1 else metric_value_index(line, claim.metric, claim.unit)
+            if n == 0 or idx is None:
+                continue
+            mp = parse_metric_line(line, idx if n > 1 else None)
+            res = resolve_metric_value(read, target.repo_files, target.entrypoint, line_no, idx)
+            base = {"metric_line": line, "value_name": mp.name, "scale": "percent"}
+            if res.scale is not None:
+                s = res.scale
+                links = [lines_ev.evidence_id] + [
+                    ev.evidence_id for p in sorted(res.lines)
+                    if (ev := _observed_code(repo, p)) is not None
+                ]  # fmt: skip
+                fact = make_evidence(
+                    kind="metric_scale", source=target.source, locator=f"{s.path}:{s.line}",
+                    content={**base, "method": "code", "quote": s.quote,
+                             "path": s.path, "line": s.line,
+                             "chain": {p: sorted(ls) for p, ls in sorted(res.lines.items())}},
+                    confidence="derived", authority="rule", links=links,
+                )  # fmt: skip
+            else:
+                if smoke is None or run_dir is None:
+                    continue
+                if log is None:
+                    try:
+                        text = (run_dir / str(smoke.content["log_ref"])).read_text(errors="replace")
+                    except OSError:
+                        text = ""
+                    log = text.splitlines()
+                hit = _percent_log_line(log, mp.pattern)
+                if hit is None:
+                    continue
+                k, value = hit
+                fact = make_evidence(
+                    kind="metric_scale", source=target.source,
+                    locator=f"{smoke.content['log_ref']}:{k}",
+                    content={**base, "method": "smoke_log", "quote": log[k - 1].strip(),
+                             "value": value},
+                    confidence="observed", authority="execution",
+                    links=[smoke.evidence_id, lines_ev.evidence_id],
+                )  # fmt: skip
+            out.setdefault(line, {})[cid] = fact
+    return out
+
+
+def _percent_log_line(log: Sequence[str], pattern: str) -> tuple[int, float] | None:
+    """(1-based line, value) of the last log line where the metric pattern reads a finite
+    value > 1 (a fraction cannot exceed 1), else None."""
+    rx = re.compile(pattern)
+    found: tuple[int, float] | None = None
+    for k, text in enumerate(log, start=1):
+        for m in rx.finditer(text):
+            try:
+                v = float(m.group("value"))
+            except ValueError:
+                continue
+            if math.isfinite(v) and v > 1.0:
+                found = (k, v)
+    return found
+
+
+def scale_facts_prompt(facts: Mapping[str, Mapping[str, Mapping[str, str]]]) -> str:
+    out = ["\n\n## Metric scale established by code (no citation needed)"]
+    for line, per in facts.items():
+        f = next(iter(per.values()))
+        how = "the code computing it" if f["method"] == "code" else "the passed smoke log"
+        out.append(f"- {line!r} prints a PERCENT ({how}: {f['locator']}: {f['quote']!r}) for "
+                   f"{', '.join(per)}: use a percent conversion; scale_citation may cite the "
+                   "script line that produces the value.")  # fmt: skip
+    return "\n".join(out)
 
 
 def plan_failures(
@@ -842,7 +991,8 @@ def load_current_plans(
     tolerances = {cid: t for cid, t in stored.items() if t is not None}
     if missing:
         raise ValueError(f"no pre-registered tolerance for {missing}: run `plan` first")
-    target, _, evidence, context, _, mdigest = _prepare(evidence, tolerances, repo_dir)
+    target, _, evidence, context, _, mdigest = _prepare(evidence, tolerances, repo_dir,
+                                                        store.root)  # fmt: skip
     mapping_ev = stored_mapping(evidence, mdigest)
     if mapping_ev is None:
         raise ValueError(f"no claim_mapping for the current inputs ({mdigest[:12]}): run `plan`")
@@ -905,8 +1055,12 @@ def run_orchestrator(
             store.append_evidence(tol)
         tolerances[cid] = tol
 
-    target, tc, evidence, context, prompt, digest = _prepare(evidence, tolerances, repo_dir)
+    target, tc, evidence, context, prompt, digest = _prepare(evidence, tolerances, repo_dir,
+                                                             store.root)  # fmt: skip
     store.append_evidence(tc)
+    facts = [ev for ev in evidence.values() if ev.kind == "metric_scale"]
+    for fact in facts:  # code-derived / execution-observed scale, before any mapping
+        store.append_evidence(fact)
 
     notes: list[str] = []
     mapping: ClaimMapping | None = None
@@ -960,7 +1114,7 @@ def run_orchestrator(
             },
             confidence="derived",
             authority="llm",
-            links=_cited_ids(mapping),
+            links=[*_cited_ids(mapping), *(f.evidence_id for f in facts)],
         )
         store.append_evidence(mapping_ev)
     assert mapping_ev is not None

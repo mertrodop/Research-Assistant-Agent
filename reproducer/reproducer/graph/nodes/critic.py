@@ -328,6 +328,7 @@ def run_critic(
     repo_files: Set[str],
     stack: Sequence[AppliedPatch] = (),
     metric_line_texts: Mapping[str, Sequence[str]] | None = None,
+    feeding_texts: Mapping[str, Sequence[str]] | None = None,
     last_signature: str | None = None,
     failed_patches: Sequence[AppliedPatch] = (),
     rejected: Sequence[tuple[str, str]] = (),
@@ -368,6 +369,8 @@ def run_critic(
     text = fold_text(clone_text, file, stack)
     texts = (metric_line_texts or {}).get(file, ())
     marked = protected_lines(text, texts)
+    # lines computing the printed metric found across modules (metric_resolve): flagged too
+    feeding = protected_lines(text, (feeding_texts or {}).get(file, ())) - marked
     context: dict[str, Any] = {
         "repo_files": frozenset(repo_files),
         "failing_file": file,
@@ -389,10 +392,10 @@ def run_critic(
         )  # fmt: skip
         if res.patch is not None:
             return _patched(res.patch, sig, file, text, res.submits, res.errors, (), res.trace,
-                            marked)  # fmt: skip
+                            marked, feeding)  # fmt: skip
         trace, pre_attempts, pre_errors = res.trace, res.submits, res.errors
     out = _single_shot(llm, traceback, command, file, text, line, marked, failed_patches,
-                       rejected, sig, context, max_tokens, max_retries)  # fmt: skip
+                       rejected, sig, context, max_tokens, max_retries, feeding)  # fmt: skip
     if trace is None:
         return out
     return replace(out, gate_attempts=pre_attempts + out.gate_attempts,
@@ -410,13 +413,15 @@ def _patched(
     evicted: tuple[str, ...],
     trace: CriticTrace | None = None,
     marked: Set[int] = frozenset(),
+    feeding: Set[int] = frozenset(),
 ) -> CriticOutcome:
     """marked: the protected metric print lines; the patch is flagged when it edits a line
-    that computes what they print (metric_deps.metric_touch)."""
+    that computes what they print (metric_deps.metric_touch), in this file or, via `feeding`,
+    found across modules (metric_resolve)."""
     diff = unified_diff(file, text, apply_line_edits(text, patch.edits))
     applied = AppliedPatch(
         file=file, diff=diff, edits=patch.edits, rationale=patch.rationale, error_signature=sig,
-        metric_touch=metric_touch(text, patch.edits, marked),
+        metric_touch=metric_touch(text, patch.edits, marked, feeding),
     )  # fmt: skip
     return CriticOutcome(status="patched", signature=sig, reason=patch.rationale, patch=applied,
                          gate_attempts=attempts, errors=errors, file=file, evicted=evicted,
@@ -437,6 +442,7 @@ def _single_shot(
     context: Mapping[str, Any],
     max_tokens: int,
     max_retries: int,
+    feeding: frozenset[int] = frozenset(),
 ) -> CriticOutcome:
     """The single-shot gated critic call (with context eviction), as before ReAct."""
     try:
@@ -470,7 +476,15 @@ def _single_shot(
             evicted=call.evicted,
         )
     return _patched(
-        gate.value, sig, file, text, gate.attempts, gate.errors, call.evicted, marked=marked
+        gate.value,
+        sig,
+        file,
+        text,
+        gate.attempts,
+        gate.errors,
+        call.evicted,
+        marked=marked,
+        feeding=feeding,
     )
 
 
@@ -733,6 +747,7 @@ def make_critic_fn(
     clone_dir: Path,
     repo_files: Set[str],
     metric_texts: Mapping[str, Sequence[str]],
+    feeding_texts: Mapping[str, Sequence[str]] | None = None,
     on_calls: Callable[[Sequence[CallRecord]], None] | None = None,
     approval: ApprovalPolicy | None = None,
     source: str = "critic",
@@ -783,6 +798,7 @@ def make_critic_fn(
             repo_files=repo_files,
             stack=stack,
             metric_line_texts=metric_texts,
+            feeding_texts=feeding_texts,
             last_signature=last,
             failed_patches=failed,
             rejected=rejected,
@@ -881,6 +897,7 @@ def critic_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, 
         clone_dir=setup.repo_dir,
         repo_files=setup.repo_paths,
         metric_texts=setup.metric_texts,
+        feeding_texts=setup.feeding_texts,
         approval=policy_from_env(deps.get("env", os.environ)),
         source=setup.source,
         trigger_ids=(setup.entry_evidence.evidence_id,),

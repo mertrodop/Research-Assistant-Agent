@@ -32,7 +32,6 @@ import ast
 import math
 import re
 import shlex
-import string
 from collections.abc import Iterable, Mapping, Sequence, Set
 from typing import Any, Literal
 
@@ -50,6 +49,7 @@ from reproducer.domain.contracts import (
 )
 from reproducer.domain.evidence import Evidence
 from reproducer.domain.grounding import normalize_repo_path
+from reproducer.domain.metric_resolve import format_arg_exprs
 from reproducer.domain.unknowns import Assumption, unknown_id_for
 
 Direction = Literal["max", "min"]
@@ -153,48 +153,16 @@ def _value_name(expr: ast.expr) -> str | None:
 
 
 def format_arg_names(line: str) -> list[str | None] | None:
-    """Names of the values the line's FIRST string literal formats, in placeholder order:
-    `'...' % (a, b)` / `'...' % a`, `'{} {:.2f}'.format(a, b)` (auto-numbered fields only),
-    f'{a} {b:.2f}'. None when the line is not a whole statement or the args cannot be read
-    (dict-style %, keyword / numbered .format fields, *args)."""
+    """Names of the values the line's FIRST string literal formats, in placeholder order
+    (metric_resolve.format_arg_exprs: `%` tuple / single value, `.format` auto-numbered
+    fields, f-strings). None when the line is not a whole statement or the args cannot be read
+    by position."""
     try:
         tree = ast.parse(line.strip())
     except SyntaxError:
         return None
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return None  # the first literal is not formatted by an expression we read
-        if isinstance(node, ast.JoinedStr):
-            return [_value_name(v.value) for v in node.values if isinstance(v, ast.FormattedValue)]
-        if (
-            isinstance(node, ast.BinOp)
-            and isinstance(node.op, ast.Mod)
-            and isinstance(node.left, ast.Constant)
-            and isinstance(node.left.value, str)
-        ):
-            if isinstance(node.right, ast.Dict) or "%(" in node.left.value:
-                return None
-            args = node.right.elts if isinstance(node.right, ast.Tuple) else [node.right]
-            if any(isinstance(a, ast.Starred) for a in args):
-                return None
-            return [_value_name(a) for a in args]
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "format"
-            and isinstance(node.func.value, ast.Constant)
-            and isinstance(node.func.value.value, str)
-        ):
-            try:
-                fields = [f for _, f, _, _ in string.Formatter().parse(node.func.value.value)]
-            except ValueError:
-                return None
-            if node.keywords or any(f for f in fields if f is not None):
-                return None  # {0} / {name}: not positional by order
-            if any(isinstance(a, ast.Starred) for a in node.args):
-                return None
-            return [_value_name(a) for a in node.args]
-    return None
+    exprs = format_arg_exprs(tree)
+    return None if exprs is None else [_value_name(e) for e in exprs]
 
 
 def placeholder_count(line: str) -> int:

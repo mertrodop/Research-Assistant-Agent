@@ -33,6 +33,7 @@ from reproducer.domain.evidence import (
     evidence_from_jsonl_line,
     to_jsonl_line,
 )
+from reproducer.domain.spec_version import drop_superseded
 from reproducer.domain.telemetry import CallRecord
 from reproducer.domain.unknowns import (
     Assumption,
@@ -238,15 +239,16 @@ class RunStore:
 
     # --- reads ---------------------------------------------------------------------------
 
-    def load_evidence(self) -> dict[str, Evidence]:
-        """All stored evidence by id, in file order (first occurrence wins)."""
+    def load_evidence(self, *, all_specs: bool = False) -> dict[str, Evidence]:
+        """All stored evidence by id, in file order (first occurrence wins), without the
+        paper records of superseded spec versions (domain/spec_version.py) unless all_specs."""
         records = _parse_lines(
             self.evidence_path, _read_locked(self.evidence_path), evidence_from_jsonl_line
         )
         out: dict[str, Evidence] = {}
         for ev in records:
             out.setdefault(ev.evidence_id, ev)
-        return out
+        return out if all_specs else drop_superseded(out)
 
     def load_events(self) -> tuple[UnknownEventT, ...]:
         if not self.events_path.exists():  # only possible with create=False

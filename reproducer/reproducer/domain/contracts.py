@@ -1105,6 +1105,39 @@ def check_scale(conversion: str, claim_unit: str | None, quote: str) -> None:
             )
 
 
+def _needs_percent(conversion: str, claim_unit: str | None) -> bool:
+    return conversion == "accuracy_percent_to_error_percent" or (
+        conversion == "identity" and claim_unit == "%"
+    )
+
+
+def check_metric_scale(
+    conversion: str, claim_unit: str | None, quote: str, fact: Mapping[str, Any] | None
+) -> None:
+    """check_scale, with a metric_scale fact (context "scale_facts": metric line -> claim_id ->
+    {evidence_id, locator, quote, method}: code resolved a x100 on the printed value's path, or
+    the passed smoke log printed it > 1). A fact proves a percent: a percent conversion needs no
+    citation of it, a fraction conversion is wrong. Without one, a percent conversion whose
+    citation shows no 100 leaves the scale ambiguous."""
+    if fact is not None:
+        if "fraction" in conversion:
+            raise ValueError(
+                f"{conversion} needs a fraction, but {fact['locator']} shows the printed value "
+                f"is a percent ({fact['quote'][:80]!r}): use a percent conversion"
+            )
+        if _needs_percent(conversion, claim_unit):
+            return
+    try:
+        check_scale(conversion, claim_unit, quote)
+    except ValueError as e:
+        if not _needs_percent(conversion, claim_unit):
+            raise
+        raise ValueError(
+            "metric scale ambiguous: no x100 on the value's code path and no smoke log value "
+            f"> 1 shows a percent; {e}"
+        ) from None
+
+
 class ClaimFlag(_Frozen):
     """A flag choice the claim names (e.g. --dataset cifar100, --model resnet18)."""
 
@@ -1256,7 +1289,10 @@ class ClaimMap(_Frozen):
                     f"conversion {self.metric.conversion!r} is not allowed from {line!r} for "
                     f"{self.claim_id}; allowed: {sorted(allowed)}"
                 )
-            check_scale(self.metric.conversion, claim.unit, self.metric.scale_citation.quote)
+            check_metric_scale(
+                self.metric.conversion, claim.unit, self.metric.scale_citation.quote,
+                ctx.get("scale_facts", {}).get(line, {}).get(self.claim_id),
+            )  # fmt: skip
         except ValueError as e:
             errors.append(f"metric: {e}")
         if errors:

@@ -60,6 +60,13 @@ EvidenceKind = Literal[
     "run_curve",  # a run's training curve projected by code (domain/curve.py; authority
     # rule, derived): content {claim_id, run_evidence_id, run_id, summary[, partial: true for
     # a crashed / diverged run]}; links: the run_result. One per run (idempotent by run id)
+    "spec_version",  # the paper records of the latest ingested spec (domain/spec_version.py;
+    # authority rule, derived): content {spec_digest, paper_evidence_ids, supersedes}; links:
+    # those records. Written only when a re-ingest changes them; readers skip older ones
+    "metric_scale",  # a printed metric value shown to be a percent (domain/metric_resolve.py):
+    # from code (authority rule, derived; locator file:line of the x100) or from a passed
+    # smoke log (authority execution, observed; locator log_ref:line, a value > 1).
+    # content {metric_line, value_name, scale, method, quote, ...}
     "fallback",  # a graph invocation that took the default fallback route (graph/build.py
     # fallback_node; authority rule, derived): content {router_or_node, reason, detail};
     # locator fallback:<invocation stamp>. One per invocation; claims stay open

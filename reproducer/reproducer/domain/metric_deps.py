@@ -204,12 +204,16 @@ def _new_ranges(edits: Sequence[Edit]) -> list[tuple[Edit, range]]:
 
 
 def metric_touch(
-    text: str, edits: Sequence[Edit], metric_lines: Iterable[int]
+    text: str,
+    edits: Sequence[Edit],
+    metric_lines: Iterable[int],
+    extra_feeding: Set[int] = frozenset(),
 ) -> dict[str, list[int]]:
     """{} when no edit touches a metric-feeding line; else {"lines": the touched feeding lines,
     "replaces_source": those whose edit drops an original source} (line numbers of `text`,
-    the file before the patch)."""
-    feeding = metric_feeding_lines(text, metric_lines)
+    the file before the patch). extra_feeding: feeding lines found across modules
+    (metric_resolve: e.g. a helper module's accuracy() that has no print line of its own)."""
+    feeding = metric_feeding_lines(text, metric_lines) | frozenset(extra_feeding)
     if not feeding:
         return {}
     try:
