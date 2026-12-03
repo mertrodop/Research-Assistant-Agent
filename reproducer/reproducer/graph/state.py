@@ -158,7 +158,7 @@ class SetupState(ConfigureState, total=False):
     env_plan: Any  # EnvPlan
     image_tag: str
     env_ok: bool
-    env_builds: int  # 1 + rebuilds after add_package fixes
+    env_builds: int  # passes that reached the image builder: 1 + rebuilds after add_package fixes
     env_log: Annotated[list[Any], operator.add]  # EnvSummary per env run
     # data
     data: Any  # DataSummary

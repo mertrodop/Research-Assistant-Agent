@@ -37,7 +37,7 @@ from reproducer.domain.unknowns import (
     fold_unknowns,
     unknown_id_for,
 )
-from reproducer.graph.nodes.subtasks import SUBTASK_META_KEYS
+from reproducer.graph.nodes.subtasks import SUBTASK_META_KEYS, citable_text
 from reproducer.providers.docker_runner import (
     BuildResult,
     build_image,
@@ -91,7 +91,8 @@ def plan_env(
     store = RunStore(out)
     evidence = store.load_evidence()
     spec_ev = stored_env_spec(store)
-    texts = {i: evidence[i].content.get("text", "") for i in spec_ev.links if i in evidence}
+    # the same source text subtask A was validated against (py files are digests: "head")
+    texts = {i: citable_text(evidence[i]) for i in spec_ev.links if i in evidence}
     env = EnvSpec.model_validate(
         {k: v for k, v in spec_ev.content.items() if k not in SUBTASK_META_KEYS},
         context={
@@ -247,15 +248,18 @@ def _unpinned(a: Any) -> bool:
 
 def env_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, Any]:
     """Plan + store + build. deps: store, plan_env(out, cpu_only), build_image, image_size.
-    Failure (no EnvSpec, build failed) -> env_ok False, setup_status env_failed."""
+    Failure (no EnvSpec, build failed) -> env_ok False, setup_status env_failed.
+    env_builds counts the passes that reached the image builder (a planning failure
+    builds nothing and leaves it unchanged)."""
     out = Path(state["out_dir"])
     store = deps["store"]
-    builds = state.get("env_builds", 0) + 1
     try:
         pe = deps["plan_env"](out, bool(state.get("cpu_only", False)))
     except (ValueError, OSError) as e:
-        return {"env_ok": False, "env_builds": builds, "setup_status": "env_failed",
-                "stop_reason": "env_failed", "stop_detail": str(e)}  # fmt: skip
+        return {"env_ok": False, "env_builds": state.get("env_builds", 0),
+                "setup_status": "env_failed", "stop_reason": "env_failed",
+                "stop_detail": str(e)}  # fmt: skip
+    builds = state.get("env_builds", 0) + 1
     prep = prepare_env(out, store, pe)
     result, _ = build_env_image(
         out,

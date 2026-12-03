@@ -855,6 +855,16 @@ def digest_evidence(source: str, path: str, text: str, truncated: bool, size: in
     )
 
 
+def citable_text(ev: Evidence) -> str:
+    """The source text a citation into `ev` is checked against, as subtask validation sees
+    it: full-text evidence -> "text"; a py / config digest -> its "head"; else ""."""
+    text = ev.content.get("text")
+    if isinstance(text, str):
+        return text
+    head = ev.content.get("head")
+    return head if isinstance(head, str) else ""
+
+
 def facts_to_evidence(
     *,
     source: str,
