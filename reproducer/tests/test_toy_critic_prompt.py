@@ -78,3 +78,29 @@ def test_initial_critic_prompt_does_not_leak_the_fix(mode: CriticMode) -> None:
     assert 'stats["correct"]' in initial and ">>" in initial  # the real window is in it
     assert [s for s in LEAKS if s in initial] == []
     assert {p: p.read_bytes() for p in REPO.rglob("*") if p.is_file()} == before
+
+
+def test_ungated_critic_still_holds_a_flagged_patch(tmp_path: Path) -> None:
+    """make_critic_fn(approval=None): the toy fix edits the line that computes test_acc, so
+    it is held as awaiting approval (never applied); an explicit approval applies it."""
+    from reproducer.domain.approval import approval_decision_evidence
+    from reproducer.graph.nodes.critic import make_critic_fn
+    from reproducer.providers.llm import Budget, MeteredLLM
+    from reproducer.providers.store import RunStore
+
+    store = RunStore(tmp_path / "out")
+
+    def make(script: list[str]):  # type: ignore[no-untyped-def]
+        return make_critic_fn(lambda: MeteredLLM(FakeLLM(script), Budget(), "critic"), store,
+                              clone_dir=REPO, repo_files=_repo_files(),
+                              metric_texts={"train.py": [METRIC]}, approval=None,
+                              trigger_ids=("e" * 64,), mode="single")  # fmt: skip
+
+    out = make([json.dumps(_fix())])(_traceback(), COMMAND, (), None, ())
+    assert out.status == "awaiting_approval" and out.patch is None
+    (req,) = [e for e in store.load_evidence().values() if e.kind == "approval_request"]
+    assert req.content["detail"]["metric_lines_touched"]["lines"] == [_bug_line()[0]]
+
+    store.append_evidence(approval_decision_evidence(req, "approved", "matches the helper"))
+    again = make([])(_traceback(), COMMAND, (), None, ())  # stored request: no LLM call
+    assert again.status == "patched" and again.patch is not None and again.patch.flagged

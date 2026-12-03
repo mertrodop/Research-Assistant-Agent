@@ -32,6 +32,11 @@ a re-run finds the same request without an LLM call: approved -> the stored patc
 (critic_patch ok=False, rejected_by_human, authority rule; links request + decision) and the
 next critic call sees "human rejected this patch: <note>" with the diff (same cap).
 
+Metric-computation flag: a validated patch that edits a line computing what a metric line
+prints (domain/metric_deps.py) is NOT rejected but flagged: metric_lines_touched {lines,
+replaces_source} goes on the request detail and the critic_patch content, the queue warns,
+and the approval policy gates it in every mode (also REPRODUCER_APPROVAL=off).
+
 Mode (REPRODUCER_CRITIC_MODE=react|single, default react): react runs the bounded ReAct loop
 (critic_react.py) with read-only tools on a virtual repo view (critic_tools.py: clone +
 patch stack, never written) and the same grounded first message; its submit_patch is
@@ -46,7 +51,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -61,6 +66,7 @@ from reproducer.domain.approval import (
 )
 from reproducer.domain.contracts import CRITIC_MAX_CHANGED_LINES, CriticPatch, LineEdit
 from reproducer.domain.evidence import Evidence, make_evidence
+from reproducer.domain.metric_deps import TOUCH_KEY, metric_touch
 from reproducer.domain.patching import (
     apply_line_edits,
     diff_changed_lines,
@@ -152,6 +158,13 @@ class AppliedPatch:
     edits: tuple[LineEdit, ...]
     rationale: str
     error_signature: str
+    # metric_deps.metric_touch of the edits against the file before the patch ({}: none)
+    metric_touch: Mapping[str, list[int]] = field(default_factory=dict)
+
+    @property
+    def flagged(self) -> bool:
+        """Edits a metric-feeding line: never applied without a human decision."""
+        return bool(self.metric_touch.get("lines"))
 
     @property
     def patch_id(self) -> str:
@@ -375,7 +388,8 @@ def run_critic(
             limits=react_limits,
         )  # fmt: skip
         if res.patch is not None:
-            return _patched(res.patch, sig, file, text, res.submits, res.errors, (), res.trace)
+            return _patched(res.patch, sig, file, text, res.submits, res.errors, (), res.trace,
+                            marked)  # fmt: skip
         trace, pre_attempts, pre_errors = res.trace, res.submits, res.errors
     out = _single_shot(llm, traceback, command, file, text, line, marked, failed_patches,
                        rejected, sig, context, max_tokens, max_retries)  # fmt: skip
@@ -395,11 +409,15 @@ def _patched(
     errors: tuple[str, ...],
     evicted: tuple[str, ...],
     trace: CriticTrace | None = None,
+    marked: Set[int] = frozenset(),
 ) -> CriticOutcome:
+    """marked: the protected metric print lines; the patch is flagged when it edits a line
+    that computes what they print (metric_deps.metric_touch)."""
     diff = unified_diff(file, text, apply_line_edits(text, patch.edits))
     applied = AppliedPatch(
-        file=file, diff=diff, edits=patch.edits, rationale=patch.rationale, error_signature=sig
-    )
+        file=file, diff=diff, edits=patch.edits, rationale=patch.rationale, error_signature=sig,
+        metric_touch=metric_touch(text, patch.edits, marked),
+    )  # fmt: skip
     return CriticOutcome(status="patched", signature=sig, reason=patch.rationale, patch=applied,
                          gate_attempts=attempts, errors=errors, file=file, evicted=evicted,
                          trace=trace)  # fmt: skip
@@ -451,7 +469,9 @@ def _single_shot(
             file=file,
             evicted=call.evicted,
         )
-    return _patched(gate.value, sig, file, text, gate.attempts, gate.errors, call.evicted)
+    return _patched(
+        gate.value, sig, file, text, gate.attempts, gate.errors, call.evicted, marked=marked
+    )
 
 
 # --- evidence ------------------------------------------------------------------------------
@@ -478,6 +498,8 @@ def critic_patch_evidence(
     }
     if outcome.evicted:
         content["evicted"] = list(outcome.evicted)
+    if p is not None and p.flagged:
+        content[TOUCH_KEY] = dict(p.metric_touch)
     return make_evidence(
         kind="critic_patch",
         source=source,
@@ -557,18 +579,23 @@ def critic_request_digest(
 def critic_request_evidence(
     patch: AppliedPatch, *, digest: str, source: str, links: Sequence[str], reason: str
 ) -> Evidence:
-    """The proposed patch, kept in the request (not on the stack) until a human decides."""
+    """The proposed patch, kept in the request (not on the stack) until a human decides.
+    A flagged patch carries metric_lines_touched in the detail (the queue warns, and the
+    policy gates it even when approvals are off)."""
+    detail: dict[str, Any] = {
+        "file": patch.file,
+        "diff": patch.diff,
+        "edits": [e.model_dump(mode="json") for e in patch.edits],
+        "rationale": patch.rationale,
+        "error_signature": patch.error_signature,
+    }
+    if patch.flagged:
+        detail[TOUCH_KEY] = dict(patch.metric_touch)
     return approval_request_evidence(
         action="critic_patch",
         subject=patch.file,
         cost={"changed_lines": diff_changed_lines(patch.diff)},
-        detail={
-            "file": patch.file,
-            "diff": patch.diff,
-            "edits": [e.model_dump(mode="json") for e in patch.edits],
-            "rationale": patch.rationale,
-            "error_signature": patch.error_signature,
-        },
+        detail=detail,
         input_digest=digest,
         source=source,
         links=links,
@@ -584,6 +611,7 @@ def patch_from_request(request: Evidence) -> AppliedPatch:
         edits=tuple(LineEdit.model_validate(e) for e in d["edits"]),
         rationale=str(d["rationale"]),
         error_signature=str(d["error_signature"]),
+        metric_touch=dict(d.get(TOUCH_KEY) or {}),
     )
 
 
@@ -684,6 +712,7 @@ def fold_critic_state(evidence: Iterable[Evidence]) -> CriticState:
                     edits=tuple(LineEdit.model_validate(e) for e in c["edits"]),
                     rationale=str(c["rationale"]),
                     error_signature=sig,
+                    metric_touch=dict(c.get(TOUCH_KEY) or {}),
                 )
             state = state.push(
                 CriticOutcome(
@@ -712,13 +741,16 @@ def make_critic_fn(
 ) -> Callable[..., CriticOutcome]:
     """The smoke loop's critic: the LLM is created only when the critic is actually needed
     (its calls are recorded in the store); on_calls gets the call records of each attempt.
-    approval: gate validated patches (module docstring); None = no gate. trigger_ids: what
-    an approval_request links to (the smoke's entrypoint evidence). mode: react | single
-    (None: REPRODUCER_CRITIC_MODE from the environment, default react)."""
+    approval: gate validated patches (module docstring); None = gate only flagged patches
+    (metric_lines_touched non-empty), like REPRODUCER_APPROVAL=off: a flagged patch is never
+    applied without a human decision. trigger_ids: what an approval_request links to (the
+    smoke's entrypoint evidence); always required. mode: react | single (None:
+    REPRODUCER_CRITIC_MODE from the environment, default react)."""
     critic_mode = critic_mode_from_env(os.environ) if mode is None else mode
     box: list[MeteredLLM] = []
-    if approval is not None and not trigger_ids:
-        raise ValueError("an approval-gated critic needs trigger_ids for its requests")
+    policy = approval if approval is not None else ApprovalPolicy(mode="off")
+    if not trigger_ids:
+        raise ValueError("the critic needs trigger_ids for its approval requests")
 
     def critic_fn(
         tb: ParsedTraceback,
@@ -727,21 +759,17 @@ def make_critic_fn(
         last: str | None,
         failed: tuple[AppliedPatch, ...],
     ) -> CriticOutcome:
-        rejected: list[tuple[str, str]] = []
-        digest = ""
-        evidence: Mapping[str, Evidence] = {}
-        if approval is not None:
-            sig = error_signature(tb.model_dump(mode="json"))
-            evidence = store.load_evidence()
-            rejections = recorded_rejections(evidence, sig)
-            digest = critic_request_digest(sig, command, stack, failed, rejections)
-            stored = find_request(evidence, digest)
-            if stored is not None:  # same inputs as an earlier call: no LLM call
-                return _stored_outcome(store, evidence, stored, sig)
-            if rejection_is_newest(evidence, sig):
-                last = None  # the rejection is new evidence
-            rejected = [(str(r.content.get("rejected_diff") or ""), str(r.content.get("note", "")))
-                        for r in rejections]  # fmt: skip
+        sig = error_signature(tb.model_dump(mode="json"))
+        evidence = store.load_evidence()
+        rejections = recorded_rejections(evidence, sig)
+        digest = critic_request_digest(sig, command, stack, failed, rejections)
+        stored = find_request(evidence, digest)
+        if stored is not None:  # same inputs as an earlier call: no LLM call
+            return _stored_outcome(store, evidence, stored, sig)
+        if rejection_is_newest(evidence, sig):
+            last = None  # the rejection is new evidence
+        rejected = [(str(r.content.get("rejected_diff") or ""), str(r.content.get("note", "")))
+                    for r in rejections]  # fmt: skip
         if not box:
             box.append(llm_factory())
             box[0].on_record = store.append_call_record
@@ -763,12 +791,12 @@ def make_critic_fn(
         calls = llm.records()[n0:]
         if calls and on_calls is not None:
             on_calls(calls)
-        if approval is None or out.status != "patched" or out.patch is None:
+        if out.status != "patched" or out.patch is None:
             return out
         request = critic_request_evidence(
             out.patch, digest=digest, source=source, links=trigger_ids, reason=""
         )
-        g = gate(evidence, request, approval, diff_changed_lines(out.patch.diff))
+        g = gate(evidence, request, policy, diff_changed_lines(out.patch.diff))
         if g.status is None:  # the policy does not gate it: applied as before
             return out
         request = critic_request_evidence(
