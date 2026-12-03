@@ -10,7 +10,7 @@ into that call's telemetry record (CallRecord.gate_error) when the LLM is metere
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
@@ -32,6 +32,7 @@ class GateResult(Generic[T]):
     attempts: int
     errors: tuple[str, ...]  # one per failed attempt, each <= MAX_ERROR_CHARS
     repeated_prompt: bool = False  # stopped early: the retry prompt was identical
+    stopped: str | None = None  # stopped early by give_up (its reason): no further retry
 
 
 def strip_fence(text: str) -> str:
@@ -81,12 +82,16 @@ def gated_call(
     max_retries: int = 2,
     required_context: Iterable[str] = ("repo_files",),
     examples: Mapping[str, str] | None = None,
+    give_up: Callable[[Sequence[str]], str | None] | None = None,
 ) -> GateResult[T]:
     """Call llm until its JSON validates as `schema` under `context` (1 + max_retries tries;
     fewer when a retry prompt would repeat the previous one byte for byte).
 
     Missing `required_context` keys are a programming error: ValueError before any LLM call.
     `examples` (field name -> short example) is appended to the retry feedback.
+    `give_up(errors)`: called after each rejection that would be retried, with every
+    rejection's full (untruncated) error summary so far; a reason -> stop now (no further
+    call), the result carries it in `stopped`.
     """
     if max_retries < 0:
         raise ValueError("max_retries must be >= 0")
@@ -99,6 +104,7 @@ def gated_call(
         raise ValueError(f"gated_call: validation context key(s) {not_sets} must be set/frozenset")
     json_schema = schema.model_json_schema()
     errors: list[str] = []
+    full_errors: list[str] = []
     current = prompt
     previous_sha: str | None = None
     holds = callable(getattr(llm, "hold_next_record", None))
@@ -118,12 +124,20 @@ def gated_call(
             try:
                 value = schema.model_validate_json(strip_fence(resp.text), context=dict(context))
             except ValidationError as e:  # covers invalid JSON (json_invalid) and grounding
-                error = summarize_errors(e, examples)[:MAX_ERROR_CHARS]
+                full_errors.append(summarize_errors(e, examples))
+                error = full_errors[-1][:MAX_ERROR_CHARS]
         finally:
             if holds:
                 llm.release_record(gate_error=error)  # type: ignore[attr-defined]
         if error is not None:
             errors.append(error)
+            if give_up is not None and attempt <= max_retries:
+                reason = give_up(tuple(full_errors))
+                if reason:
+                    return GateResult(
+                        ok=False, value=None, attempts=attempt, errors=tuple(errors),
+                        stopped=reason,
+                    )  # fmt: skip
             current = _feedback_prompt(prompt, error, resp.text)
             continue
         return GateResult(ok=True, value=value, attempts=attempt, errors=tuple(errors))

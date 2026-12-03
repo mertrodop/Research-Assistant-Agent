@@ -66,6 +66,7 @@ from reproducer.domain.run_plan import (
     SetupArg,
     build_run_plan,
     command_flags,
+    metric_value_index,
     render_command,
 )
 from reproducer.domain.run_plan import ClaimMapping as PlanMapping
@@ -264,7 +265,7 @@ _CIT = '{"evidence_id": "E1", "quote": "<text copied exactly from that source>"}
 SYSTEM = f"""You map a paper's result claims onto a Python research repo so code can run them.
 Return ONLY JSON:
 {{"claims": [{{"claim_id": "...",
-   "claim_args": [{{"flag": "--dataset", "value": "<one of the flag's choices>"}}],
+   "claim_args": [{{"flag": "--dataset", "value": "<a choice, or a verified command's value>"}}],
    "setup_mappings": [{{"setup_name": "<paper setup field>", "flag": "--epochs"}}],
    "metric": {{"metric_line_ref": "<alias of the verified metric lines>",
               "metric_line_quote": Citation of the one metric line printing the value,
@@ -275,12 +276,14 @@ Return ONLY JSON:
                    "note": "<= 200 chars"}}]}}
 Citation = {_CIT}; use the alias in [brackets] as evidence_id; quotes max 300 chars.
 Rules:
-- Every claim_id exactly once. claim_args: the choice-flags the claim itself names (dataset,
-  model, ...); each value must be one of the flag's choices and named in the claim's setting,
-  dataset or quote. Code runs the verified command sharing the most claim_args.
+- Every claim_id exactly once. claim_args: the flags selecting what the claim itself names
+  (dataset, model, depth, ...); each value must be named in the claim's setting, dataset or
+  quote, and be one of the flag's choices or, for a flag without choices, exactly the value
+  a verified command passes to it. Code runs the verified command sharing the most claim_args.
 - setup_mappings: paper setup fields that a listed flag sets for that claim (e.g. a cutout
   size stated for CIFAR-10 maps only on the CIFAR-10 claim). Never write values: code copies
-  them from the paper. Only listed flags.
+  them from the paper. Only listed flags, and only fields whose paper value is ONE value of
+  the flag's type (a compound field like "p=0.5, sl=0.02" goes to unmapped_setup).
 - metric.scale_citation: quote the script code that computes the printed value, showing its
   scale (e.g. "correct / total" is a fraction, "100. * correct / total" a percent).
 - setup_checks: for stated setup fields that no flag sets ({", ".join(_TRAIN_CONFIG_ONLY)}),
@@ -397,6 +400,9 @@ def build_orchestrator_context(
         "aliases": aliases,
         "evidence_ids": frozenset(texts),
         "repo_files": target.repo_files,
+        # grounds claim_args of options without choices (not citable texts: the input digest
+        # covers their evidence ids through target.used_ids)
+        "verified_commands": target.commands,
     }
     return context, prompt
 
@@ -429,6 +435,42 @@ def orchestrator_prompt_builder(prompt: str) -> Callable[[int | None], tuple[str
         return SYSTEM, text, evicted
 
     return build
+
+
+# --------------------------------------------------------------------------- cost guard
+
+# rejections no answer can fix: what the repo / code offers is missing, not the mapping
+CODE_LIMITATION_ERRORS = (
+    "no metric pattern can be built",
+    "has no argparse choices and no verified command sets it",
+)
+_DERIVED_ERRORS = ("Tuple should have at least 1 item",)  # follows from per-claim errors
+
+
+def rejection_errors(summary: str) -> list[str]:
+    """The single errors of one gate rejection summary ('loc: msg' lines, '; '-joined
+    ClaimMap errors); example lines and errors derived from others are left out."""
+    out: list[str] = []
+    for line in summary.splitlines():
+        if not line.strip() or line.startswith("  e.g."):
+            continue
+        msg = line.split(": ", 1)[1] if ": " in line else line
+        msg = msg.removeprefix("Value error, ")
+        if any(d in msg for d in _DERIVED_ERRORS):
+            continue
+        out += [p.strip() for p in msg.split("; ") if p.strip()]
+    return out
+
+
+def orchestrator_give_up(errors: Sequence[str]) -> str | None:
+    """Stop retrying (no further LLM call) when the last rejection's errors are all code
+    limitations, or are identical to the previous rejection's."""
+    last = rejection_errors(errors[-1])
+    if last and all(any(m in e for m in CODE_LIMITATION_ERRORS) for e in last):
+        return "every error is a code limitation a new answer cannot fix"
+    if len(errors) > 1 and errors[-1] == errors[-2]:
+        return "same errors as the previous attempt"
+    return None
 
 
 # --------------------------------------------------------------------------- plans
@@ -470,6 +512,8 @@ def to_plan_mapping(cm: ClaimMap, target: PlanTarget, context: Mapping[str, Any]
     picked by code (pick_base_command), the metric line the mapping quotes."""
     ref = cm.metric.metric_line_ref
     ev_id, line = pick_base_command(cm, target)
+    metric_line = metric_line_of(context["texts"][ref], cm.metric.metric_line_quote.quote)
+    claim = context["claims"][cm.claim_id]
     return PlanMapping(
         claim_id=cm.claim_id,
         entrypoint=target.entrypoint,
@@ -478,7 +522,9 @@ def to_plan_mapping(cm: ClaimMap, target: PlanTarget, context: Mapping[str, Any]
         claim_args=tuple(ClaimArg(flag=a.flag, value=a.value) for a in cm.claim_args),
         setup_args=tuple(SetupArg(setup=m.setup_name, flag=m.flag) for m in cm.setup_mappings),
         metric_line_evidence_id=ref,
-        metric_line=metric_line_of(context["texts"][ref], cm.metric.metric_line_quote.quote),
+        metric_line=metric_line,
+        # several placeholders: the one whose value has a conversion to the claim (else None)
+        metric_index=metric_value_index(metric_line, claim.metric, claim.unit),
         conversion=cm.metric.conversion,
     )
 
@@ -887,10 +933,13 @@ def run_orchestrator(
             max_retries=max_retries,
             required_context=("evidence_ids", "repo_files"),
             examples=ORCHESTRATOR_EXAMPLES,
+            give_up=orchestrator_give_up,
         )
         result = call.result
         attempts = result.attempts
         notes += result.errors
+        if result.stopped:
+            notes.append(f"stopped retrying: {result.stopped}")
         if not result.ok or result.value is None:
             return OrchestratorOutcome(
                 ok=False, target=target, mapping=None, mapping_evidence=None, train_config=tc,

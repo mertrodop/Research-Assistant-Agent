@@ -6,6 +6,7 @@ Pure Pydantic v2 models. No file, network or subprocess IO.
 from __future__ import annotations
 
 import re
+import shlex
 from collections import Counter
 from collections.abc import Mapping, Set
 from typing import Any, Literal
@@ -1068,6 +1069,22 @@ def appears_in(value: str, text: str) -> bool:
     return False
 
 
+def command_values(line: str, opt: ArgOption) -> list[str]:
+    """The values a command line passes to `opt` (any of its option strings, `--x v` or
+    `--x=v`), in order. Unparsable shell text -> []."""
+    try:
+        tokens = shlex.split(line, comments=True)
+    except ValueError:
+        return []
+    out: list[str] = []
+    for i, tok in enumerate(tokens):
+        if tok in opt.option_strings and i + 1 < len(tokens):
+            out.append(tokens[i + 1])
+        elif "=" in tok and tok.split("=", 1)[0] in opt.option_strings:
+            out.append(tok.split("=", 1)[1])
+    return out
+
+
 def check_scale(conversion: str, claim_unit: str | None, quote: str) -> None:
     """The cited code must show the printed value's scale: a fraction (a division, no 100) for
     *_fraction_* conversions, a percent (a 100) for percent sources (incl. identity to %)."""
@@ -1130,9 +1147,12 @@ class MetricMap(_Frozen):
 
 
 class ClaimMap(_Frozen):
-    """Checks (context): known claim_id; each claim_args flag is a value-taking argparse option
-    with choices, set once, its value one of them and named by the claim (appears_in its
-    setting, dataset or quote); setup names are paper setup fields, each once; flags are
+    """Checks (context): known claim_id; each claim_args flag is a value-taking argparse option,
+    set once, its value named by the claim (appears_in its setting, dataset or quote) and
+    grounded: one of the option's choices, or, for an option without choices, passed with
+    that same value by a verified example command of the entrypoint (context
+    "verified_commands": (#commands evidence id, line) pairs; code then runs that command, so
+    it is the citation); setup names are paper setup fields, each once; flags are
     value-taking options and a stated paper value parses with the flag's type and choices; the
     quoted metric line is one line of the cited evidence and the conversion is allowed from it;
     the scale citation matches the conversion."""
@@ -1168,14 +1188,33 @@ class ClaimMap(_Frozen):
             if opt is None:
                 continue
             dests[opt.dest] += 1
-            if opt.choices is None:
-                errors.append(f"claim_args: {opt.option_strings[0]} has no argparse choices")
-                continue
             try:
-                parse_arg_value(opt, ca.value)
+                wanted = parse_arg_value(opt, ca.value)
             except ValueError as e:
                 errors.append(f"claim_args: {e}")
                 continue
+            if opt.choices is None:
+                commands = ctx.get("verified_commands", ())
+                passed = [v for _, line in commands for v in command_values(line, opt)]
+                if not passed:
+                    errors.append(
+                        f"claim_args: {opt.option_strings[0]} has no argparse choices and no "
+                        "verified command sets it"
+                    )
+                    continue
+                grounded = False
+                for v in passed:
+                    try:
+                        grounded |= parse_arg_value(opt, v) == wanted
+                    except ValueError:
+                        continue
+                if not grounded:
+                    errors.append(
+                        f"claim_args: {ca.flag} {ca.value!r} is not passed by a verified command "
+                        f"({opt.option_strings[0]} has no argparse choices; verified values: "
+                        f"{sorted(set(passed))})"
+                    )
+                    continue
             if not any(appears_in(ca.value, t) for t in claim_text):
                 errors.append(
                     f"claim_args: {ca.flag} {ca.value!r} is not named by the claim's setting, "
@@ -1200,7 +1239,11 @@ class ClaimMap(_Frozen):
                 try:
                     parse_arg_value(opt, str(value))
                 except ValueError as e:
-                    errors.append(f"setup_mappings {m.setup_name} (paper value {value!r}): {e}")
+                    errors.append(
+                        f"setup_mappings {m.setup_name} (paper value {value!r}): {e}; a mapped "
+                        "setup value must parse with the flag's type: split compound setup "
+                        "fields in the spec (one value per field), or leave it unmapped"
+                    )
         try:
             ref = self.metric.metric_line_ref
             line = metric_line_of(ctx["texts"][ref], self.metric.metric_line_quote.quote)

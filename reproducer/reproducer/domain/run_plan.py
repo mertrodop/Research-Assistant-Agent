@@ -2,6 +2,9 @@
 
 - metric_pattern_from_line: the regex for a code-found metric line, built by code from the
   printed string literal (printf / str.format / f-string placeholders -> a number group).
+  A line with several placeholders (print('Loss: %.8f, Acc: %.2f' % (loss, acc))) is matched
+  to the values it formats, position by position (format_arg_names); for a claim, the value
+  placeholder is the one whose value name has an allowed conversion (metric_value_index).
 - extract_metric: the last match, or the best one by direction (max for accuracy-like,
   min for error / loss).
 - convert / allowed_conversions: repo metric -> claim metric and unit (a fixed table).
@@ -25,9 +28,11 @@ No file, network or subprocess IO.
 
 from __future__ import annotations
 
+import ast
 import math
 import re
 import shlex
+import string
 from collections.abc import Iterable, Mapping, Sequence, Set
 from typing import Any, Literal
 
@@ -130,6 +135,91 @@ def _percent_pieces(body: str) -> list[str | None]:
 _HOLE = "\x00"
 
 
+_GENERIC_ATTRS = frozenset({"avg", "val", "value", "mean", "sum", "data", "item", "result"})
+
+
+def _value_name(expr: ast.expr) -> str | None:
+    """The name a formatted value is known by: `test_acc` -> test_acc, `self.top1` -> top1,
+    `acc.item()` / `top1.avg` -> acc / top1 (generic accessors skipped); else None."""
+    if isinstance(expr, ast.Call) and not expr.args and not expr.keywords:
+        return _value_name(expr.func)
+    if isinstance(expr, ast.Name):
+        return expr.id
+    if isinstance(expr, ast.Attribute):
+        if expr.attr in _GENERIC_ATTRS:
+            return _value_name(expr.value)
+        return expr.attr
+    return None
+
+
+def format_arg_names(line: str) -> list[str | None] | None:
+    """Names of the values the line's FIRST string literal formats, in placeholder order:
+    `'...' % (a, b)` / `'...' % a`, `'{} {:.2f}'.format(a, b)` (auto-numbered fields only),
+    f'{a} {b:.2f}'. None when the line is not a whole statement or the args cannot be read
+    (dict-style %, keyword / numbered .format fields, *args)."""
+    try:
+        tree = ast.parse(line.strip())
+    except SyntaxError:
+        return None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return None  # the first literal is not formatted by an expression we read
+        if isinstance(node, ast.JoinedStr):
+            return [_value_name(v.value) for v in node.values if isinstance(v, ast.FormattedValue)]
+        if (
+            isinstance(node, ast.BinOp)
+            and isinstance(node.op, ast.Mod)
+            and isinstance(node.left, ast.Constant)
+            and isinstance(node.left.value, str)
+        ):
+            if isinstance(node.right, ast.Dict) or "%(" in node.left.value:
+                return None
+            args = node.right.elts if isinstance(node.right, ast.Tuple) else [node.right]
+            if any(isinstance(a, ast.Starred) for a in args):
+                return None
+            return [_value_name(a) for a in args]
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "format"
+            and isinstance(node.func.value, ast.Constant)
+            and isinstance(node.func.value.value, str)
+        ):
+            try:
+                fields = [f for _, f, _, _ in string.Formatter().parse(node.func.value.value)]
+            except ValueError:
+                return None
+            if node.keywords or any(f for f in fields if f is not None):
+                return None  # {0} / {name}: not positional by order
+            if any(isinstance(a, ast.Starred) for a in node.args):
+                return None
+            return [_value_name(a) for a in node.args]
+    return None
+
+
+def placeholder_count(line: str) -> int:
+    """Placeholders of the line's first string literal (0 if none; ValueError if no literal)."""
+    prefix, body, after = _string_literal(line)
+    if "f" in prefix or re.match(r"\s*\.format\s*\(", after):
+        return _brace_pieces(body).count(None)
+    return _percent_pieces(body).count(None)
+
+
+def metric_value_index(line: str, metric: str, unit: str | None) -> int | None:
+    """For a line with several placeholders: the index of the one placeholder whose value name
+    has an allowed conversion to (metric, unit); None if the line has at most one placeholder,
+    its values cannot be read position by position, or zero / several placeholders qualify."""
+    try:
+        n = placeholder_count(line)
+    except ValueError:
+        return None
+    names = format_arg_names(line) if n > 1 else None
+    if names is None or len(names) != n:
+        return None
+    hits = [i for i, nm in enumerate(names) if nm and allowed_conversions(nm, metric, unit)]
+    return hits[0] if len(hits) == 1 else None
+
+
 def parse_metric_line(line: str, index: int | None = None) -> MetricPattern:
     """Pattern + name for a metric line. The first string literal is the format; its
     placeholders become numbers, the `index`-th (needed when there are several) the "value"
@@ -177,7 +267,12 @@ def parse_metric_line(line: str, index: int | None = None) -> MetricPattern:
     if not names:
         raise ValueError(f"metric line {line!r}: no literal name before the value to anchor on")
     anchor = r"(?<!\w)" if re.match(r"\w", lead) else ""
-    return MetricPattern(name=names[-1], pattern=f"{anchor}{''.join(out)}(?P<value>{NUMBER_RE})")
+    name = names[-1]
+    if n_holes > 1:  # several values: the formatted value's own name (e.g. test_acc)
+        values = format_arg_names(line)
+        if values is not None and len(values) == n_holes and values[index]:
+            name = values[index]  # type: ignore[assignment]
+    return MetricPattern(name=name, pattern=f"{anchor}{''.join(out)}(?P<value>{NUMBER_RE})")
 
 
 def metric_pattern_from_line(line: str, index: int | None = None) -> str:
@@ -277,8 +372,9 @@ def metric_conversions(
     metric_evidence: Iterable[Evidence], claims: Iterable[ResultClaim]
 ) -> dict[str, dict[str, dict[str, frozenset[Conversion]]]]:
     """'#metric_lines' evidence_id -> {line: {claim_id: allowed conversions}} for every line
-    code can build a pattern from (lines with several placeholders are left out). The
-    validation context of the orchestrator's ClaimMapping."""
+    code can build a pattern from. A line with several placeholders is kept when, for at
+    least one claim, metric_value_index picks its value placeholder (claims it does not pick
+    one for get no conversion). The validation context of the orchestrator's ClaimMapping."""
     claims = tuple(claims)
     out: dict[str, dict[str, dict[str, frozenset[Conversion]]]] = {}
     for ev in metric_evidence:
@@ -286,11 +382,22 @@ def metric_conversions(
             continue
         per_line: dict[str, dict[str, frozenset[Conversion]]] = {}
         for r in _result_lines(ev):
+            line = r["line"]
             try:
-                name = parse_metric_line(r["line"]).name
+                name = parse_metric_line(line).name
             except ValueError:
+                per_claim: dict[str, frozenset[Conversion]] = {}
+                for c in claims:
+                    idx = metric_value_index(line, c.metric, c.unit)
+                    per_claim[c.claim_id] = (
+                        allowed_conversions(parse_metric_line(line, idx).name, c.metric, c.unit)
+                        if idx is not None
+                        else frozenset()
+                    )
+                if any(per_claim.values()):
+                    per_line[line] = per_claim
                 continue
-            per_line[r["line"]] = {
+            per_line[line] = {
                 c.claim_id: allowed_conversions(name, c.metric, c.unit) for c in claims
             }
         out[ev.evidence_id] = per_line
