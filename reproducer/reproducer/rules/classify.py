@@ -15,7 +15,9 @@ classify(smoke evidence content, context) -> Classification{cls, pattern, params
                                  not mounted, when a registry dataset is called at that root.
   critic   any other real traceback (kind python / cuda), with its repo_frame (S5).
   unfixable no traceback and no known pattern (timeout without progress, Killed, exit codes),
-           an OOM without a batch argument, a write into a read-only data mount, ...
+           an OOM without a batch argument, a write into a read-only data mount, a compile
+           error (SyntaxError / IndentationError / TabError) whose file (the innermost frame)
+           is not a repo file: likely an environment / version mismatch, not repo code, ...
 The write call is found on the source line of the innermost frame or, when that is library
 code (torch.save -> open(name, mode)), of the innermost repo frame (traceback raw text).
 """
@@ -55,6 +57,7 @@ _INFRA_RE = re.compile(
     re.IGNORECASE,
 )
 _NO_FILE_RE = re.compile(r"No such file or directory: '(?P<path>[^']+)'")
+_COMPILE_ERRORS = frozenset({"SyntaxError", "IndentationError", "TabError"})
 _NO_MODULE_RE = re.compile(r"No module named '(?P<mod>[\w.]+)'")
 _FRAME_RE = re.compile(r'^\s*File "[^"]+", line \d+')
 _OPEN_WRITE_RE = re.compile(
@@ -126,6 +129,16 @@ def is_write_call(source_line: str) -> bool:
 def container_path(path: str) -> str:
     """Normalized container path of a path as the repo used it (cwd /work)."""
     return posixpath.normpath(path if path.startswith("/") else posixpath.join(WORK, path))
+
+
+def _repo_path(path: str, repo_files: Set[str]) -> str | None:
+    """Repo-relative path of a traceback file if it is a file of the clone, else None (the
+    critic's rule: repo code under the /work cwd AND listed in the inventory)."""
+    if not is_repo_file(path):
+        return None
+    rel = path[len(WORK) + 1 :] if path.startswith(WORK + "/") else path
+    rel = rel.removeprefix("./")
+    return rel if rel in repo_files else None
 
 
 def _under(path: str, root: str) -> bool:
@@ -227,6 +240,17 @@ def classify(smoke: Mapping[str, Any], ctx: ClassifyContext) -> Classification:
             + (f", {exc}: {msg}" if tb else "")
             + ")",
         )
+
+    frames = tb.get("frames") or ()
+    if exc in _COMPILE_ERRORS and frames:
+        where = frames[-1]  # the file that did not compile (innermost frame)
+        if _repo_path(str(where["file"]), ctx.repo_files) is None:
+            return Classification(
+                cls="unfixable", pattern="non_repo_syntax_error",
+                params={"file": where["file"], "line": where["line"]},
+                reason=f"syntax error in non-repo file {where['file']}:{where['line']} "
+                "(likely environment/version mismatch)",
+            )  # fmt: skip
 
     if exc in ("ModuleNotFoundError", "ImportError"):
         m = _NO_MODULE_RE.search(msg)

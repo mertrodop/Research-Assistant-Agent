@@ -68,17 +68,21 @@ def scan_dataset_calls(
     evidence: Mapping[str, Evidence],
     warn: Warn = _no_warn,
 ) -> tuple[DatasetCallScan, str]:
-    """Stored '#dataset_calls' evidence if any; else scan the clone's .py files (full text);
-    else the stored .py heads. New scan evidence is appended to the store."""
-    stored = load_dataset_calls(evidence, source)
-    if stored is not None:
-        return stored, "stored evidence"
+    """Scan the clone's .py files (full text) when the clone exists: deterministic for its
+    commit (patches never touch the clone), so a scanner fix reaches stored runs; the same
+    result has the same evidence ids (nothing new is appended). Without a clone: the stored
+    '#dataset_calls' evidence if any, else the stored .py heads. New scan evidence is
+    appended to the store (load_dataset_calls reads the newest record per path)."""
+    repo_dir = out / "repo"
+    if not repo_dir.is_dir():
+        stored = load_dataset_calls(evidence, source)
+        if stored is not None:
+            return stored, "stored evidence"
     observed = {
         str(ev.content.get("path", ev.locator)): ev
         for ev in evidence.values()
         if ev.kind == "repo_file" and ev.confidence == "observed" and "#" not in ev.locator
     }
-    repo_dir = out / "repo"
     texts: dict[str, str] = {}
     if repo_dir.is_dir():
         origin = "clone"

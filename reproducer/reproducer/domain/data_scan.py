@@ -8,6 +8,11 @@ Pure domain: works on texts already read by a provider; nothing is imported or e
   - a call counts when its callee resolves to `torchvision.datasets[.<mod>].<Name>` with a
     capitalized Name (a class; helpers such as utils.download_url are skipped). Calls through
     any other module (e.g. a local `datasets` package) are ignored;
+  - simple name aliases are followed: `loader = datasets.CIFAR10` (also in if/else
+    branches, or `b = loader`) makes `loader(root=...)` one call per class it may hold. A
+    name is an alias only if EVERY binding of it in the file is such a plain assignment; any
+    other binding (another value, a parameter, a loop / with / tuple target, an import, a
+    def) leaves it unresolved (never guessed);
   - root: the `root=` keyword or the first positional argument, only if it is a str literal;
     otherwise root=None and `reason` says why (never guessed);
   - download: the `download=` keyword if it is a bool literal; absent -> False (the torchvision
@@ -88,6 +93,55 @@ def _class_name(qualified: str | None) -> str | None:
     return name if name[:1].isupper() else None
 
 
+def _aliases(tree: ast.AST, bindings: Mapping[str, str]) -> dict[str, tuple[str, ...]]:
+    """Name -> sorted torchvision dataset class names it may hold (module docstring rule)."""
+    values: dict[str, list[ast.expr]] = {}
+    plain: set[int] = set()  # ids of Name targets that are a plain `name = value`
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and node.targets:
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    values.setdefault(target.id, []).append(node.value)
+                    plain.add(id(target))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if node.value is not None:
+                values.setdefault(node.target.id, []).append(node.value)
+                plain.add(id(node.target))
+    bad: set[str] = set(bindings)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            if id(node) not in plain:
+                bad.add(node.id)  # loop / with / tuple / augmented target, del
+        elif isinstance(node, ast.arg):
+            bad.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bad.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            bad.update((a.asname or a.name).split(".", 1)[0] for a in node.names)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            bad.update(node.names)
+    resolved: dict[str, tuple[str, ...]] = {}
+    changed = True
+    while changed:  # follow alias chains (b = a) to a fixpoint
+        changed = False
+        for name, exprs in values.items():
+            if name in bad or name in resolved:
+                continue
+            classes: set[str] = set()
+            for expr in exprs:
+                cls = _class_name(_qualified(expr, bindings))
+                if cls is not None:
+                    classes.add(cls)
+                elif isinstance(expr, ast.Name) and expr.id in resolved:
+                    classes.update(resolved[expr.id])
+                else:
+                    break
+            else:
+                resolved[name] = tuple(sorted(classes))
+                changed = True
+    return resolved
+
+
 def _root(call: ast.Call) -> tuple[str | None, str | None]:
     expr: ast.expr | None = None
     for kw in call.keywords:
@@ -129,22 +183,28 @@ def find_dataset_calls(texts: Mapping[str, str]) -> DatasetCallScan:
         bindings = _bindings(tree)
         if not bindings:
             continue
+        aliases = _aliases(tree, bindings)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             cls = _class_name(_qualified(node.func, bindings))
-            if cls is None:
+            if cls is not None:
+                classes: tuple[str, ...] = (cls,)
+            elif isinstance(node.func, ast.Name) and node.func.id in aliases:
+                classes = aliases[node.func.id]  # one call per class the alias may hold
+            else:
                 continue
             root, reason = _root(node)
-            call = DatasetCall(
-                path=path,
-                line=node.lineno,
-                cls=cls,
-                root=root,
-                reason=reason,
-                download=_download(node),
-            )
-            calls.append((path, node.lineno, node.col_offset, call))
+            for c in classes:
+                call = DatasetCall(
+                    path=path,
+                    line=node.lineno,
+                    cls=c,
+                    root=root,
+                    reason=reason,
+                    download=_download(node),
+                )
+                calls.append((path, node.lineno, node.col_offset, call))
     calls.sort(key=lambda t: t[:3])
     return DatasetCallScan(
         calls=tuple(c for *_, c in calls), scanned=tuple(scanned), unparsed=tuple(unparsed)
@@ -178,7 +238,8 @@ def dataset_calls_evidence(
 
 
 def load_dataset_calls(evidence: Mapping[str, Evidence], source: str) -> DatasetCallScan | None:
-    """Rebuild the scan from stored '#dataset_calls' evidence of source; None if none stored."""
+    """Rebuild the scan from stored '#dataset_calls' evidence of source; None if none stored.
+    Several records for one path (a later scan with a fixed scanner): the newest stored wins."""
     stored = [
         ev
         for ev in evidence.values()
@@ -189,6 +250,8 @@ def load_dataset_calls(evidence: Mapping[str, Evidence], source: str) -> Dataset
     ]
     if not stored:
         return None
+    newest = {ev.locator: ev for ev in stored}  # store order: the last record per path wins
+    stored = list(newest.values())
     calls: list[DatasetCall] = []
     scanned: set[str] = set()
     unparsed: set[str] = set()
