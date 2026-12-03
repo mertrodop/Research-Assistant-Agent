@@ -67,3 +67,41 @@ def test_tolerance_kind_requires_rule_derived_and_link() -> None:
         make_evidence(**base, confidence="observed", authority="paper", links=("x",))
     with pytest.raises(ValidationError, match="tolerance evidence requires"):
         make_evidence(**base, confidence="derived", authority="rule")
+
+
+# --- REPRODUCER_DEFAULT_TOL_PP ---------------------------------------------------------------
+
+
+def _no_std_claim() -> ResultClaim:
+    return ResultClaim(claim_id="c10_preact18_mixup", metric="test_error", value=4.2, unit="%",
+                       dataset="cifar10", split="test", setting="s", location="l",
+                       quote="PreAct ResNet-18 5.6 4.2")  # fmt: skip
+
+
+def test_default_tolerance_from_env() -> None:
+    from reproducer.domain.ledger import default_tolerance_from_env
+
+    assert default_tolerance_from_env({}) == 0.5
+    assert default_tolerance_from_env({"REPRODUCER_DEFAULT_TOL_PP": " "}) == 0.5
+    assert default_tolerance_from_env({"REPRODUCER_DEFAULT_TOL_PP": "1.0"}) == 1.0
+    for bad in ("x", "0", "-1", "nan", "inf"):
+        with pytest.raises(ValueError, match="REPRODUCER_DEFAULT_TOL_PP"):
+            default_tolerance_from_env({"REPRODUCER_DEFAULT_TOL_PP": bad})
+
+
+def test_unset_env_keeps_tolerance_evidence_byte_identical() -> None:
+    """Pinned against the code before REPRODUCER_DEFAULT_TOL_PP: same reason text, same id."""
+    from reproducer.domain.ledger import default_tolerance_from_env
+
+    ev = tolerance_evidence(_no_std_claim(), claim_evidence_id="p" * 64, source="paper",
+                            default_abs=default_tolerance_from_env({}))  # fmt: skip
+    assert ev.content["reason"] == "no '± sigma' after 4.2 in the claim quote: default abs 0.5"
+    assert (ev.content["abs"], ev.content["sigma"], ev.content["k"]) == (0.5, None, None)
+    assert ev.evidence_id == "8caa78a58aff3071d956467223d59a9a613549dae4c6dfd489f5cd29b1808924"
+
+
+def test_env_default_changes_only_default_claims(cutout_claims: dict[str, ResultClaim]) -> None:
+    t, s, reason = pre_registered_tolerance(_no_std_claim(), 1.0)
+    assert (t.abs, s) == (1.0, None) and reason.endswith("default abs 1.0")
+    t2, s2, _ = pre_registered_tolerance(cutout_claims[C10], 1.0)  # 2 sigma: unaffected
+    assert (t2.abs, s2) == (pytest.approx(0.26), 0.13)

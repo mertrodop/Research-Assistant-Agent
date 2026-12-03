@@ -1,0 +1,40 @@
+{
+  "code_links": ["https://github.com/zhunzhong07/Random-Erasing"],
+  "datasets": ["cifar10", "cifar100"],
+  "claims": [
+    {
+      "claim_id": "c10_resnet20_re",
+      "metric": "test_error",
+      "value": 6.73,
+      "unit": "%",
+      "dataset": "cifar10",
+      "split": "test",
+      "setting": "ResNet-20 + Random Erasing",
+      "location": "Table 1, p.5",
+      "quote": "ResNet-20 7.21 ± 0.17 6.73 ± 0.09 30.84 ± 0.19 29.97 ± 0.11 4.39 ± 0.08 4.02 ± 0.07"
+    },
+    {
+      "claim_id": "c100_resnet20_re",
+      "metric": "test_error",
+      "value": 29.97,
+      "unit": "%",
+      "dataset": "cifar100",
+      "split": "test",
+      "setting": "ResNet-20 + Random Erasing",
+      "location": "Table 1, p.5",
+      "quote": "ResNet-20 7.21 ± 0.17 6.73 ± 0.09 30.84 ± 0.19 29.97 ± 0.11 4.39 ± 0.08 4.02 ± 0.07"
+    }
+  ],
+  "setup": [
+    {"name": "num_runs", "value": "5", "location": "Section 3, p.3", "quote": "We evaluate top-1 error rates in the format “mean ± std” based on 5 runs"},
+    {"name": "epochs", "value": "300", "location": "Section 5.1.1, p.4", "quote": "the learning rate starts from 0.1 and is divided by 10 after the 150th and 225th epoch. We stop training by the 300th epoch"},
+    {"name": "lr_schedule", "value": "start at 0.1, divide by 10 after epochs 150 and 225", "location": "Section 5.1.1, p.4", "quote": "the learning rate starts from 0.1 and is divided by 10 after the 150th and 225th epoch. We stop training by the 300th epoch"},
+    {"name": "re_params", "value": "p=0.5, sl=0.02, sh=0.4, r1=1/r2=0.3", "location": "Section 5.1.2, p.4", "quote": "We set p = 0.5, sl = 0.02, sh = 0.4, and r1 = 1/r2 = 0.3"},
+    {"name": "augmentation", "value": "random horizontal flip, random 32x32 crop from images padded by 4 pixels on each side", "location": "Section 5.1.1, p.4", "quote": "randomly performs horizontal flips, and takes a random crop with 32×32 for CIFAR-10 and CIFAR-100 (28×28 for Fashion-MNIST) from images padded by 4 pixels on each side"},
+    {"name": "batch_size", "value": null, "location": "", "quote": ""},
+    {"name": "weight_decay", "value": null, "location": "", "quote": ""},
+    {"name": "momentum", "value": null, "location": "", "quote": ""},
+    {"name": "seed", "value": null, "location": "", "quote": ""},
+    {"name": "eval_checkpoint", "value": null, "location": "", "quote": ""}
+  ]
+}

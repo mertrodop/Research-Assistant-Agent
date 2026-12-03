@@ -32,6 +32,7 @@ Repo code is only read (ast / text), never imported or executed.
 from __future__ import annotations
 
 import hashlib
+import os
 import posixpath
 import shlex
 from collections.abc import Callable, Mapping, Sequence
@@ -53,7 +54,11 @@ from reproducer.domain.evidence import Evidence, canonical_json, make_evidence
 from reproducer.domain.grounding import CITATION_MAX_QUOTE_CHARS
 from reproducer.domain.import_scan import local_import_modules
 from reproducer.domain.inventory import RepoInventory
-from reproducer.domain.ledger import pre_registered_tolerance, tolerance_evidence
+from reproducer.domain.ledger import (
+    default_tolerance_from_env,
+    stored_tolerance_evidence,
+    tolerance_evidence,
+)
 from reproducer.domain.run_plan import (
     ClaimArg,
     LessonOverride,
@@ -786,11 +791,9 @@ def load_current_plans(
     claims = paper_claims(evidence)
     if not claims:
         raise ValueError(f"no paper_claim evidence in {store.root}: configure with --spec first")
-    tolerances = {
-        cid: tolerance_evidence(c, claim_evidence_id=cev.evidence_id, source=cev.source)
-        for cid, (c, cev) in claims.items()
-    }
-    missing = sorted(cid for cid, t in tolerances.items() if t.evidence_id not in evidence)
+    stored = {cid: stored_tolerance_evidence(evidence, c) for cid, (c, _) in claims.items()}
+    missing = sorted(cid for cid, t in stored.items() if t is None)
+    tolerances = {cid: t for cid, t in stored.items() if t is not None}
     if missing:
         raise ValueError(f"no pre-registered tolerance for {missing}: run `plan` first")
     target, _, evidence, context, _, mdigest = _prepare(evidence, tolerances, repo_dir)
@@ -847,11 +850,13 @@ def run_orchestrator(
         raise ValueError(f"no paper_claim evidence in {store.root}: configure with --spec first")
 
     tolerances: dict[str, Evidence] = {}
+    default_abs = default_tolerance_from_env(os.environ)
     for cid, (claim, claim_ev) in claims.items():  # 1. pre-registration, before anything else
-        tol = tolerance_evidence(
-            claim, claim_evidence_id=claim_ev.evidence_id, source=claim_ev.source
-        )
-        store.append_evidence(tol)
+        tol = stored_tolerance_evidence(evidence, claim)  # pre-registered once, never changed
+        if tol is None:
+            tol = tolerance_evidence(claim, claim_evidence_id=claim_ev.evidence_id,
+                                     source=claim_ev.source, default_abs=default_abs)  # fmt: skip
+            store.append_evidence(tol)
         tolerances[cid] = tol
 
     target, tc, evidence, context, prompt, digest = _prepare(evidence, tolerances, repo_dir)
@@ -963,6 +968,7 @@ def run_orchestrator(
     )
 
 
-def tolerance_summary(claim: ResultClaim) -> str:
-    tol, _, reason = pre_registered_tolerance(claim)
-    return f"abs={tol.abs:g} ({reason})"
+def tolerance_summary(tolerance: Evidence) -> str:
+    """The stored (pre-registered) tolerance as text."""
+    c = tolerance.content
+    return f"abs={c.get('abs'):g} ({c.get('reason', '')})"

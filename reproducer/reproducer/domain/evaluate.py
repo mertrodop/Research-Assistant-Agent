@@ -6,7 +6,9 @@ Pure domain: no file, network or subprocess IO. Status and fidelity are exactly
 compute_ledger's; this module only adds the comparison numbers and the reasons.
 
 Fidelity reasons (inferred_reasons) are what makes a result inferred, including the protocol
-(fewer completed runs than the paper's num_runs).
+(fewer completed runs than the paper's num_runs) and tolerance_default (the pre-registered
+tolerance is the default bound, sigma None, because the paper states no std).
+
 
 Unknowns resolved AFTER a run (e.g. a human answer) are compared with the value the run
 assumed: a different value is a deviation ("ran with X=a, human answered X=b"); the same
@@ -41,9 +43,11 @@ from reproducer.domain.ledger import (
     Tolerance,
     ToleranceConfig,
     compute_ledger,
+    is_default_tolerance,
     paper_num_runs,
     protocol_faithful,
     stored_tolerance,
+    stored_tolerance_evidence,
     within_tolerance,
 )
 from reproducer.domain.unknowns import UnknownState
@@ -58,6 +62,7 @@ ReasonKind = Literal[
     "protocol",
     "unexplained",
     "unpinned_packages",  # info only
+    "tolerance_default",  # the pre-registered tolerance is the default (paper states no std)
 ]
 Verdict = Literal["within_tolerance", "outside_tolerance", "no_completed_run"]
 UNPINNED_PREFIX = "unpinned:"
@@ -243,6 +248,13 @@ def inferred_reasons(
         ours = "single run" if completed_runs == 1 else f"{completed_runs} runs"
         out.append(InferredReason(kind="protocol", text=f"{ours} vs paper mean of {nr[0]}",
                                   evidence_ids=(nr[1],)))  # fmt: skip
+
+    tol = stored_tolerance_evidence(evidence, claim)
+    if tol is not None and is_default_tolerance(tol):
+        out.append(InferredReason(kind="tolerance_default",
+                                  text=f"paper states no std: default tolerance abs "
+                                       f"{tol.content.get('abs')} (not 2 x paper std)",
+                                  evidence_ids=(tol.evidence_id,)))  # fmt: skip
 
     if not _run_faithful(run.content) and not is_confirmed and not recorded:
         out.append(InferredReason(kind="unexplained",
@@ -437,6 +449,7 @@ def evaluate_claims(
             faithful = (
                 _run_faithful(best.content) or best.evidence_id in confirmed
             ) and protocol_faithful(len(completed), paper_num_runs(evidence))
+            faithful = faithful and not is_default_tolerance(evidence[tol_id])
             run_fidelity = "spec_faithful" if faithful else "inferred"
         within = within_tolerance(ours, claim.value, tol) if ours is not None else None
         verdict: Verdict = (

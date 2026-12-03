@@ -135,6 +135,7 @@ from reproducer.domain.approval import (
     escalation_queue,
     policy_from_env,
     policy_warning,
+    request_warnings,
     resolve_request_id,
 )
 from reproducer.domain.breaker import BreakerState, max_trials_from_env, token_budget_from_env
@@ -1488,7 +1489,7 @@ def print_plan(out: OrchestratorOutcome, calls: Sequence[CallRecord]) -> None:
             f"  metric:       {ms.pattern}  which={ms.which}  conversion={ms.conversion}  "
             f"(evidence {ms.metric_line_evidence_id[:12]})"
         )
-        print(f"  tolerance:    {tolerance_summary(c)}  [{p.tolerance.evidence_id[:12]}]")
+        print(f"  tolerance:    {tolerance_summary(p.tolerance)}  [{p.tolerance.evidence_id[:12]}]")
         print(f"  fidelity:     {p.fidelity}  run_plan {p.evidence.evidence_id[:12]}")
         for n in p.notes:
             print(f"    {n.status:<10} {n.field}: {n.detail}")
@@ -2083,6 +2084,8 @@ def print_queue(out_dir: Path, store: RunStore) -> int:
         c, rid = r.content, r.evidence_id[:12]
         print(f"\n  [{rid}] {c.get('action')}  subject={c.get('subject')}  cost={cost_text(c)}")
         print(f"      detail:  {detail_summary(c)}")
+        for w in request_warnings(c):
+            print(f"      {w}")
         if c.get("reason"):
             print(f"      why:     {c['reason']}")
         if c.get("action") == "critic_patch":

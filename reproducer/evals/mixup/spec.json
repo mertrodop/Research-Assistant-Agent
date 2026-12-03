@@ -1,0 +1,41 @@
+{
+  "code_links": ["https://github.com/facebookresearch/mixup-cifar10"],
+  "datasets": ["cifar10", "cifar100"],
+  "claims": [
+    {
+      "claim_id": "c10_preact18_mixup",
+      "metric": "test_error",
+      "value": 4.2,
+      "unit": "%",
+      "dataset": "cifar10",
+      "split": "test",
+      "setting": "PreAct ResNet-18, mixup alpha=1",
+      "location": "Figure 3a (Section 3.2), p.5",
+      "quote": "PreAct ResNet-18 5.6 4.2"
+    },
+    {
+      "claim_id": "c100_preact18_mixup",
+      "metric": "test_error",
+      "value": 21.1,
+      "unit": "%",
+      "dataset": "cifar100",
+      "split": "test",
+      "setting": "PreAct ResNet-18, mixup alpha=1",
+      "location": "Figure 3a (Section 3.2), p.5",
+      "quote": "PreAct ResNet-18 25.6 21.1"
+    }
+  ],
+  "setup": [
+    {"name": "epochs", "value": "200", "location": "Section 3.2, p.5", "quote": "trained on a single Nvidia Tesla P100 GPU using PyTorch for 200 epochs on the training set with 128 examples per minibatch"},
+    {"name": "batch_size", "value": "128", "location": "Section 3.2, p.5", "quote": "trained on a single Nvidia Tesla P100 GPU using PyTorch for 200 epochs on the training set with 128 examples per minibatch"},
+    {"name": "lr_schedule", "value": "start at 0.1, divide by 10 after epochs 100 and 150", "location": "Section 3.2, p.5", "quote": "Learning rates start at 0.1 and are divided by 10 after 100 and 150 epochs for all models except WideResNet"},
+    {"name": "weight_decay", "value": "1e-4", "location": "Section 3.2, p.5", "quote": "Weight decay is set to 10−4"},
+    {"name": "mixup_alpha", "value": "1", "location": "Section 3.2, p.5", "quote": "For mixup, we fix α = 1"},
+    {"name": "dropout", "value": "none", "location": "Section 3.2, p.5", "quote": "We do not use dropout in these experiments"},
+    {"name": "optimizer", "value": null, "location": "", "quote": ""},
+    {"name": "momentum", "value": null, "location": "", "quote": ""},
+    {"name": "seed", "value": null, "location": "", "quote": ""},
+    {"name": "eval_checkpoint", "value": null, "location": "", "quote": ""},
+    {"name": "num_runs", "value": null, "location": "", "quote": ""}
+  ]
+}

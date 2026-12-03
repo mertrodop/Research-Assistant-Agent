@@ -20,7 +20,13 @@ Policy (env REPRODUCER_APPROVAL):
   strict   every gated action
   default  full_run when estimate_h >= REPRODUCER_APPROVE_GPU_HOURS (default 1.0); every
            critic_patch; shared_vault_write only when the vault is REPRODUCER_SHARED_VAULT
-  off      none (policy_warning says so)
+  off      none (policy_warning says so), EXCEPT a flagged critic patch (below)
+
+Metric-computation flag: a critic_patch whose request detail carries metric_lines_touched
+(it edits a line that computes the reported metric, domain/metric_deps.py) ALWAYS needs a
+human, in every mode including off: it is never auto-applied. The queue shows it as
+"WARNING: edits lines that compute the reported metric: L<n>, ..." (plus "WARNING: replaces
+the metric source: ..." when the edit drops the original helper call / variable).
 
 Human answers to unknowns: `human_input` evidence (authority human, confidence observed)
 resolves an OPEN unknown through unknowns.resolve(); a conflicting answer raises.
@@ -36,6 +42,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from reproducer.domain.evidence import Evidence, canonical_json, make_evidence
+from reproducer.domain.metric_deps import TOUCH_KEY, metric_warnings
 from reproducer.domain.unknowns import (
     Assumption,
     UnknownOpened,
@@ -94,7 +101,8 @@ def policy_warning(policy: ApprovalPolicy) -> str | None:
     if policy.mode == "off":
         return (
             f"warning: {APPROVAL_ENV}=off: full runs, critic patches and shared vault writes "
-            "proceed WITHOUT human approval"
+            "proceed WITHOUT human approval (except critic patches that edit metric "
+            "computation lines: those always wait for a human)"
         )
     return None
 
@@ -104,12 +112,21 @@ def _same_path(a: str, b: str) -> bool:
 
 
 def needs_approval(
-    action: Action, cost: float, policy: ApprovalPolicy, *, subject: str = ""
+    action: Action,
+    cost: float,
+    policy: ApprovalPolicy,
+    *,
+    subject: str = "",
+    metric_lines: Sequence[int] = (),
 ) -> tuple[bool, str]:
     """(needs a human, why). cost: estimate_h (full_run), changed lines (critic_patch), note
-    count (shared_vault_write). subject: the vault path for shared_vault_write."""
+    count (shared_vault_write). subject: the vault path for shared_vault_write. metric_lines:
+    the metric-computation lines a critic_patch edits; non-empty -> a human, in every mode."""
     if action not in ACTIONS:
         raise ValueError(f"unknown gated action {action!r}")
+    if action == "critic_patch" and metric_lines:
+        lines = ", ".join(f"L{n}" for n in metric_lines)
+        return True, f"patch edits metric computation lines ({lines}): always needs approval"
     if policy.mode == "off":
         return False, f"{APPROVAL_ENV}=off"
     if policy.mode == "strict":
@@ -262,7 +279,9 @@ def gate(
     digest = str(c["input_digest"])
     stored = find_request(evidence, digest)
     if stored is None:
-        needed, why = needs_approval(c["action"], cost, policy, subject=str(c["subject"]))
+        touch = (c.get("detail") or {}).get(TOUCH_KEY) or {}
+        needed, why = needs_approval(c["action"], cost, policy, subject=str(c["subject"]),
+                                     metric_lines=tuple(touch.get("lines") or ()))  # fmt: skip
         if not needed:
             return GateResult(None, why)
         return GateResult("pending", why, request, None, new_request=True)
@@ -333,6 +352,13 @@ def detail_summary(content: Mapping[str, Any], width: int = 100) -> str:
         text += ", ..." if len(notes) > 3 else ""
     text = " ".join(text.split())
     return text if len(text) <= width else text[: width - 3] + "..."
+
+
+def request_warnings(content: Mapping[str, Any]) -> list[str]:
+    """Warning lines for a request (a critic patch that edits metric computation lines)."""
+    if content.get("action") != "critic_patch":
+        return []
+    return metric_warnings((content.get("detail") or {}).get(TOUCH_KEY))
 
 
 @dataclass(frozen=True)

@@ -428,3 +428,31 @@ def test_confirmed_assumptions_do_not_hide_other_causes(
     assert out.fidelity == "inferred"
     assert {r.kind for r in out.inferred_reasons} == {"plan_deviation"}
     assert not any("ran with" in r.text for r in out.inferred_reasons)
+
+
+# --- default tolerance (paper states no std) ---------------------------------------------------
+
+
+def test_default_tolerance_claim_is_inferred_2sigma_unchanged(
+    cutout_evidence: dict[str, Evidence], cutout_claims: dict[str, ResultClaim],
+    claims: tuple[ResultClaim, ...],
+) -> None:  # fmt: skip
+    no_std = cutout_claims[C10].model_copy(update={"quote": "ResNet18 + cutout 3.99"})
+    default = tolerance_evidence(
+        no_std, source="p", claim_evidence_id=_paper_claim_id(cutout_evidence, C10)
+    )
+    sigma = tolerance_evidence(
+        cutout_claims[C100], source="p", claim_evidence_id=_paper_claim_id(cutout_evidence, C100)
+    )
+    assert default.content["sigma"] is None and sigma.content["sigma"] == 0.24
+    runs = [_run(cid, v, run_id=f"{cid}{i}", faithful=True)
+            for cid, v in ((C10, 4.3), (C100, 22.0)) for i in range(5)]  # fmt: skip
+    store = _store(default, sigma, *runs, base=cutout_evidence)
+    got = evaluate_claims(claims, store, {})
+    c10, c100 = got[C10], got[C100]
+    assert (c10.status, c10.fidelity, c10.run_fidelity) == ("verified", "inferred", "inferred")
+    assert [r.kind for r in c10.inferred_reasons] == ["tolerance_default"]
+    assert c10.inferred_reasons[0].evidence_ids == (default.evidence_id,)
+    assert c10.tolerance.abs == 0.5  # |4.3 - 3.99| = 0.31 <= 0.5
+    assert (c100.status, c100.fidelity, c100.inferred_reasons) == ("verified", "spec_faithful", ())
+    assert compute_ledger(claims, store, {}, FALLBACK)[C10].fidelity == "inferred"

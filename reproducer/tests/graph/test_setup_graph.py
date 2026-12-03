@@ -379,10 +379,11 @@ def _item_patch(prompt: str, n: int) -> str:
 
 
 def _noop_patch(prompt: str, n: int) -> str:
-    """Ineffective but valid: a comment on the `loss = ...` line (different each attempt)."""
-    m = re.search(r"^\s*(\d+)\| (loss = torch\.tensor\(1\.5\).*)$", prompt, re.MULTILINE)
+    """Ineffective but valid: a comment on the `args = ...` line (different each attempt; not
+    a line that computes the metric, so the patch is not flagged)."""
+    m = re.search(r"^\s*(\d+)\| (args = p\.parse_args\(\).*)$", prompt, re.MULTILINE)
     assert m, prompt
-    return _patch(int(m.group(1)), m.group(2), f"loss = torch.tensor(1.5)  # try {'abc'[n - 1]}")
+    return _patch(int(m.group(1)), m.group(2), f"args = p.parse_args()  # try {'abc'[n - 1]}")
 
 
 def _patch(line: int, original: str, replacement: str) -> str:

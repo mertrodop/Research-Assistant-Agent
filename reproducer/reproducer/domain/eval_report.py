@@ -27,7 +27,10 @@ Trajectory per paper
                        mode) is one invocation with its gate_attempts (first-try ok / gated).
   known fixes          known_fix evidence, by pattern
   critic               LLM calls of node critic; patches applied (critic_patch ok) / failed /
-                       rejected by a human; reverted (critic_revert)
+                       rejected by a human; reverted (critic_revert); flagged = distinct
+                       proposed patches (by diff, from approval_request detail or
+                       critic_patch content) carrying metric_lines_touched (edits metric
+                       computation lines), of them replacing the metric source
   ReAct                critic_trace: traces, steps, redundant calls (a step repeating an
                        earlier step's tool + args in the same trace), fallbacks to single-shot
   approvals            approval_request (by action) and the decision that counts for each
@@ -60,6 +63,7 @@ from reproducer.domain.breaker import breaker_state
 from reproducer.domain.contracts import ResultClaim
 from reproducer.domain.evaluate import ClaimEvaluation, evaluate_claims
 from reproducer.domain.evidence import Evidence
+from reproducer.domain.metric_deps import TOUCH_KEY
 from reproducer.domain.metric_format import format_metric, metric_decimals
 from reproducer.domain.telemetry import LOCAL_BACKENDS, CallRecord
 from reproducer.domain.unknowns import UnknownState
@@ -133,6 +137,8 @@ class Trajectory(_Frozen):
     patches_failed: int
     patches_rejected: int
     patches_reverted: int
+    patches_flagged: int = 0
+    patches_flagged_source: int = 0  # of flagged: replace the metric source
     react_traces: int
     react_steps: int
     react_redundant: int
@@ -354,6 +360,12 @@ def trajectory(
     ]
 
     requests = _of(evs, "approval_request")
+    flagged: dict[str, bool] = {}  # diff -> replaces the metric source
+    for ev in [*requests, *patches]:
+        c = ev.content.get("detail") if ev.kind == "approval_request" else ev.content
+        touch = (c or {}).get(TOUCH_KEY) or {}
+        if touch.get("lines"):
+            flagged[str(c.get("diff"))] = bool(touch.get("replaces_source"))
     counted = [decision_for(evidence, r.evidence_id) for r in requests]
     decided = [None if d is None else d.content.get("decision") for d in counted]
 
@@ -390,6 +402,8 @@ def trajectory(
         ),
         patches_rejected=sum(1 for p in patches if p.content.get("rejected_by_human")),
         patches_reverted=len(_of(evs, "critic_revert")),
+        patches_flagged=len(flagged),
+        patches_flagged_source=sum(flagged.values()),
         react_traces=len(traces),
         react_steps=sum(len(s) for s in steps),
         react_redundant=sum(_redundant_steps(s) for s in steps),
@@ -589,6 +603,8 @@ def render_markdown(report: EvalReport) -> str:
             ["critic patches applied / failed / rejected / reverted",
              f"{tr.patches_applied} / {tr.patches_failed} / {tr.patches_rejected} / "
              f"{tr.patches_reverted}"],
+            ["critic patches flagged (edit metric computation) / replacing the metric source",
+             f"{tr.patches_flagged} / {tr.patches_flagged_source}"],
             ["ReAct traces / steps / redundant calls",
              f"{tr.react_traces} / {tr.react_steps} / {tr.react_redundant}"],
             ["approvals requested / approved / rejected / pending",

@@ -1,0 +1,22 @@
+{
+  "code_links": ["https://github.com/openai/CLIP"],
+  "datasets": ["cifar10"],
+  "claims": [
+    {
+      "claim_id": "c10_zeroshot_vitb32",
+      "metric": "accuracy",
+      "value": 91.3,
+      "unit": "%",
+      "dataset": "cifar10",
+      "split": "test",
+      "setting": "zero-shot CLIP ViT-B/32",
+      "location": "Table 11, p.43",
+      "quote": "B/32 84.4 91.3 65.1"
+    }
+  ],
+  "setup": [
+    {"name": "model", "value": "ViT-B/32", "location": "Section 2.5, p.5", "quote": "we train a ViT-B/32, a ViT-B/16, and a ViT-L/14"},
+    {"name": "prompt_templates", "value": null, "location": "", "quote": ""},
+    {"name": "checkpoint_source", "value": null, "location": "", "quote": ""}
+  ]
+}

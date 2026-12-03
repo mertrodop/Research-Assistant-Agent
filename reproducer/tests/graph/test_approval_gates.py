@@ -500,3 +500,46 @@ def test_rejected_full_run_exits_0_with_clear_status(
     assert not pipeline_failed({"worker_results": [WorkerResult("c10", (rejected,))]})
     skipped = ex.ClaimRun("c10", "python train.py", "img", "d" * 64, "skipped")
     assert pipeline_failed({"worker_results": [WorkerResult("c10", (skipped,))]})
+
+
+# --- metric-computation flag: never auto-applied, warned in the queue ------------------------
+
+
+def _loss_line_patch(prompt: str, n: int) -> str:
+    """A valid patch on the `loss = ...` line, which computes the printed test_acc."""
+    import re
+
+    from test_setup_graph import _patch
+
+    m = re.search(r"^\s*(\d+)\| (loss = torch\.tensor\(1\.5\).*)$", prompt, re.MULTILINE)
+    assert m, prompt
+    return _patch(int(m.group(1)), m.group(2), "loss = torch.tensor(1.5)  # fixed")
+
+
+def test_flagged_patch_awaits_approval_even_when_off(
+    setup_fixture: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from reproducer.cli import print_queue
+
+    out, spec = setup_fixture
+    final = run_setup(out, spec, Fakes(_index_scenario, critic=_loss_line_patch, approval="off"))
+    assert final_setup_status(final) == "awaiting_approval"
+    assert final["critic_state"].stack == () and _kinds(out).count("critic_patch") == 0
+    (req,) = _requests(out)
+    touch = req.content["detail"]["metric_lines_touched"]
+    assert touch["lines"] and touch["replaces_source"] == []
+    assert "always needs approval" in req.content["reason"]
+
+    print_queue(out, RunStore(out))
+    text = capsys.readouterr().out
+    lines = ", ".join(f"L{n}" for n in touch["lines"])
+    assert f"WARNING: edits lines that compute the reported metric: {lines}" in text
+    assert "replaces the metric source" not in text
+
+
+def test_unflagged_patch_is_applied_when_off(setup_fixture: tuple[Path, Path]) -> None:
+    out, spec = setup_fixture
+    final = run_setup(out, spec, Fakes(_index_scenario, critic=_item_patch, approval="off"))
+    assert final_setup_status(final) == "ready" and _requests(out) == []
+    (patch,) = [e for e in RunStore(out).load_evidence().values() if e.kind == "critic_patch"]
+    assert "metric_lines_touched" not in patch.content

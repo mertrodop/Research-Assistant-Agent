@@ -182,3 +182,34 @@ def test_deterministic() -> None:
     assert report_json(a) == report_json(b)
     assert render_markdown(a) == render_markdown(b)
     assert json.loads(report_json(a))["totals"]["claims"] == 2
+
+
+def test_flagged_patches_counted_once_per_diff() -> None:
+    evidence, events, calls = full_store()
+    assert _report()[0].trajectory.patches_flagged == 0  # type: ignore[union-attr]
+    touch = {"lines": [30], "replaces_source": [30]}
+    extra = [
+        make_evidence(kind="approval_request", source="t", locator="approval:critic_patch:a",
+                      content={"action": "critic_patch", "subject": "train.py",
+                               "detail": {"diff": "D1", "metric_lines_touched": touch}},
+                      confidence="derived", authority="rule",
+                      links=(next(iter(evidence)),)),
+        make_evidence(kind="critic_patch", source="t", locator="critic_patch:a",  # D1 approved
+                      content={"ok": True, "diff": "D1", "metric_lines_touched": touch},
+                      confidence="inferred", authority="llm"),
+        make_evidence(kind="critic_patch", source="t", locator="critic_patch:b",
+                      content={"ok": True, "diff": "D2",
+                               "metric_lines_touched": {"lines": [29], "replaces_source": []}},
+                      confidence="inferred", authority="llm"),
+    ]  # fmt: skip
+    evidence = {**evidence, **{e.evidence_id: e for e in extra}}
+    claims = tuple(c for c, _ in paper_claims(evidence).values())
+    rep = paper_report(CASE, claims, evidence, fold_unknowns(events, evidence), calls,
+                       gpu_h_cap=10.0, token_budget=200_000, max_trials=3)  # fmt: skip
+    tr = rep.trajectory
+    assert tr is not None and (tr.patches_flagged, tr.patches_flagged_source) == (2, 1)
+    md = render_markdown(build_report([rep]))
+    assert (
+        "| critic patches flagged (edit metric computation) / replacing the metric source "
+        "| 2 / 1 |" in md
+    )

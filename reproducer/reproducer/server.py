@@ -37,7 +37,7 @@ from mcp.server.mcpserver.exceptions import ResourceError, ResourceNotFoundError
 from mcp_types import ToolAnnotations
 
 from reproducer import cli
-from reproducer.domain.approval import escalation_queue
+from reproducer.domain.approval import escalation_queue, request_warnings
 from reproducer.domain.unknowns import fold_unknowns
 from reproducer.domain.vault_render import applied_of, lessons_by_trial
 from reproducer.graph.nodes.diagnose import diagnose
@@ -282,6 +282,7 @@ def _queue(store: RunStore) -> dict[str, Any]:
                 "action": r.content.get("action"),
                 "subject": r.content.get("subject"),
                 "reason": r.content.get("reason"),
+                "warnings": request_warnings(r.content),
             }
             for r in q.requests
         ],

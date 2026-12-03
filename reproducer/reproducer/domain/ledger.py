@@ -70,7 +70,8 @@ def within_tolerance(ours: float, paper: float, tol: Tolerance) -> bool:
 # --- Pre-registered tolerance (written before any run) -------------------------------------
 
 SIGMA_K = 2.0  # tolerance = SIGMA_K * the paper's reported std
-DEFAULT_TOLERANCE_ABS = 0.5
+DEFAULT_TOLERANCE_ENV = "REPRODUCER_DEFAULT_TOL_PP"
+DEFAULT_TOLERANCE_ABS = 0.5  # REPRODUCER_DEFAULT_TOL_PP when unset (in the claim's unit)
 _NUM = r"\d+(?:\.\d+)?"
 _PM_RE = re.compile(rf"(?<![\d.])({_NUM})\s*(?:±|\+/-|\+-|\\pm)\s*({_NUM})(?![\d.])")
 
@@ -82,23 +83,45 @@ def sigma_from_quote(claim: ResultClaim) -> float | None:
     return sigmas.pop() if len(sigmas) == 1 else None
 
 
-def pre_registered_tolerance(claim: ResultClaim) -> tuple[Tolerance, float | None, str]:
-    """(tolerance, sigma, reason): abs = SIGMA_K * sigma from the quote, else the default."""
+def default_tolerance_from_env(env: Mapping[str, str]) -> float:
+    """REPRODUCER_DEFAULT_TOL_PP (default 0.5): the absolute tolerance, in the claim's unit,
+    for a claim whose quote states no std. Raises ValueError unless finite and > 0."""
+    raw = env.get(DEFAULT_TOLERANCE_ENV, "").strip()
+    if not raw:
+        return DEFAULT_TOLERANCE_ABS
+    try:
+        v = float(raw)
+    except ValueError:
+        raise ValueError(f"{DEFAULT_TOLERANCE_ENV}={raw!r} is not a number") from None
+    if not math.isfinite(v) or v <= 0:
+        raise ValueError(f"{DEFAULT_TOLERANCE_ENV}={raw!r} must be finite and > 0")
+    return v
+
+
+def pre_registered_tolerance(
+    claim: ResultClaim, default_abs: float = DEFAULT_TOLERANCE_ABS
+) -> tuple[Tolerance, float | None, str]:
+    """(tolerance, sigma, reason): abs = SIGMA_K * sigma from the quote, else default_abs
+    (default_tolerance_from_env; sigma None marks a default tolerance)."""
     sigma = sigma_from_quote(claim)
     if sigma is None:
-        reason = (
-            f"no '± sigma' after {claim.value} in the claim quote: "
-            f"default abs {DEFAULT_TOLERANCE_ABS}"
-        )
-        return Tolerance(abs=DEFAULT_TOLERANCE_ABS), None, reason
+        reason = f"no '± sigma' after {claim.value} in the claim quote: default abs {default_abs}"
+        return Tolerance(abs=default_abs), None, reason
     reason = f"{SIGMA_K:g} x paper std (± {sigma:g} after {claim.value} in the claim quote)"
     return Tolerance(abs=SIGMA_K * sigma), sigma, reason
 
 
-def tolerance_evidence(claim: ResultClaim, *, claim_evidence_id: str, source: str) -> Evidence:
+def tolerance_evidence(
+    claim: ResultClaim,
+    *,
+    claim_evidence_id: str,
+    source: str,
+    default_abs: float = DEFAULT_TOLERANCE_ABS,
+) -> Evidence:
     """tolerance evidence for a claim (authority rule, derived), linked to its paper_claim
-    evidence. Written before any run; never changed afterwards."""
-    tol, sigma, reason = pre_registered_tolerance(claim)
+    evidence. Written before any run; never changed afterwards. With the default
+    default_abs the content (and id) is what it was before REPRODUCER_DEFAULT_TOL_PP."""
+    tol, sigma, reason = pre_registered_tolerance(claim, default_abs)
     return make_evidence(
         kind="tolerance",
         source=source,
@@ -340,11 +363,11 @@ def _is_failed_capped_smoke(ev: Evidence) -> bool:
     return ev.content.get("capped") is True and ev.content.get("passed") is False
 
 
-def stored_tolerance(
+def stored_tolerance_evidence(
     evidence: Mapping[str, Evidence], claim: ResultClaim
-) -> tuple[Tolerance, str] | None:
+) -> Evidence | None:
     """The pre-registered tolerance evidence of this claim (same claim_id, metric and value;
-    the first one stored wins) as (tolerance, evidence_id); None if there is none."""
+    the first one stored wins); None if there is none."""
     for ev in evidence.values():
         c = ev.content
         if (
@@ -353,8 +376,23 @@ def stored_tolerance(
             and c.get("metric") == claim.metric
             and c.get("value") == claim.value
         ):
-            return Tolerance(abs=c.get("abs"), rel=c.get("rel")), ev.evidence_id
+            return ev
     return None
+
+
+def is_default_tolerance(tolerance: Evidence) -> bool:
+    """A pre-registered tolerance with no paper std (sigma None): the default bound."""
+    return tolerance.kind == "tolerance" and tolerance.content.get("sigma") is None
+
+
+def stored_tolerance(
+    evidence: Mapping[str, Evidence], claim: ResultClaim
+) -> tuple[Tolerance, str] | None:
+    """stored_tolerance_evidence as (tolerance, evidence_id); None if there is none."""
+    ev = stored_tolerance_evidence(evidence, claim)
+    if ev is None:
+        return None
+    return Tolerance(abs=ev.content.get("abs"), rel=ev.content.get("rel")), ev.evidence_id
 
 
 def compute_ledger(
@@ -375,7 +413,9 @@ def compute_ledger(
     spec-faithful.
 
     Tolerance: the claim's pre-registered tolerance evidence; `tolerance` (the config) is only
-    the fallback for a claim without one. The entry records which was used.
+    the fallback for a claim without one. The entry records which was used. A pre-registered
+    DEFAULT tolerance (sigma None: the paper states no std) is a guessed bound, so a claim
+    verified with it is inferred (evaluate: reason tolerance_default); works on old stores.
 
     Smoke blocking is per paper/repo; scope by repo@commit when multiple code_links are
     supported.
@@ -390,6 +430,7 @@ def compute_ledger(
         cid = claim.claim_id
         stored = stored_tolerance(evidence, claim)
         tol = stored[0] if stored else tolerance.tolerance_for(claim)
+        tol_default = stored is not None and is_default_tolerance(evidence[stored[1]])
         claim_ev_ids = [
             ev.evidence_id
             for ev in records
@@ -425,7 +466,8 @@ def compute_ledger(
         if passing:
             chosen = min(passing, key=lambda c: (not faithful(c[0]), c[1], c[0].evidence_id))
             status = "verified"
-            fidelity = "spec_faithful" if faithful(chosen[0]) and protocol_ok else "inferred"
+            spec = faithful(chosen[0]) and protocol_ok and not tol_default
+            fidelity = "spec_faithful" if spec else "inferred"
         elif (
             len(runs) >= max_tries
             and completed
