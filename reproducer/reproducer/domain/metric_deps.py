@@ -31,6 +31,7 @@ from collections.abc import Iterable, Mapping, Sequence, Set
 from typing import Any
 
 from reproducer.domain.patching import Edit, apply_line_edits, split_lines
+from reproducer.domain.pyparse import parse_python
 
 MAX_DEPTH = 5
 TOUCH_KEY = "metric_lines_touched"  # critic_patch content / approval_request detail
@@ -143,7 +144,7 @@ def metric_feeding_lines(
     """Lines (1-based) of the assignments that compute what the metric print line(s) read.
     A source that does not parse -> empty (nothing can be traced)."""
     try:
-        tree = ast.parse(source)
+        tree, _ = parse_python(source)
     except SyntaxError:
         return frozenset()
     printed = set(metric_lines)
@@ -212,8 +213,8 @@ def metric_touch(
     if not feeding:
         return {}
     try:
-        before = ast.parse(text)
-        after = ast.parse(apply_line_edits(text, edits))
+        before, _ = parse_python(text)
+        after, _ = parse_python(apply_line_edits(text, edits))
     except SyntaxError:
         return {}
     names = {d[0] for d in _defs(before) if feeding.intersection(_span(d[3]))}

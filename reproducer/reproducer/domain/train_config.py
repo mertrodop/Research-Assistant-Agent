@@ -23,6 +23,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from reproducer.domain.evidence import Evidence, make_evidence
+from reproducer.domain.pyparse import parse_python
 
 ConfigKind = Literal["optimizer", "scheduler", "lr_update"]
 
@@ -185,7 +186,7 @@ def find_training_config_lines(texts: Mapping[str, str]) -> tuple[TrainConfigLin
     for path in sorted(texts):
         text = texts[path]
         try:
-            tree = ast.parse(text, filename=path)
+            tree, _ = parse_python(text, filename=path)
         except (SyntaxError, ValueError, RecursionError, MemoryError):
             found = _scan_regex(path, text)
         else:

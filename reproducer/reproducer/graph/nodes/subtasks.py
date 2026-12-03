@@ -29,6 +29,7 @@ from reproducer.domain.contracts import EntrypointList, EnvSpec, WorkflowAnalysi
 from reproducer.domain.evidence import Evidence, EvidenceKind, canonical_json, make_evidence
 from reproducer.domain.grounding import CITATION_MAX_QUOTE_CHARS, Citation, normalize_repo_path
 from reproducer.domain.inventory import RepoInventory
+from reproducer.domain.pyparse import parse_python
 from reproducer.domain.unknowns import UnknownOpened, unknown_id_for
 from reproducer.graph.eviction import call_with_eviction
 from reproducer.graph.nodes.configure import MAX_CONFIG_BYTES
@@ -264,7 +265,7 @@ def _single_literal_binding(tree: ast.Module, name: str, before_line: int) -> as
 def parse_setup_py(text: str) -> SetupPyFacts:
     """Read setup() keyword literals via ast. Never executes the file."""
     try:
-        tree = ast.parse(text)
+        tree, _ = parse_python(text)
     except _PARSE_ERRORS as e:
         return SetupPyFacts(error=f"{type(e).__name__}: {e}")
     calls = [n for n in ast.walk(tree) if _is_setup_call(n)]
@@ -583,19 +584,6 @@ class EntrypointScan(_Frozen):
     # candidates parsed only with the Python 3.6 grammar (e.g. `x.cuda(async=True)`; async is
     # a keyword since 3.7). Additive.
     legacy_syntax: tuple[str, ...] = ()
-
-
-LEGACY_FEATURE_VERSION = (3, 6)  # retry grammar after a SyntaxError (async/await as names)
-
-
-def parse_python(text: str) -> tuple[ast.Module, bool]:
-    """ast.parse(text); on SyntaxError retry once with the Python 3.6 grammar. Returns
-    (tree, legacy) where legacy is True iff the retry was needed. The retry's error, if
-    any, propagates (callers record the file as unparsable)."""
-    try:
-        return ast.parse(text), False
-    except SyntaxError:
-        return ast.parse(text, feature_version=LEGACY_FEATURE_VERSION), True
 
 
 def _is_main_guard(node: ast.stmt) -> bool:

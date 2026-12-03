@@ -23,6 +23,7 @@ from collections.abc import Mapping
 from pydantic import BaseModel, ConfigDict
 
 from reproducer.domain.evidence import Evidence, make_evidence
+from reproducer.domain.pyparse import parse_python
 
 TV_DATASETS = "torchvision.datasets"
 DATASET_CALLS_SUFFIX = "#dataset_calls"
@@ -120,7 +121,7 @@ def find_dataset_calls(texts: Mapping[str, str]) -> DatasetCallScan:
     unparsed: list[str] = []
     for path in sorted(texts):
         try:
-            tree = ast.parse(texts[path], filename=path)
+            tree, _ = parse_python(texts[path], filename=path)
         except (SyntaxError, ValueError, RecursionError, MemoryError):
             unparsed.append(path)
             continue

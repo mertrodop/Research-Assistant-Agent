@@ -23,6 +23,8 @@ from collections.abc import Mapping
 
 from pydantic import BaseModel, ConfigDict
 
+from reproducer.domain.pyparse import parse_python
+
 
 class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -113,7 +115,7 @@ def third_party_imports(
 
     def parse(path: str, text: str) -> ast.AST | None:
         try:
-            return ast.parse(text, filename=path)
+            return parse_python(text, filename=path)[0]
         except (SyntaxError, ValueError):
             unparsed.append(path)
             return None
@@ -169,7 +171,7 @@ def local_import_modules(entry_path: str, entry_text: str, repo_paths: set[str])
     repo module file/package. Local = top-level name is a repo-root or entrypoint-dir .py file
     or directory. Unparsable entrypoint -> (). Source order, deduplicated."""
     try:
-        tree = ast.parse(entry_text, filename=entry_path)
+        tree, _ = parse_python(entry_text, filename=entry_path)
     except (SyntaxError, ValueError):
         return ()
     here = posixpath.dirname(entry_path)

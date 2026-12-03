@@ -5,7 +5,6 @@ Pure Pydantic v2 models. No file, network or subprocess IO.
 
 from __future__ import annotations
 
-import ast
 import re
 from collections import Counter
 from collections.abc import Mapping, Set
@@ -24,6 +23,7 @@ from reproducer.domain.patching import (
     unified_diff,
     value_literals,
 )
+from reproducer.domain.pyparse import parse_python
 
 
 class _Frozen(BaseModel):
@@ -961,11 +961,11 @@ class CriticPatch(_Frozen):
                 f"patch changes {changed} lines (removed + added) > {CRITIC_MAX_CHANGED_LINES}"
             )
         try:
-            after_tree = ast.parse(after)
+            after_tree, _ = parse_python(after)
         except SyntaxError as e:
             raise ValueError(f"patched file does not parse: line {e.lineno}: {e.msg}") from None
         try:
-            before_lits = value_literals(ast.parse(text))
+            before_lits = value_literals(parse_python(text)[0])
         except SyntaxError:
             before_lits = None  # cannot compare: fail closed below
         if before_lits is None:
