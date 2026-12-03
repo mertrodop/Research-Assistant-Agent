@@ -15,7 +15,7 @@
     {
       "name": "toy_critic",
       "spec": "evals/toy_critic/spec.json",
-      "out": "runs/toy_critic",
+      "out": "runs/toy_critic_react2",
       "note": "SYNTHETIC KeyError repo exercising smoke crash -> ReAct critic -> approval gate"
     },
     {

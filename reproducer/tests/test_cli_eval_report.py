@@ -91,7 +91,7 @@ def test_eval_report_bad_manifest(tmp_path: Path) -> None:
 def test_manifest_cases_and_synthetic_toy_critic_spec() -> None:
     root = Path(__file__).resolve().parents[1]
     cases = {c["name"]: c for c in load_manifest(root / "evals" / "manifest.json")}
-    assert cases["toy_critic"]["out"] == "runs/toy_critic"
+    assert cases["toy_critic"]["out"] == "runs/toy_critic_react2"
     spec_path = root / cases["toy_critic"]["spec"]
     spec = ReproSpec.model_validate_json(spec_path.read_text())
     assert [c.claim_id for c in spec.claims] == ["toyC_err"]

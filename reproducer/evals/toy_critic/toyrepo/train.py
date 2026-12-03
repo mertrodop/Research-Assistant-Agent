@@ -1,9 +1,7 @@
 """SYNTHETIC toy "evaluation" script for the reproducer's critic demo and tests.
 
 Not a real model: the accuracy is computed on a fixed 4-sample batch (CPU only, no data,
-finishes in about a second). Built-in bug: utils/metrics.py was refactored to the v2 key
-names (num_correct / num_seen), this script still reads the old ones -> KeyError: 'correct'.
-The fix needs the helper's code, which is not in the failing file.
+finishes in about a second).
 """
 
 import argparse
