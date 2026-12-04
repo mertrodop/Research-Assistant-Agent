@@ -12,11 +12,11 @@ from pathlib import Path
 
 import pytest
 
-from reproducer.domain.smoke_plan import BudgetArg
+from reproducer.domain.smoke_plan import TIME_BOX_S, BudgetArg
 from reproducer.graph.nodes.smoke import PROBE_OK, SmokeInputs, run_smoke
 from reproducer.providers.docker_runner import RunResult, build_image
 
-EPOCHS = (BudgetArg(option_strings=("--epochs",), dest="epochs"),)
+EPOCHS = (BudgetArg(option_strings=("--epochs",), dest="epochs", type="int"),)
 OK_PROBE = ("python", "-c", f"print({PROBE_OK!r})")
 
 
@@ -53,10 +53,12 @@ class FakeRunner:
     def __init__(self, outcomes: dict[str, tuple[int | None, str, bool]]) -> None:
         self.outcomes = outcomes  # stage -> (exit, log, timed_out)
         self.calls: list[tuple[str, list[str], list[str]]] = []
+        self.timeouts: list[float] = []
 
     def __call__(self, image, cmd, *, workdir, log_path, name, **kw):  # type: ignore[no-untyped-def]
         stage = name.rsplit("-", 1)[1]
         self.calls.append((stage, cmd, sorted(p.name for p in Path(workdir).iterdir())))
+        self.timeouts.append(kw["timeout_s"])
         code, log, timed_out = self.outcomes[stage]
         Path(log_path).write_text(log)
         return RunResult(
@@ -110,6 +112,46 @@ def test_run_command_and_details(tmp_path: Path) -> None:
         {"dest": "epochs", "option": "--epochs", "value": "1", "previous": None}
     ]
     assert d["traceback"] is None and d["progress_seen"] is True and d["attempt"] == 1
+    assert d["budget"] == {"mode": "epoch_override", "time_box_s": None}
+    assert runner.timeouts[2] == 30.0  # the normal smoke timeout
+
+
+def test_no_epoch_flag_runs_time_boxed_and_passes_on_progress(tmp_path: Path) -> None:
+    """No epoch/step argument: the run is limited to TIME_BOX_S; killed by it with epoch
+    progress and no traceback -> passed_progress, s/epoch from the epoch markers."""
+    log = "".join(f"Epoch: {k}\n step 1/391\n" for k in range(3))
+    runner = FakeRunner(
+        {
+            "probe": (0, PROBE_OK, False),
+            "imports": (0, "REPRODUCER_IMPORTS {}", False),
+            "run": (None, log, True),
+        }
+    )
+    inp = _inputs(tmp_path, _repo(tmp_path, "x = 1\n"), arguments=(), timeout_s=1200.0)
+    res = run_smoke(inp, runner=runner)
+    assert runner.calls[2][1] == ["python", "train.py", "--lr", "0.1"]
+    assert runner.timeouts[2] == TIME_BOX_S
+    assert (res.signal, res.passed, res.timed_out) == ("passed_progress", True, True)
+    assert res.timing.method == "markers" and res.timing.sec_per_epoch is not None
+    d = res.details(attempt=1, log_ref="smoke/x/run.log", image="img:tag")
+    assert d["budget"] == {"mode": "time_boxed", "time_box_s": TIME_BOX_S}
+
+
+def test_epoch_override_killed_by_timeout_without_boundary_has_no_timing(
+    tmp_path: Path,
+) -> None:
+    """The mixup failure shape: killed by the timeout. Without an epoch boundary it never
+    yields a timing (preflight cannot estimate from it)."""
+    runner = FakeRunner(
+        {
+            "probe": (0, PROBE_OK, False),
+            "imports": (0, "REPRODUCER_IMPORTS {}", False),
+            "run": (None, " 50%|#  | 5/10 [00:05<00:05, 1.0it/s]\r", True),
+        }
+    )
+    res = run_smoke(_inputs(tmp_path, _repo(tmp_path, "x = 1\n")), runner=runner)
+    assert (res.signal, res.passed) == ("passed_progress", True)
+    assert res.timing.sec_per_epoch is None and res.timing.method == "none"
 
 
 # --- docker: the real smoke path -----------------------------------------------------------

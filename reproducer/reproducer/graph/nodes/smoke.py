@@ -47,6 +47,7 @@ from reproducer.domain.metric_resolve import feeding_line_texts
 from reproducer.domain.patching import diff_sha256, error_signature
 from reproducer.domain.smoke_plan import (
     PASSING_SIGNALS,
+    TIME_BOX_S,
     BudgetArg,
     Override,
     Signal,
@@ -171,6 +172,7 @@ class SmokeResult:
     run_dir: Path
     stage_logs: dict[str, Path]
     patches_applied: tuple[str, ...] = ()  # patch ids (sha256 of each diff), in order
+    time_box_s: float | None = None  # the run's limit when plan.mode == "time_boxed"
 
     def details(
         self, *, attempt: int, log_ref: str, image: str, input_digest: str | None = None
@@ -182,6 +184,7 @@ class SmokeResult:
             "stage": self.stage,
             "command": self.plan.command,
             "overrides": [o.model_dump(mode="json") for o in self.plan.overrides],
+            "budget": {"mode": self.plan.mode, "time_box_s": self.time_box_s},
             "duration_s": round(self.duration_s, 1),
             "sec_per_epoch": self.timing.sec_per_epoch,
             "timing": {
@@ -266,10 +269,14 @@ def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResul
         tb = parse_last_traceback(text, None if res.timed_out else res.exit_code)
         return early("imports", "import_error", res, tb)
 
-    # 3. the repo run
+    # 3. the repo run (no epoch / step budget argument: time-boxed)
+    time_box = min(TIME_BOX_S, inp.timeout_s) if plan.mode == "time_boxed" else None
     work = prepare_workdir(inp.clone_dir, inp.patches, run_dir / "run-work", inp.prep_dirs)
     start = time.monotonic()
-    res = container("run", plan.argv, work, inp.timeout_s, data_mounts=inp.data_mounts)
+    res = container(
+        "run", plan.argv, work, time_box if time_box is not None else inp.timeout_s,
+        data_mounts=inp.data_mounts,
+    )  # fmt: skip
     duration = res.duration_s or (time.monotonic() - start)
     text = _read(logs["run"])
     tb = parse_last_traceback(text, None if res.timed_out else res.exit_code)
@@ -282,8 +289,9 @@ def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResul
         traceback=tb,
     )
     timing = estimate_timing(
-        text, overrides=plan.overrides, exit_code=res.exit_code, duration_s=duration
-    )
+        text, mode=plan.mode, exit_code=res.exit_code, duration_s=duration,
+        timed_out=res.timed_out,
+    )  # fmt: skip
     return SmokeResult(
         passed=signal in PASSING_SIGNALS,
         signal=signal,
@@ -300,6 +308,7 @@ def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResul
         run_dir=run_dir,
         stage_logs=dict(logs),
         patches_applied=patch_ids,
+        time_box_s=time_box,
     )
 
 
@@ -568,7 +577,7 @@ def entrypoint_arguments(
             if isinstance(result, Mapping) and "arguments" in result:
                 return tuple(
                     BudgetArg.model_validate(
-                        {k: a[k] for k in ("option_strings", "dest", "action")}
+                        {k: a[k] for k in ("option_strings", "dest", "action", "type") if k in a}
                     )
                     for a in result["arguments"]
                 )
@@ -576,7 +585,13 @@ def entrypoint_arguments(
     if not scan.candidates:
         return ()
     return tuple(
-        BudgetArg(option_strings=a.option_strings, dest=a.dest, action=a.action, default=a.default)
+        BudgetArg(
+            option_strings=a.option_strings,
+            dest=a.dest,
+            action=a.action,
+            default=a.default,
+            type=a.type,
+        )  # fmt: skip
         for a in scan.candidates[0].arguments
     )
 

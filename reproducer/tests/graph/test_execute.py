@@ -73,6 +73,28 @@ def test_planned_epochs_from_arg_default_or_none() -> None:
     assert planned_epochs([], bad) is None
 
 
+def test_planned_epochs_finds_epoch_flag_by_name() -> None:
+    mixup = (  # runs/mixup train.py: `--epoch` (dest epoch, type=int, default 200)
+        ArgOption(option_strings=("--lr",), dest="lr", type="float", default=0.1),
+        ArgOption(option_strings=("--epoch",), dest="epoch", type="int", default=200),
+    )
+    assert planned_epochs([], mixup) == 200
+    assert planned_epochs([("--epoch", "30")], mixup) == 30
+    nb = (ArgOption(option_strings=("--nb-epoch",), dest="nb_epoch", type="int", default=5),)
+    assert planned_epochs([], nb) == 5
+    untyped = (ArgOption(option_strings=("--epochs",), dest="epochs", default=200),)
+    assert planned_epochs([], untyped) is None  # not an int argument
+
+
+def test_no_smoke_timing_means_no_run() -> None:
+    """A smoke killed by its timeout before any epoch boundary has sec_per_epoch None: the
+    pre-flight never estimates from it and never decides `run`."""
+    caps = caps_from_env({}, 0.0)
+    assert decide(True, None, caps) == (
+        "skip_cap", "no GPU-hour estimate (no epoch argument or no smoke timing)"
+    )  # fmt: skip
+
+
 def test_estimate_math_cutout_numbers() -> None:
     # Cutout smoke: tqdm 28 s/epoch, 33.3 s wall for the 1-epoch run, 200 epochs
     overhead = eval_overhead_s(

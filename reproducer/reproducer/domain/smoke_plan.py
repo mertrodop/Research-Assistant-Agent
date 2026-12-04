@@ -1,15 +1,20 @@
 """Smoke test logic (pure): command plan, progress / timing detection, pass-fail signal.
 
 - plan_smoke: the verified example command (shlex) plus budget overrides ONLY for argparse
-  arguments whose dest is an epoch budget (-> 1) or a step budget (-> SMOKE_STEPS); an
-  option already in the command gets its value replaced, otherwise it is appended. Nothing
-  else in the command changes. No budget argument -> no overrides (the progress-based stop
-  of the runner bounds the run).
-- progress: tqdm rates ("12.3it/s", "1.5s/it") or a line starting with the literal prefix of
-  a code-found metric line (e.g. "test_acc:").
-- timing: the last tqdm bar with a total -> elapsed + remaining = seconds per bar (an epoch
-  when the epoch budget was overridden); otherwise wall time of an exit-0 run with an epoch
-  override; else unknown.
+  arguments that are an epoch count (epoch_args: named epoch / epochs / num_epochs /
+  n_epochs / max_epochs / nb_epoch / total_epochs by dest or long option, type=int -> 1) or a
+  step budget (dest in STEP_DESTS -> SMOKE_STEPS); an option already in the command gets its
+  value replaced, otherwise it is appended. Nothing else in the command changes. The plan's
+  budget mode records which applied: epoch_override | step_override | time_boxed (no budget
+  argument: the runner bounds the run to TIME_BOX_S and progress without a traceback passes).
+- progress: tqdm rates ("12.3it/s", "1.5s/it"), a line starting with the literal prefix of
+  a code-found metric line (e.g. "test_acc:"), or an epoch boundary (epoch markers such as
+  "Epoch: 3" with at least two distinct indices).
+- timing: a run killed by its timeout gets a timing ONLY if an epoch boundary was observed.
+  time_boxed: (boundaries seen) -> run wall time / epochs covered (errs high: start-up and
+  the partial epoch are included). Otherwise the last tqdm bar with a total -> elapsed +
+  remaining = seconds per bar (an epoch when the epoch budget was overridden); otherwise wall
+  time of an exit-0 run with an epoch override; else unknown.
 - decide_signal: the decision table (see its docstring).
 """
 
@@ -18,16 +23,21 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Iterable, Sequence
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
 from reproducer.domain.traceback_parse import ParsedTraceback
 
-EPOCH_DESTS = frozenset({"epochs", "num_epochs", "n_epochs", "max_epochs"})
+EPOCH_NAMES = frozenset(
+    {"epoch", "epochs", "num_epochs", "n_epochs", "max_epochs", "nb_epoch", "total_epochs"}
+)
 STEP_DESTS = frozenset({"max_steps", "max_iters", "iterations"})
 SMOKE_EPOCHS = 1
 SMOKE_STEPS = 20
+TIME_BOX_S = 180.0  # smoke run limit when the entrypoint has no epoch / step budget argument
+
+BudgetMode = Literal["epoch_override", "step_override", "time_boxed"]
 
 Signal = Literal[
     "passed_exit0",
@@ -52,6 +62,7 @@ class BudgetArg(_Frozen):
     dest: str | None
     action: str | None = None
     default: Any = None  # literal argparse default (None if absent / not a literal)
+    type: str | None = None  # source name of type=, e.g. "int"
 
 
 class Override(_Frozen):
@@ -65,13 +76,46 @@ class SmokePlan(_Frozen):
     argv: tuple[str, ...]
     command: str  # shlex.join(argv)
     overrides: tuple[Override, ...] = ()
+    mode: BudgetMode = "time_boxed"  # which budget bounds the smoke run
 
 
-def _budget_value(dest: str | None) -> str | None:
-    if dest in EPOCH_DESTS:
-        return str(SMOKE_EPOCHS)
-    if dest in STEP_DESTS:
-        return str(SMOKE_STEPS)
+class _ArgLike(Protocol):
+    option_strings: Sequence[str]
+    dest: str | None
+    action: str | None
+    type: str | None
+
+
+def _arg_names(arg: _ArgLike) -> set[str]:
+    """dest and long option names, normalized: '--num-epochs' -> 'num_epochs'."""
+    names = {
+        o.lstrip("-").replace("-", "_").lower() for o in arg.option_strings if o.startswith("--")
+    }
+    if arg.dest:
+        names.add(arg.dest.lower())
+    return names
+
+
+def is_epoch_arg(arg: _ArgLike) -> bool:
+    """An optional int argument named like an epoch count (EPOCH_NAMES, by dest or option)."""
+    return (
+        arg.type == "int"
+        and arg.action in (None, "store")
+        and any(o.startswith("-") for o in arg.option_strings)
+        and bool(_arg_names(arg) & EPOCH_NAMES)
+    )
+
+
+def epoch_args(args: Iterable[_ArgLike]) -> list[Any]:
+    """The epoch-count arguments of an argparse spec, in spec order."""
+    return [a for a in args if is_epoch_arg(a)]
+
+
+def _budget_value(arg: BudgetArg) -> tuple[str, BudgetMode] | None:
+    if is_epoch_arg(arg):
+        return str(SMOKE_EPOCHS), "epoch_override"
+    if arg.dest in STEP_DESTS and arg.action in (None, "store"):
+        return str(SMOKE_STEPS), "step_override"
     return None
 
 
@@ -104,10 +148,12 @@ def plan_smoke(
     if not argv:
         raise ValueError("empty example command")
     overrides: list[Override] = []
+    modes: set[BudgetMode] = set()
     for arg in arguments:
-        value = _budget_value(arg.dest)
-        if value is None or arg.action not in (None, "store"):
+        budget = _budget_value(arg)
+        if budget is None:
             continue
+        value, mode = budget
         options = [o for o in arg.option_strings if o.startswith("-")]
         if not options:
             continue  # positional budget: never rewritten
@@ -115,10 +161,20 @@ def plan_smoke(
         option, previous = _set_option(argv, options, option, value)
         assert arg.dest is not None
         overrides.append(Override(dest=arg.dest, option=option, value=value, previous=previous))
+        modes.add(mode)
     for fix in fixes:
         option, previous = _set_option(argv, (fix.option,), fix.option, fix.value)
         overrides.append(fix.model_copy(update={"option": option, "previous": previous}))
-    return SmokePlan(argv=tuple(argv), command=shlex.join(argv), overrides=tuple(overrides))
+    plan_mode: BudgetMode = (
+        "epoch_override"
+        if "epoch_override" in modes
+        else "step_override"
+        if "step_override" in modes
+        else "time_boxed"
+    )
+    return SmokePlan(
+        argv=tuple(argv), command=shlex.join(argv), overrides=tuple(overrides), mode=plan_mode
+    )
 
 
 # --- progress / timing -----------------------------------------------------------------------
@@ -150,7 +206,28 @@ def _lines(log_text: str) -> list[str]:
     return log_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
 
+# a line that starts with an epoch marker: "Epoch: 3", "epoch 3/200", "==> Epoch [3/200]"
+_EPOCH_MARK_RE = re.compile(r"^[^A-Za-z0-9]*epoch\b[^A-Za-z0-9]*?(?P<k>\d+)", re.IGNORECASE)
+
+
+def epoch_indices(log_text: str) -> list[int]:
+    """Distinct epoch indices of the log's epoch-marker lines, in first-seen order."""
+    seen: dict[int, None] = {}
+    for line in _lines(log_text):
+        m = _EPOCH_MARK_RE.match(line)
+        if m:
+            seen.setdefault(int(m["k"]), None)
+    return list(seen)
+
+
+def epoch_boundaries(log_text: str) -> int:
+    """Epoch boundaries observed: distinct epoch markers - 1 (a new epoch started)."""
+    return max(0, len(epoch_indices(log_text)) - 1)
+
+
 def progress_seen(log_text: str, prefixes: Sequence[str] = ()) -> bool:
+    if epoch_boundaries(log_text) > 0:
+        return True
     for line in _lines(log_text):
         if _RATE_RE.search(line):
             return True
@@ -169,15 +246,41 @@ def _seconds(clock: str) -> int:
 
 class Timing(_Frozen):
     sec_per_epoch: float | None
-    method: Literal["tqdm", "wall", "none"]
+    method: Literal["tqdm", "wall", "markers", "none"]
     confidence: Literal["medium", "low", "none"]
     detail: str = ""
 
 
 def estimate_timing(
-    log_text: str, *, overrides: Sequence[Override], exit_code: int | None, duration_s: float
+    log_text: str,
+    *,
+    mode: BudgetMode,
+    exit_code: int | None,
+    duration_s: float,
+    timed_out: bool = False,
 ) -> Timing:
-    epoch_override = any(o.dest in EPOCH_DESTS for o in overrides)
+    """See the module docstring. A timed-out run without an epoch boundary has no timing."""
+    epoch_override = mode == "epoch_override"
+    boundaries = epoch_boundaries(log_text)
+    if timed_out and boundaries == 0:
+        return Timing(
+            sec_per_epoch=None,
+            method="none",
+            confidence="none",
+            detail="killed by its timeout before any epoch boundary",
+        )
+    if mode == "time_boxed" and boundaries > 0:
+        # epochs covered: all markers on a clean exit, else the completed ones (the last is
+        # partial); wall time includes start-up and the partial epoch, so this errs high
+        n_marks = boundaries + 1
+        covered = n_marks if exit_code == 0 and not timed_out else boundaries
+        return Timing(
+            sec_per_epoch=round(duration_s / covered, 1),
+            method="markers",
+            confidence="low",
+            detail=f"wall {duration_s:.1f}s / {covered} epoch(s) from {n_marks} epoch markers "
+            "(time-boxed; includes start-up)",
+        )
     last = None
     for line in _lines(log_text):
         for m in _TQDM_BAR_RE.finditer(line):

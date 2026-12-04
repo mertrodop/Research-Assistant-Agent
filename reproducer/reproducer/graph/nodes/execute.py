@@ -6,7 +6,8 @@ Per current plan (orchestrator.load_current_plans; mapping order):
      COMPLETED run_result (exit 0 and the claim metric present and finite) is skipped; an
      incomplete one (crashed / killed / no metric) is re-run from scratch (no resume).
   1. pre-flight: the smoke loop (graph/nodes/smoke.py) on the PLAN's rendered command with the
-     budget overrides (epochs -> 1); failures go through the usual classify -> known fix /
+     budget overrides (the int epoch-count argument -> 1, smoke_plan.epoch_args; none ->
+     a time-boxed smoke); failures go through the usual classify -> known fix /
      critic routing, bounded by the caps counted from stored evidence. A stored PASSED smoke
      with the same smoke input digest (same image, fix state, patches and command) is reused.
      Estimate: gpu_hours = (sec_per_epoch * planned_epochs + eval_overhead) / 3600 with
@@ -87,7 +88,7 @@ from reproducer.domain.run_plan import (
     metric_direction,
     parse_metric_line,
 )
-from reproducer.domain.smoke_plan import EPOCH_DESTS, plan_smoke
+from reproducer.domain.smoke_plan import epoch_args, plan_smoke
 from reproducer.domain.unknowns import Assumption, UnknownState, fold_unknowns
 from reproducer.graph.nodes.diagnose import CurveSpec, record_run_curve, wants_curve
 from reproducer.graph.nodes.orchestrator import PlannedClaim, load_current_plans
@@ -132,7 +133,7 @@ def planned_epochs(args: Iterable[tuple[str, str | None]], spec: Sequence[ArgOpt
     """The effective epoch budget: the plan's epoch argument, else its argparse default; None
     if the script has no epoch argument or its value is not an int."""
     spec = tuple(spec)
-    opt = next((a for a in spec if a.dest in EPOCH_DESTS and a.takes_value), None)
+    opt = next((a for a in epoch_args(spec) if a.takes_value), None)
     if opt is None:
         return None
     value: Any = opt.default
