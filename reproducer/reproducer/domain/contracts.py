@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import shlex
 from collections import Counter
-from collections.abc import Mapping, Set
+from collections.abc import Mapping, Sequence, Set
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
@@ -1195,16 +1195,46 @@ class MetricMap(_Frozen):
         return self
 
 
+def _namespace_check(
+    ca: ClaimFlag, opt: ArgOption, names: Mapping[str, str], claim_text: Sequence[str]
+) -> str | None:
+    """None if ca.value is one of the code-derived names AND no other name the claim also
+    names is more specific (contains it); else the error."""
+    flag = opt.option_strings[0]
+    if ca.value not in names:
+        named = sorted(n for n in names if any(appears_in(n, t) for t in claim_text))
+        return (
+            f"claim_args: {ca.flag} {ca.value!r} is not a name the repo module defines "
+            f"({flag} is a key into it; names the claim names: {named or 'none'})"
+        )
+    v = normalize_token(ca.value)
+    wider = sorted(
+        n for n in names
+        if n != ca.value and v in normalize_token(n)
+        and any(appears_in(n, t) for t in claim_text)
+    )  # fmt: skip
+    if wider:
+        return (
+            f"claim_args: {ca.flag} {ca.value!r}: the claim names the more specific "
+            f"choice(s) {wider}"
+        )
+    return None
+
+
 class ClaimMap(_Frozen):
     """Checks (context): known claim_id; each claim_args flag is a value-taking argparse option,
     set once, its value named by the claim (appears_in its setting, dataset or quote) and
     grounded: one of the option's choices, or, for an option without choices, passed with
     that same value by a verified example command of the entrypoint (context
     "verified_commands": (#commands evidence id, line) pairs; code then runs that command, so
-    it is the citation); setup names are paper setup fields, each once; flags are
-    value-taking options and a stated paper value parses with the flag's type and choices; the
-    quoted metric line is one line of the cited evidence and the conversion is allowed from it;
-    the scale citation matches the conversion."""
+    it is the citation), or, for an option without choices that no verified command sets and
+    whose value the entrypoint uses as a key into a repo module (context "namespace_choices":
+    dest -> {name: "path:line definition"}, domain/namespace_choices.py), one of the names
+    that module defines, and no more specific name the claim also names; setup names are
+    paper setup fields, each once; flags are value-taking options and a stated paper value
+    parses with the flag's type and choices; the quoted metric line is one line of the cited
+    evidence and the conversion is allowed from it; the scale citation matches the
+    conversion."""
 
     claim_id: str
     claim_args: tuple[ClaimFlag, ...] = Field(min_length=1)
@@ -1245,25 +1275,32 @@ class ClaimMap(_Frozen):
             if opt.choices is None:
                 commands = ctx.get("verified_commands", ())
                 passed = [v for _, line in commands for v in command_values(line, opt)]
-                if not passed:
+                names = ctx.get("namespace_choices", {}).get(opt.dest)
+                if not passed and names:
+                    why = _namespace_check(ca, opt, names, claim_text)
+                    if why is not None:
+                        errors.append(why)
+                        continue
+                elif not passed:
                     errors.append(
                         f"claim_args: {opt.option_strings[0]} has no argparse choices and no "
                         "verified command sets it"
                     )
                     continue
-                grounded = False
-                for v in passed:
-                    try:
-                        grounded |= parse_arg_value(opt, v) == wanted
-                    except ValueError:
+                else:
+                    grounded = False
+                    for v in passed:
+                        try:
+                            grounded |= parse_arg_value(opt, v) == wanted
+                        except ValueError:
+                            continue
+                    if not grounded:
+                        errors.append(
+                            f"claim_args: {ca.flag} {ca.value!r} is not passed by a verified "
+                            f"command ({opt.option_strings[0]} has no argparse choices; "
+                            f"verified values: {sorted(set(passed))})"
+                        )
                         continue
-                if not grounded:
-                    errors.append(
-                        f"claim_args: {ca.flag} {ca.value!r} is not passed by a verified command "
-                        f"({opt.option_strings[0]} has no argparse choices; verified values: "
-                        f"{sorted(set(passed))})"
-                    )
-                    continue
             if not any(appears_in(ca.value, t) for t in claim_text):
                 errors.append(
                     f"claim_args: {ca.flag} {ca.value!r} is not named by the claim's setting, "

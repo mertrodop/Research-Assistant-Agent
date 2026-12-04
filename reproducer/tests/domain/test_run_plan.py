@@ -210,7 +210,8 @@ def test_build_run_plan_sources(
     paper_setup: list[Evidence],
 ) -> None:
     c10, _, notes10 = _build(cutout_claims[C10], cutout_mappings[C10], cutout_evidence, paper_setup)
-    assert {a.source for a in c10.args} == {"repo"}  # everything consistent with the command
+    # everything consistent with the command; a paper-mapped flag keeps its paper source
+    assert {a.flag: a.source for a in c10.args if a.source != "repo"} == {"--length": "paper"}
     assert {n.field for n in notes10 if n.status == "consistent"} >= {
         "claim:--dataset",
         "cutout_length_cifar10",
@@ -284,7 +285,7 @@ def test_build_run_plan_rejects_disallowed_conversion(
         _build(cutout_claims[C10], mapping, cutout_evidence, paper_setup)
 
 
-def test_render_keeps_interpreter_and_env_prefix(
+def test_render_keeps_interpreter_and_drops_env_prefix(
     cutout_claims: dict[str, ResultClaim],
     cutout_mappings: dict[str, ClaimMapping],
     cutout_evidence: dict[str, Evidence],
@@ -307,9 +308,9 @@ def test_render_keeps_interpreter_and_env_prefix(
         update={"base_command_evidence_id": cmds.evidence_id, "base_command": line}
     )
     plan, _, _ = _build(cutout_claims[C100], mapping, evidence, paper_setup)
-    assert plan.base_command == line
-    assert shlex.join(render_command(plan, CUTOUT_ARGS)) == (
-        "CUDA_VISIBLE_DEVICES=0 python3 -u train.py --dataset cifar100 --cutout --length 8"
+    assert plan.base_command == line  # the plan keeps the verified line as written
+    assert shlex.join(render_command(plan, CUTOUT_ARGS)) == (  # the sandbox picks the GPU
+        "python3 -u train.py --dataset cifar100 --cutout --length 8"
     )
     # the line must belong to the cited evidence
     wrong = mapping.model_copy(

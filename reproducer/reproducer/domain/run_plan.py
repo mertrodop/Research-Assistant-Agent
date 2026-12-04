@@ -165,6 +165,28 @@ def format_arg_names(line: str) -> list[str | None] | None:
     return None if exprs is None else [_value_name(e) for e in exprs]
 
 
+def placeholder_labels(line: str) -> list[str | None]:
+    """Per placeholder of the line's first string literal: the last word of the literal text
+    between it and the previous placeholder ('Loss: %.3f | Acc: %.3f%% (%d/%d)' -> Loss, Acc,
+    None, None); ValueError if the line has no literal."""
+    prefix, body, after = _string_literal(line)
+    pieces = (
+        _brace_pieces(body)
+        if "f" in prefix or re.match(r"\s*\.format\s*\(", after)
+        else _percent_pieces(body)
+    )
+    out: list[str | None] = []
+    text = ""
+    for piece in pieces:
+        if piece is None:
+            words = _NAME_RE.findall(text)
+            out.append(words[-1] if words else None)
+            text = ""
+        else:
+            text += piece
+    return out
+
+
 def placeholder_count(line: str) -> int:
     """Placeholders of the line's first string literal (0 if none; ValueError if no literal).
     A two-line metric has one value."""
@@ -187,6 +209,10 @@ def metric_value_index(line: str, metric: str, unit: str | None) -> int | None:
     names = format_arg_names(line) if n > 1 else None
     if names is None or len(names) != n:
         return None
+    # a value without a name of its own (`100.*correct/total`) is known by the literal's
+    # label in front of its placeholder ('Acc: %.3f%%' -> Acc)
+    labels = placeholder_labels(line)
+    names = [nm or (labels[i] if i < len(labels) else None) for i, nm in enumerate(names)]
     hits = [i for i, nm in enumerate(names) if nm and allowed_conversions(nm, metric, unit)]
     return hits[0] if len(hits) == 1 else None
 
@@ -526,6 +552,17 @@ _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=\S*$")
 _PYTHONS = frozenset({"python", "python3"})
 
 
+_ENV_PREFIX_RE = re.compile(r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|[^\s'\"])*\s+)+")
+
+
+def strip_env_prefix(command: str) -> str:
+    """The command without its leading environment assignments (`CUDA_VISIBLE_DEVICES=0
+    python train.py ...` -> `python train.py ...`), stripped. The sandbox sets the run's
+    environment (GPU selection among it), so such a prefix is matched away and not rendered;
+    the verified command evidence keeps the line as written."""
+    return _ENV_PREFIX_RE.sub("", command, count=1).strip()
+
+
 def _result_lines(ev: Evidence, key: str = "line") -> list[Mapping[str, Any]]:
     result = ev.content.get("result")
     if not isinstance(result, list):
@@ -679,7 +716,10 @@ def build_run_plan(
         source: ArgSource,
         evidence_id: str,
         label: str | None = None,
+        attribute: bool = False,
     ) -> None:
+        """attribute: a value equal to the base command's keeps the base command's text but
+        takes this source and evidence (paper setup values stay paper-sourced)."""
         opt = find_option(spec, flag)
         if opt is None:
             raise ValueError(f"{field}: flag {flag!r} is not an argparse option")
@@ -699,6 +739,10 @@ def build_run_plan(
             current = opt.default
             where = f"repo default {opt.default!r}"
         if current is not None and current == new:
+            if attribute and idx is not None:
+                slots[idx] = slots[idx].model_copy(
+                    update={"source": source, "evidence_id": evidence_id}
+                )
             tag = f" ({label})" if label else ""
             notes.append(
                 PlanNote(field=field, status="consistent", detail=f"{value} = {where}{tag}")
@@ -727,7 +771,7 @@ def build_run_plan(
             raise ValueError(f"setup field {sa.setup!r} is not in the paper setup")
         value = ev.content.get("value")
         if value is not None:
-            apply(sa.setup, sa.flag, str(value), "paper", ev.evidence_id)
+            apply(sa.setup, sa.flag, str(value), "paper", ev.evidence_id, attribute=True)
 
     parsed_ev = next(
         (ev for ev in evidence.values() if ev.locator == f"{ep}#parsed"),
@@ -891,9 +935,10 @@ def build_run_plan(
 
 
 def render_command(plan: RunPlan, argparse_spec: Sequence[ArgOption]) -> list[str]:
-    """argv from plan.base_command: its prefix (env assignments, interpreter, script) kept
-    verbatim, then the plan's flags -- the base command's flags at their positions with the
-    plan's values (store_true flags bare), new flags appended. Raises ValueError if the plan's
+    """argv from plan.base_command: its prefix (interpreter and its options, script) kept
+    verbatim (leading env assignments are not rendered: see strip_env_prefix), then the plan's
+    flags -- the base command's flags at their positions with the plan's values (store_true
+    flags bare), new flags appended. Raises ValueError if the plan's
     args do not start with the base command's flags in order."""
     spec = tuple(argparse_spec)
     prefix, base = split_command(plan.base_command, plan.entrypoint, spec)
@@ -908,7 +953,10 @@ def render_command(plan: RunPlan, argparse_spec: Sequence[ArgOption]) -> list[st
     plan_dests = [dest(a.flag) for a in plan.args]
     if plan_dests[: len(base_dests)] != base_dests:
         raise ValueError("plan args do not start with the base command's flags in order")
-    argv = list(prefix)
+    n_env = 0
+    while n_env < len(prefix) and _ENV_ASSIGN_RE.match(prefix[n_env]):
+        n_env += 1
+    argv = list(prefix[n_env:])
     for a in plan.args:
         opt = find_option(spec, a.flag)
         assert opt is not None

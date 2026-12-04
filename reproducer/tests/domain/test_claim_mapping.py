@@ -181,7 +181,8 @@ def test_valid_mapping_gives_the_s1a_plans_on_the_matching_command(
         assert got[1] == want[1]  # assumptions (seed, eval_checkpoint)
     c100 = mapping.claims[1]
     assert pick_base_command(c100, target)[1] == C100_COMMAND
-    assert {a.source for a in got[0].args} == {"repo"}  # the c100 command already matches
+    # the c100 command already matches; --length is the paper value it passes
+    assert {a.flag: a.source for a in got[0].args if a.source != "repo"} == {"--length": "paper"}
 
 
 def test_base_command_tie_takes_the_first(ctx: dict[str, Any], target: PlanTarget) -> None:

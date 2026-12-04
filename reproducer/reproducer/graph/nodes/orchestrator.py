@@ -31,6 +31,7 @@ Repo code is only read (ast / text), never imported or executed.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import math
 import os
@@ -48,9 +49,14 @@ from reproducer.domain.contracts import (
     ClaimMapping,
     ResultClaim,
     RunPlan,
+    appears_in,
+    command_values,
+    find_option,
     metric_line_of,
     parse_arg_value,
 )
+from reproducer.domain.data_plan import KNOWN_DATASETS, normalize_dataset_name
+from reproducer.domain.data_scan import load_dataset_calls
 from reproducer.domain.env_rules import Deviation
 from reproducer.domain.evidence import Evidence, canonical_json, make_evidence
 from reproducer.domain.grounding import CITATION_MAX_QUOTE_CHARS
@@ -62,6 +68,7 @@ from reproducer.domain.ledger import (
     tolerance_evidence,
 )
 from reproducer.domain.metric_resolve import resolve_metric_value
+from reproducer.domain.namespace_choices import namespace_uses
 from reproducer.domain.run_plan import (
     ClaimArg,
     LessonOverride,
@@ -74,6 +81,7 @@ from reproducer.domain.run_plan import (
     parse_metric_line,
     placeholder_count,
     render_command,
+    strip_env_prefix,
 )
 from reproducer.domain.run_plan import ClaimMapping as PlanMapping
 from reproducer.domain.run_plan import metric_conversions as build_metric_conversions
@@ -168,8 +176,16 @@ def plan_target(evidence: Mapping[str, Evidence]) -> PlanTarget:
             ex = e.get("example") if isinstance(e, Mapping) else None
             if e.get("kind") != "train" or not isinstance(ex, Mapping):
                 continue
-            pair = (str(ex.get("evidence_id")), str(ex.get("quote")))
-            if pair in _command_lines(repo, str(e["path"])):
+            ev_id, quote = str(ex.get("evidence_id")), strip_env_prefix(str(ex.get("quote")))
+            pair = next(
+                (
+                    (i, line)
+                    for i, line in _command_lines(repo, str(e["path"]))
+                    if i == ev_id and strip_env_prefix(line) == quote
+                ),
+                None,
+            )  # an env prefix (VAR=value ...) on either side is ignored; the line is kept
+            if pair is not None:
                 picks.append((str(e["path"]), pair))
     picks += [(path, None) for path in sorted(candidates) if _command_lines(repo, path)]
     inv_id = next(i for i, ev in repo.items() if ev.locator == "inventory")
@@ -361,11 +377,14 @@ def build_orchestrator_context(
         for name, ev in setup.items()
     ]
     metric_lines = []
+    where = enclosing_functions(code)
     for r in _result(metric_ev):
         per = conversions[metric_ev.evidence_id].get(str(r["line"]), {})
         allowed = "; ".join(f"{cid}: {sorted(v) or 'none'}" for cid, v in per.items())
+        fn = where.get(r.get("line_no")) if r.get("path") == target.entrypoint else None
         metric_lines.append(
-            f'- {r.get("path")}:{r.get("line_no")} "{r["line"]}"\n  allowed conversions: '
+            f'- {r.get("path")}:{r.get("line_no")}{f" in {fn}()" if fn else ""} "{r["line"]}"'
+            "\n  allowed conversions: "
             + (allowed or "none (no pattern can be built from this line)")
         )
     tc_text = [
@@ -483,16 +502,30 @@ def orchestrator_give_up(errors: Sequence[str]) -> str | None:
 # --------------------------------------------------------------------------- plans
 
 
-def pick_base_command(cm: ClaimMap, target: PlanTarget) -> tuple[str, str]:
+def pick_base_command(
+    cm: ClaimMap, target: PlanTarget, paper_setup: Mapping[str, Any] | None = None
+) -> tuple[str, str]:
     """The verified command sharing the most claim_args (same argparse dest and parsed value);
-    ties -> the first in target.commands. Commands code cannot parse are skipped."""
+    ties -> the one passing more flags consistent with the paper's setup values (setup_mappings
+    of the claim; the paper value parsed with the flag's type), then the first in
+    target.commands. Commands code cannot parse are skipped."""
     spec = target.argparse_spec
     wanted: dict[str | None, Any] = {}
     for ca in cm.claim_args:
         opt = next((a for a in spec if ca.flag in a.option_strings), None)
         if opt is not None:
             wanted[opt.dest] = parse_arg_value(opt, ca.value)
-    best: tuple[int, tuple[str, str]] | None = None
+    paper: dict[str | None, Any] = {}
+    for m in cm.setup_mappings:
+        opt = find_option(spec, m.flag)
+        value = (paper_setup or {}).get(m.setup_name)
+        if opt is None or not opt.takes_value or value is None:
+            continue
+        try:
+            paper[opt.dest] = parse_arg_value(opt, str(value))
+        except ValueError:
+            continue  # a compound or unparsable paper value is no evidence either way
+    best: tuple[tuple[int, int], tuple[str, str]] | None = None
     for ev_id, line in target.commands:
         try:
             pairs = command_flags(line, target.entrypoint, spec)
@@ -506,7 +539,10 @@ def pick_base_command(cm: ClaimMap, target: PlanTarget) -> tuple[str, str]:
                     have[opt.dest] = parse_arg_value(opt, value)
                 except ValueError:
                     continue
-        score = sum(1 for d, v in wanted.items() if d in have and have[d] == v)
+        score = (
+            sum(1 for d, v in wanted.items() if d in have and have[d] == v),
+            sum(1 for d, v in paper.items() if d in have and have[d] == v),
+        )
         if best is None or score > best[0]:
             best = (score, (ev_id, line))
     if best is None:
@@ -518,7 +554,7 @@ def to_plan_mapping(cm: ClaimMap, target: PlanTarget, context: Mapping[str, Any]
     """The validated LLM mapping of one claim as build_run_plan's input: the base command
     picked by code (pick_base_command), the metric line the mapping quotes."""
     ref = cm.metric.metric_line_ref
-    ev_id, line = pick_base_command(cm, target)
+    ev_id, line = pick_base_command(cm, target, context.get("paper_setup"))
     metric_line = metric_line_of(context["texts"][ref], cm.metric.metric_line_quote.quote)
     claim = context["claims"][cm.claim_id]
     return PlanMapping(
@@ -550,7 +586,8 @@ def input_digest(
     )
     facts = {f["evidence_id"] for per in context.get("scale_facts", {}).values()
              for f in per.values()}  # fmt: skip
-    used = sorted({*target.used_ids, *context["texts"], *facts})
+    ns = {context["namespace_evidence_id"]} if context.get("namespace_evidence_id") else set()
+    used = sorted({*target.used_ids, *context["texts"], *facts, *ns})
     payload = canonical_json({"paper": paper, "source": target.source, "evidence_ids": used})
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -719,6 +756,44 @@ class OrchestratorOutcome:
     plan_digest: str = ""  # stored on the run plans (input digest + resolved unknowns)
 
 
+def dataset_unreachable(
+    claim: ResultClaim, cm: ClaimMap, evidence: Mapping[str, Evidence], source: str
+) -> str | None:
+    """Why the claim's dataset cannot be what the planned run loads, else None: a registry
+    dataset that no claim_args value selects (none names it) and that no scanned dataset call
+    of the repo loads (e.g. a CIFAR-100 claim on a script that only builds CIFAR10). No
+    registry entry or no scan: nothing to check against (None)."""
+    entry = KNOWN_DATASETS.get(normalize_dataset_name(claim.dataset))
+    if entry is None or any(appears_in(ca.value, claim.dataset) for ca in cm.claim_args):
+        return None
+    scan = load_dataset_calls(evidence, source)
+    if scan is None or not scan.calls or any(c.cls == entry.cls for c in scan.calls):
+        return None
+    loaded = sorted({f"{c.cls} ({c.path}:{c.line})" for c in scan.calls})
+    return (
+        f"dataset {claim.dataset!r} ({entry.cls}) is not loaded by the repo: no claim flag "
+        f"selects it and the scanned dataset calls load only {', '.join(loaded)}"
+    )
+
+
+def namespace_notes(
+    cm: ClaimMap, target: PlanTarget, context: Mapping[str, Any]
+) -> tuple[PlanNote, ...]:
+    """A note per claim arg grounded by code-derived namespace choices, citing the definition."""
+    choices = context.get("namespace_choices", {})
+    out = []
+    for ca in cm.claim_args:
+        opt = find_option(target.argparse_spec, ca.flag)
+        names = choices.get(opt.dest) if opt is not None else None
+        if names and ca.value in names:
+            out.append(PlanNote(
+                field=f"grounding:{ca.flag}", status="consistent",
+                detail=f"{ca.value} is defined at {names[ca.value]} (a name of the module "
+                f"{target.entrypoint} indexes with {ca.flag})",
+            ))  # fmt: skip
+    return tuple(out)
+
+
 def plan_claims(
     mapping: ClaimMapping,
     mapping_evidence: Evidence,
@@ -741,6 +816,10 @@ def plan_claims(
     errors: list[str] = []
     for cm in mapping.claims:
         claim, claim_ev = claims[cm.claim_id]
+        unreachable = dataset_unreachable(claim, cm, evidence, target.source)
+        if unreachable is not None:
+            errors.append(f"{cm.claim_id}: {unreachable}")
+            continue
         try:
             plan, assumptions, notes = build_run_plan(
                 claim,
@@ -757,7 +836,8 @@ def plan_claims(
             errors.append(f"{cm.claim_id}: {e}")
             continue
         noted = {n.field for n in notes}
-        all_notes = (*notes, *(n for n in check_notes if n.field not in noted))
+        grounding = namespace_notes(cm, target, context)
+        all_notes = (*notes, *(n for n in check_notes if n.field not in noted), *grounding)
         inferred = (
             bool(devs)
             or bool(plan.depends_on_unknowns)
@@ -782,8 +862,11 @@ def plan_claims(
             },
             confidence="derived",
             authority="rule",
-            links=(mapping_evidence.evidence_id, claim_ev.evidence_id, tol.evidence_id),
-        )
+            links=(
+                mapping_evidence.evidence_id, claim_ev.evidence_id, tol.evidence_id,
+                *([context["namespace_evidence_id"]] if grounding else []),
+            ),
+        )  # fmt: skip
         planned.append(
             PlannedClaim(
                 claim=claim,
@@ -824,6 +907,15 @@ def _prepare(
             for line, per in facts.items()
         }  # fmt: skip
         prompt += scale_facts_prompt(context["scale_facts"])
+    ns_ev = namespace_evidence(evidence, target, repo_dir)
+    if ns_ev is not None:
+        evidence = {**evidence, ns_ev.evidence_id: ns_ev}
+        context["namespace_evidence_id"] = ns_ev.evidence_id
+        context["namespace_choices"] = {
+            u["dest"]: {d["name"]: f"{d['path']}:{d['line']} {d['quote']}" for d in u["names"]}
+            for u in _result(ns_ev)
+        }
+        prompt += namespace_prompt(ns_ev, target)
     claims = context["claims"]
     context["running_best"] = running_bests(evidence, target, claims, repo_dir)
     printed = smoke_printed(evidence, target, claims, run_dir)
@@ -1037,6 +1129,85 @@ def metric_lines_prompt(printed: Mapping[str, Any] | None) -> str:
     return "\n".join(out)
 
 
+def enclosing_functions(code: str) -> dict[int, str]:
+    """line -> name of the innermost def containing it (entrypoint code)."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return {}
+    best: dict[int, tuple[int, str]] = {}  # line -> (def line, name): the latest-starting def
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for k in range(node.lineno, (node.end_lineno or node.lineno) + 1):
+                if k not in best or node.lineno >= best[k][0]:
+                    best[k] = (node.lineno, node.name)
+    return {k: name for k, (_, name) in best.items()}
+
+
+def namespace_flags(target: PlanTarget) -> list[str]:
+    """dests of the value-taking options with no argparse choices that no verified command
+    passes: the only flags namespace choices may ground (choices and verified commands come
+    first)."""
+    out = []
+    for opt in target.argparse_spec:
+        if not opt.option_strings[0].startswith("-") or not opt.takes_value or opt.dest is None:
+            continue
+        if opt.choices is not None:
+            continue
+        if any(command_values(line, opt) for _, line in target.commands):
+            continue
+        out.append(opt.dest)
+    return out
+
+
+def namespace_evidence(
+    evidence: Mapping[str, Evidence], target: PlanTarget, repo_dir: Path | None
+) -> Evidence | None:
+    """Derived '<entrypoint>#namespace_choices' evidence (domain/namespace_choices.py) for the
+    namespace_flags the entrypoint uses as a key into a repo module; None if there are none
+    (nothing stored, the input digest unchanged)."""
+    dests = namespace_flags(target)
+    if not dests:
+        return None
+    _, _, repo = repo_evidence(evidence)
+    uses = namespace_uses(_code_reader(repo, repo_dir), target.repo_files, target.entrypoint,
+                          dests)  # fmt: skip
+    uses = [u for u in uses if u.names]
+    if not uses:
+        return None
+    flag_of = {o.dest: o.option_strings[0] for o in target.argparse_spec}
+    result = [
+        {"dest": u.dest, "flag": flag_of.get(u.dest), "module": u.module,
+         "use": {"path": target.entrypoint, "line": u.line, "quote": u.quote},
+         "names": [{"name": d.name, "path": d.path, "line": d.line, "quote": d.quote}
+                   for d in u.names]}
+        for u in uses
+    ]  # fmt: skip
+    code_ev = _observed_code(repo, target.entrypoint)
+    return make_evidence(
+        kind="repo_file",
+        source=target.source,
+        locator=f"{target.entrypoint}#namespace_choices",
+        content={"parser": "namespace_choices", "result": result},
+        confidence="derived",
+        authority="repo",
+        links=(code_ev.evidence_id,) if code_ev is not None else (),
+    )
+
+
+def namespace_prompt(ns_ev: Evidence, target: PlanTarget) -> str:
+    out = ["\n\n## Code-derived choices (a flag value used as a key into a repo module)"]
+    for u in _result(ns_ev):
+        names = ", ".join(d["name"] for d in u["names"])
+        out.append(
+            f"- {u['flag']}: {target.entrypoint}:{u['use']['line']} {u['use']['quote']!r} looks "
+            f"the value up in {u['module']}; its names: {names}. A claim_args value for "
+            f"{u['flag']} must be EXACTLY one of these names and named by the claim (the most "
+            "specific one the claim names); check its definition in that module."
+        )
+    return "\n".join(out)
+
+
 def scale_facts_prompt(facts: Mapping[str, Mapping[str, Mapping[str, str]]]) -> str:
     out = ["\n\n## Metric scale established by code (no citation needed)"]
     for line, per in facts.items():
@@ -1155,6 +1326,8 @@ def run_orchestrator(
     target, tc, evidence, context, prompt, digest = _prepare(evidence, tolerances, repo_dir,
                                                              store.root)  # fmt: skip
     store.append_evidence(tc)
+    if context.get("namespace_evidence_id"):
+        store.append_evidence(evidence[context["namespace_evidence_id"]])
     facts = [ev for ev in evidence.values() if ev.kind == "metric_scale"]
     for fact in facts:  # code-derived / execution-observed scale, before any mapping
         store.append_evidence(fact)

@@ -29,6 +29,7 @@ from reproducer.domain.contracts import EntrypointList, EnvSpec, WorkflowAnalysi
 from reproducer.domain.evidence import Evidence, EvidenceKind, canonical_json, make_evidence
 from reproducer.domain.grounding import CITATION_MAX_QUOTE_CHARS, Citation, normalize_repo_path
 from reproducer.domain.inventory import RepoInventory
+from reproducer.domain.metric_resolve import helper_writer_calls
 from reproducer.domain.pyparse import parse_python
 from reproducer.domain.unknowns import UnknownOpened, unknown_id_for
 from reproducer.graph.eviction import call_with_eviction
@@ -1103,24 +1104,48 @@ _METRIC_WORD_RE = re.compile(r"acc|err|loss|top1|top5|test_|val_|f1|bleu|map", r
 _MAX_METRIC_LINES_SHOWN = 40
 
 
-def find_metric_lines(texts: Mapping[str, str]) -> tuple[MetricLine, ...]:
+def find_metric_lines(
+    texts: Mapping[str, str],
+    read: Callable[[str], str | None] | None = None,
+    repo_files: Iterable[str] = (),
+) -> tuple[MetricLine, ...]:
     """Lines that print/log a metric-like value (pure regex; comments skipped): a call to
     print, tqdm.write, logging.*, *logger.* or *.add_scalar(s) on a line containing
-    acc|err|loss|top1|top5|test_|val_|f1|bleu|map (case-insensitive). Sorted by path."""
+    acc|err|loss|top1|top5|test_|val_|f1|bleu|map (case-insensitive). With `read` (repo file
+    text) also the calls that pass such a formatted metric string to a repo helper writing to
+    stdout (metric_resolve.helper_writer_calls; cited at the call site, the line is the whole
+    call joined into one line). Sorted by path, then line."""
     out: list[MetricLine] = []
+    files = frozenset({*repo_files, *texts})
     for path in sorted(texts):
+        found: dict[int, str] = {}
         for no, raw in enumerate(texts[path].splitlines(), start=1):
             line = raw.strip()
             if line.startswith("#") or not _METRIC_CALL_RE.search(line):
                 continue
             if _METRIC_WORD_RE.search(line):
-                out.append(MetricLine(path=path, line_no=no, line=line))
+                found[no] = line
+        if read is not None:
+
+            def read_here(p: str, path: str = path) -> str | None:
+                return texts[path] if p == path else read(p)
+
+            for call in helper_writer_calls(
+                read_here, files, path, lambda lit: bool(_METRIC_WORD_RE.search(lit))
+            ):
+                found.setdefault(call.line_no, call.line)
+        out += [MetricLine(path=path, line_no=no, line=found[no]) for no in sorted(found)]
     return tuple(out)
 
 
-def metric_line_evidence(evidence: Mapping[str, Evidence]) -> tuple[Evidence, ...]:
+def metric_line_evidence(
+    evidence: Mapping[str, Evidence],
+    read: Callable[[str], str | None] | None = None,
+    repo_files: Iterable[str] = (),
+) -> tuple[Evidence, ...]:
     """Derived '<path>#metric_lines' evidence for every entrypoint candidate whose head is
-    stored (pure), linked to that file's observed evidence."""
+    stored (pure but for `read`: other repo files' text, e.g. from the clone, so a metric
+    written through a repo helper is found), linked to that file's observed evidence."""
     entry_paths = {c.path for c in load_repo_facts(evidence)[1].candidates}
     out: list[Evidence] = []
     for ev in evidence.values():
@@ -1128,7 +1153,7 @@ def metric_line_evidence(evidence: Mapping[str, Evidence]) -> tuple[Evidence, ..
         head = ev.content.get("head")
         if ev.confidence != "observed" or path not in entry_paths or not isinstance(head, str):
             continue
-        lines = find_metric_lines({path: head})
+        lines = find_metric_lines({path: head}, read, repo_files)
         out.append(
             make_evidence(
                 kind="repo_file",

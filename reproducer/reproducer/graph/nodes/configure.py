@@ -215,7 +215,18 @@ def configure(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
             continue
         ev = file_evidence(source, path, text, truncated)
         evidence.setdefault(ev.evidence_id, ev)
-    scans = (*version_evidence(evidence), *metric_line_evidence(evidence))
+
+    def read_repo(path: str) -> str | None:
+        try:
+            return read_text(repo_dir, path)[0]
+        except (ValueError, OSError):
+            return None
+
+    repo_paths = [f.path for f in inv.files if not f.is_symlink]
+    scans = (
+        *version_evidence(evidence),
+        *metric_line_evidence(evidence, read_repo, repo_paths),
+    )
     scans += command_evidence(evidence)
     for ev in scans:
         evidence.setdefault(ev.evidence_id, ev)

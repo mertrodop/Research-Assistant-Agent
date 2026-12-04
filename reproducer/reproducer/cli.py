@@ -446,7 +446,23 @@ def _cmd_subtasks(args: argparse.Namespace) -> int:
             source, evidence = latest_repo_evidence(store)
             facts, scan = load_repo_facts(evidence)
         versions = version_evidence(evidence)
-        metric_lines = metric_line_evidence(evidence)
+        clone = out_dir / "repo"
+
+        def read_clone(path: str) -> str | None:
+            try:
+                return read_text(clone, path)[0]
+            except (ValueError, OSError):
+                return None
+
+        inv_files = next(
+            (ev.content.get("files", []) for ev in evidence.values() if ev.locator == "inventory"),
+            [],
+        )
+        metric_lines = metric_line_evidence(
+            evidence,
+            read_clone if clone.is_dir() else None,
+            [str(f["path"]) for f in inv_files if not f.get("is_symlink")],
+        )
         commands = command_evidence(evidence)
         for ev in (*versions, *metric_lines, *commands):
             store.append_evidence(ev)

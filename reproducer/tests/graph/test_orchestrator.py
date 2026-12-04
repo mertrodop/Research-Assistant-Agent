@@ -199,7 +199,7 @@ def test_plans_both_claims_and_writes_tolerance_first(tmp_path: Path) -> None:
         assert not p.deviations
     c100 = {a.flag: a for a in out.plans[1].plan.args}
     assert out.plans[1].plan.base_command == EXPECTED[C100]  # the matching verified command
-    assert (c100["--length"].value, c100["--length"].source) == ("8", "repo")
+    assert (c100["--length"].value, c100["--length"].source) == ("8", "paper")
 
     kinds = [r["kind"] for r in _lines(store)]
     first_plan = kinds.index("run_plan")
@@ -479,7 +479,7 @@ def test_cli_plan_prints_commands_and_checks(
     out = capsys.readouterr().out
     for cmd in EXPECTED.values():
         assert f"command:      {cmd}" in out
-    assert "--length 8  [repo]" in out and "--dataset cifar100  [repo]" in out
+    assert "--length 8  [paper]" in out and "--dataset cifar100  [repo]" in out
     assert f"base command: {EXPECTED[C100]}" in out
     assert "depends on:   unk:eval_checkpoint, unk:seed" in out
     assert "conversion=accuracy_fraction_to_error_percent" in out

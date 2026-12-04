@@ -25,6 +25,14 @@ and the metric-feeding lines in helper modules (a patch to them is flagged, D203
                         the best value, not the last one.
 A print without a format string (print(best_acc), the value line of a two-line metric) prints
 its one argument.
+
+  helper_writer_calls   metric lines written through a repo helper: a call in the entrypoint
+                        `helper(..., '<metric format>' % (...), ...)` whose function (same
+                        module or one import hop, as above) itself writes to stdout / stderr
+                        (print without file= / with file=sys.stdout|stderr, sys.stdout.write,
+                        sys.stderr.write) in its own body. Cited at the call site; the line
+                        text is the whole call, one physical line per source line joined by a
+                        space (e.g. progress_bar(i, n, 'Loss: %.3f | Acc: %.3f%%' % (l, a))).
 """
 
 from __future__ import annotations
@@ -438,3 +446,108 @@ def feeding_line_texts(
                 have = out.setdefault(p, [])
                 have.extend(x for x in texts if x and x not in have)
     return out
+
+
+# --- metric lines written through a repo helper ---------------------------------------------
+
+
+def _is_std_stream(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr in ("stdout", "stderr")
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "sys"
+    )
+
+
+def writes_stdout(fn: ast.AST) -> bool:
+    """`fn`'s own body (nested defs skipped) writes to stdout / stderr: print (no file=, or
+    file=sys.stdout / sys.stderr), sys.stdout.write, sys.stderr.write."""
+    for node in _walk_scope(fn):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        if isinstance(f, ast.Name) and f.id == "print":
+            dest = next((k.value for k in node.keywords if k.arg == "file"), None)
+            if dest is None or _is_std_stream(dest):
+                return True
+        if isinstance(f, ast.Attribute) and f.attr == "write" and _is_std_stream(f.value):
+            return True
+    return False
+
+
+def format_literal(node: ast.AST) -> str | None:
+    """The literal text of a formatted string expression: `'...' % x`, `'...'.format(...)`,
+    f'...' (its constant parts); None for anything else."""
+    if isinstance(node, ast.JoinedStr):
+        return "".join(
+            v.value for v in node.values if isinstance(v, ast.Constant) and isinstance(v.value, str)
+        )
+    if (
+        isinstance(node, ast.BinOp)
+        and isinstance(node.op, ast.Mod)
+        and isinstance(node.left, ast.Constant)
+        and isinstance(node.left.value, str)
+    ):
+        return node.left.value
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format"
+        and isinstance(node.func.value, ast.Constant)
+        and isinstance(node.func.value.value, str)
+    ):
+        return node.func.value.value
+    return None
+
+
+@dataclass(frozen=True)
+class HelperCall:
+    line_no: int  # first line of the call (the citation)
+    line: str  # the call's source, its physical lines stripped and joined by a space
+    literal: str  # the metric format string passed to the helper
+    helper: str  # "path:line name" of the helper's def
+
+
+def helper_writer_calls(
+    read: Callable[[str], str | None],
+    repo_files: Sequence[str] | frozenset[str],
+    entrypoint: str,
+    is_metric: Callable[[str], bool],
+) -> list[HelperCall]:
+    """Calls in `entrypoint` (module docstring) that pass a formatted string whose literal
+    is_metric to a repo function writing to stdout / stderr, in line order. A call whose
+    joined text does not parse as one expression is skipped (never guessed)."""
+    repo = _Repo(read, frozenset(repo_files))
+    entry = repo.module(entrypoint)
+    if entry is None:
+        return []
+    out: dict[int, HelperCall] = {}
+    for node in ast.walk(entry.tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+            continue
+        if node.func.id == "print" or node.lineno in out:
+            continue
+        literal = next(
+            (lit for a in node.args if (lit := format_literal(a)) is not None and is_metric(lit)),
+            None,
+        )
+        if literal is None:
+            continue
+        hit = repo.function(entry, node.func.id, follow_imports=True)
+        if hit is None or not writes_stdout(hit[1]):
+            continue
+        segment = ast.get_source_segment(entry.text, node)
+        if segment is None:
+            continue
+        line = " ".join(x.strip() for x in segment.splitlines())
+        try:
+            ast.parse(line, mode="eval")
+        except SyntaxError:
+            continue
+        mod, fn = hit
+        out[node.lineno] = HelperCall(
+            line_no=node.lineno, line=line, literal=literal,
+            helper=f"{mod.path}:{fn.lineno} {fn.name}",
+        )  # fmt: skip
+    return [out[k] for k in sorted(out)]
