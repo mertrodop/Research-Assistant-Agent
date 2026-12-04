@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from reproducer.domain.data_plan import (
+    CONTAINER_HOME,
     KNOWN_DATASETS,
     container_root,
     dataset_cache_evidence,
@@ -69,10 +70,60 @@ def test_container_root() -> None:
     assert container_root("./data/cifar") == ("/work/data/cifar", "")
     assert container_root("/datasets/cifar") == ("/datasets/cifar", "")
     assert container_root("../data") == ("/data", "")
-    for bad in (".", "./", "..", "/", "/out", "/out/x", "/tmp", "~/data", "a:b", ""):
+    for bad in (".", "./", "..", "/", "/out", "/out/x", "/tmp", "a:b", "", "home", "/work/home"):
         target, why = container_root(bad)
         assert target is None and why, bad
     assert container_root(None, "non-literal root: x") == (None, "non-literal root: x")
+
+
+def test_container_root_home_relative() -> None:
+    assert CONTAINER_HOME == "/work/home"
+    assert container_root("~/data") == ("/work/home/data", "")
+    assert container_root("~/data/") == ("/work/home/data", "")
+    assert container_root("~/a/../data") == ("/work/home/data", "")
+    for bad in ("~", "~/", "~/.", "~/..", "~/../data", "~/../../etc", "~user/x", "~root"):
+        target, why = container_root(bad)
+        assert target is None and "home-relative" in why, bad
+    for bad in ("$HOME/data", "${DATA}/cifar", "/data/$USER", "~/$X"):
+        target, why = container_root(bad)
+        assert target is None and "environment-variable" in why, bad
+
+
+def test_plan_home_relative_root_mounts_under_home() -> None:
+    calls = [
+        _call("CIFAR10", "~/data", 74),
+        _call("CIFAR10", "~/data", 80),
+        _call("CIFAR10", "~user/x", 90),
+        _call("CIFAR10", "$HOME/data", 91),
+    ]
+    plan = plan_data_mounts(calls, ["cifar10"], "/cache/tv")
+    assert [(m.container, m.host, m.calls) for m in plan.mounts] == [
+        ("/work/home/data", "/cache/tv", ("train.py:74 CIFAR10", "train.py:80 CIFAR10"))
+    ]
+    assert plan.mounts[0].resolved == (
+        "train.py:74 CIFAR10: '~/data' -> /work/home/data (HOME=/work/home)",
+        "train.py:80 CIFAR10: '~/data' -> /work/home/data (HOME=/work/home)",
+    )
+    assert [u.call for u in plan.unresolved] == ["train.py:90 CIFAR10", "train.py:91 CIFAR10"]
+    assert plan_data_mounts(calls[:1], ["cifar10"], "/c").as_data_mounts() == {
+        "/c": "/work/home/data"
+    }
+
+
+def test_dataset_source_home_relative_resolves_and_records() -> None:
+    c10 = _cache("cifar10")
+    mixup = [_call("CIFAR10", "~/data", 74), _call("CIFAR10", "~/data", 80)]
+    d = decide_dataset_source(["CIFAR-10"], mixup, [c10])
+    assert d.resolver == c10.evidence_id and d.reasons == ()
+    assert d.value == (
+        "torchvision:CIFAR10 (official download, checksum-verified); home-relative roots: "
+        "train.py:74 '~/data' -> /work/home/data (HOME=/work/home); "
+        "train.py:80 '~/data' -> /work/home/data (HOME=/work/home)"
+    )
+    d = decide_dataset_source(["CIFAR-10"], [_call("CIFAR10", "~user/x", 3)], [c10])
+    assert d.value is None and "home-relative" in d.reasons[0]
+    d = decide_dataset_source(["CIFAR-10"], [_call("CIFAR10", "$HOME/data", 3)], [c10])
+    assert d.value is None and "environment-variable" in d.reasons[0]
 
 
 def test_plan_relative_absolute_unresolved() -> None:
@@ -93,6 +144,7 @@ def test_plan_relative_absolute_unresolved() -> None:
     ]
     with pytest.raises(ValueError):
         plan.as_data_mounts()  # one host dir, two targets
+    assert all(m.resolved == () for m in plan.mounts)
     single = plan_data_mounts(calls[:2], ["cifar10"], "/cache/tv")
     assert single.as_data_mounts() == {"/cache/tv": "/work/data"}
 

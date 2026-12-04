@@ -4,9 +4,13 @@ Pure domain: no IO. Only datasets in KNOWN_DATASETS can be downloaded, and only 
 trusted script (providers/datasets.py); repo code never downloads anything (it runs with
 --network none). Mount plan rules (repo cwd is /work):
   - relative literal root -> /work/<root> (normalized); absolute literal root -> as is;
-  - a root that is not a str literal, is home-relative, resolves to /work itself, escapes into
-    a reserved path (/, /out, /tmp, /work) or contains ':' / ',' -> NO mount; the call is
-    listed as unresolved and the `dataset_source` Unknown stays open (never guessed).
+  - home-relative root '~/x' -> CONTAINER_HOME/x: every untrusted container runs with
+    HOME=CONTAINER_HOME (docker_runner.run_args), a writable dir inside the per-run copy, so
+    torchvision's expanduser lands there. Only '~/...' that stays strictly below HOME;
+  - a root that is not a str literal, is '~' / '~user/...' / '~/' escaping HOME, uses an
+    environment variable ('$'), resolves to /work itself, escapes into a reserved path
+    (/, /out, /tmp, /work) or contains ':' / ',' -> NO mount; the call is listed as unresolved
+    and the `dataset_source` Unknown stays open (never guessed).
 All mounts are read-only (docker_runner.run_args mounts data dirs :ro).
 """
 
@@ -23,6 +27,9 @@ from reproducer.domain.data_scan import DatasetCall
 from reproducer.domain.evidence import Evidence, make_evidence
 
 WORK = "/work"
+# HOME of every untrusted container (run/smoke/preflight/proof): a dir in the per-run copy,
+# created by the host user (docker_runner.run_container), so it is writable and under /work
+CONTAINER_HOME = WORK + "/home"
 DATASET_SOURCE_UNKNOWN = "dataset_source"
 _RESERVED = ("/", "/out", "/tmp", WORK)
 
@@ -100,6 +107,8 @@ class DataMount(_Frozen):
     container: str
     host: str
     calls: tuple[str, ...]  # "path:line cls" that use this root
+    # how a home-relative root was resolved: "path:line cls: '~/x' -> /work/home/x (HOME=...)"
+    resolved: tuple[str, ...] = ()
 
 
 class UnresolvedRoot(_Frozen):
@@ -124,16 +133,30 @@ def container_root(root: str | None, reason: str | None = None) -> tuple[str | N
         return None, reason or "root unknown"
     if ":" in root or "," in root:
         return None, f"root {root!r} contains ':' or ','"
-    if root.startswith("~"):
-        return None, f"home-relative root {root!r}"
+    if "$" in root:
+        return None, f"environment-variable root {root!r}"
     if not root.strip():
         return None, "empty root"
+    if root.startswith("~"):
+        if not root.startswith("~/"):
+            return None, f"home-relative root {root!r} (only '~/...' is resolved)"
+        target = posixpath.normpath(posixpath.join(CONTAINER_HOME, root[2:]))
+        if not target.startswith(CONTAINER_HOME + "/"):
+            return None, f"home-relative root {root!r} does not stay below HOME {CONTAINER_HOME}"
+        return target, ""
     target = posixpath.normpath(root if posixpath.isabs(root) else posixpath.join(WORK, root))
     if target.startswith("//"):
         target = "/" + target.lstrip("/")
-    if target in _RESERVED or target.startswith("/out/"):
+    if target in _RESERVED or target == CONTAINER_HOME or target.startswith("/out/"):
         return None, f"root {root!r} resolves to reserved path {target}"
     return target, ""
+
+
+def home_resolution(root: str | None, target: str) -> str | None:
+    """Resolution note of a home-relative root, e.g. "'~/x' -> /work/home/x (HOME=/work/home)"."""
+    if root is None or not root.startswith("~/"):
+        return None
+    return f"{root!r} -> {target} (HOME={CONTAINER_HOME})"
 
 
 def plan_data_mounts(
@@ -143,6 +166,7 @@ def plan_data_mounts(
     (host_root) mounted read-only at each distinct literal root. Unresolved -> no mount."""
     wanted = set(selected)
     targets: dict[str, list[str]] = {}
+    resolved: dict[str, list[str]] = {}
     unresolved: list[UnresolvedRoot] = []
     for c in calls:
         if registry_name_for_class(c.cls) not in wanted:
@@ -153,8 +177,13 @@ def plan_data_mounts(
             unresolved.append(UnresolvedRoot(call=label, reason=why))
         else:
             targets.setdefault(target, []).append(label)
+            how = home_resolution(c.root, target)
+            if how is not None:
+                resolved.setdefault(target, []).append(f"{label}: {how}")
     mounts = tuple(
-        DataMount(container=t, host=host_root, calls=tuple(labels))
+        DataMount(
+            container=t, host=host_root, calls=tuple(labels), resolved=tuple(resolved.get(t, ()))
+        )
         for t, labels in sorted(targets.items())
     )
     return DataMountPlan(mounts=mounts, unresolved=tuple(unresolved))
@@ -215,6 +244,7 @@ def decide_dataset_source(
         ):
             verified[str(ev.content.get("name"))] = ev  # later records win
     reasons: list[str] = []
+    homes: list[str] = []
     if not spec:
         reasons.append("no spec datasets")
     for name in spec:
@@ -229,13 +259,18 @@ def decide_dataset_source(
             target, why = container_root(c.root, c.reason)
             if target is None:
                 reasons.append(f"{name}: {c.path}:{c.line} {c.cls}: {why}")
+            elif (how := home_resolution(c.root, target)) is not None:
+                homes.append(f"{c.path}:{c.line} {how}")
         if name not in verified:
             reasons.append(f"{name}: no verified dataset_cache evidence")
     if reasons:
         return DatasetSourceDecision(value=None, resolver=None, reasons=tuple(reasons))
     classes = ",".join(KNOWN_DATASETS[n].cls for n in spec)
+    value = f"torchvision:{classes} (official download, checksum-verified)"
+    if homes:  # recorded with the resolution; absent (value unchanged) without '~' roots
+        value += "; home-relative roots: " + "; ".join(dict.fromkeys(homes))
     return DatasetSourceDecision(
-        value=f"torchvision:{classes} (official download, checksum-verified)",
+        value=value,
         resolver=verified[spec[0]].evidence_id,
         reasons=(),
     )

@@ -5,10 +5,13 @@ Safety (every container started here):
     build_args / run_args so the flags can be tested without Docker;
   - no network (--network none), all capabilities dropped, no-new-privileges, read-only root
     filesystem with a size-capped /tmp tmpfs, memory / CPU / pids limits, host uid:gid (never
-    root), HOME=/tmp;
+    root), HOME=/work/home (CONTAINER_HOME: a dir created by the host user inside the per-run
+    copy, so it is writable under the read-only root and '~/x' dataset roots resolve to a
+    planned mount; without it the image user's HOME is /home/repro on the read-only root,
+    and a uid with no passwd entry gets HOME=/);
   - only three kinds of mounts: the per-run working copy at /work (rw), the output dir at /out
-    (rw) and data dirs (ro), which may be nested under /work (e.g. /work/data) but never at
-    /work, /out, /tmp, / or under /out;
+    (rw) and data dirs (ro), which may be nested under /work (e.g. /work/data,
+    /work/home/data) but never at /work, /work/home, /out, /tmp, / or under /out;
   - images are built with NO build context (`docker build -` with the Dockerfile on stdin), so
     nothing from the host or the repo is copied into an image;
   - the repo clone is never mounted or modified: prepare_workdir makes a fresh copy (no .git)
@@ -35,6 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
+from reproducer.domain.data_plan import CONTAINER_HOME
 from reproducer.domain.env_rules import EnvPlan, render_dockerfile
 
 DEFAULT_LOG_CAP_BYTES = 20 * 1024 * 1024
@@ -132,7 +136,7 @@ def run_args(
         raise ValueError("cmd must not be empty")
     _check_mount_path(workdir, "workdir")
     _check_mount_path(out_dir, "out_dir")
-    reserved = {WORK_MOUNT, OUT_MOUNT, "/tmp", "/"}
+    reserved = {WORK_MOUNT, CONTAINER_HOME, OUT_MOUNT, "/tmp", "/"}
     pairs = mount_pairs(data_mounts)
     targets = [c for _, c in pairs]
     if len(set(targets)) != len(targets):
@@ -143,7 +147,7 @@ def run_args(
         if posixpath.normpath(container) != container or container.startswith("//"):
             raise ValueError(f"data mount target {container!r} is not a normalized path")
         # read-only data may sit INSIDE the rw working copy (e.g. /work/data, where the repo
-        # expects it); never at /work or /out themselves, nor anywhere under /out
+        # expects it); never at /work, HOME or /out themselves, nor anywhere under /out
         if container in reserved or container.startswith(OUT_MOUNT + "/"):
             raise ValueError(f"data mount target {container!r} collides with a reserved path")
     args = [
@@ -157,7 +161,7 @@ def run_args(
         "--user",
         f"{uid}:{gid}",
         "-e",
-        "HOME=/tmp",
+        f"HOME={CONTAINER_HOME}",
         "-e",
         "PYTHONUNBUFFERED=1",  # progress printed to stdout reaches the log before a timeout
         "--cap-drop",
@@ -406,9 +410,9 @@ def _container_state(name: str) -> tuple[int | None, bool]:
 
 
 def _make_mountpoints(workdir: Path, targets: Iterable[str]) -> None:
-    """Create mountpoints of data mounts nested under /work in the working copy, as the host
-    user (otherwise dockerd creates them root-owned). Refuses symlinks on the way (a repo
-    symlink must not redirect a mount) and non-directories at the target."""
+    """Create HOME and the mountpoints of data mounts nested under /work in the working copy,
+    as the host user (otherwise dockerd creates them root-owned). Refuses symlinks on the way
+    (a repo symlink must not redirect a mount) and non-directories at the target."""
     for target in targets:
         if not target.startswith(WORK_MOUNT + "/"):
             continue
@@ -457,7 +461,8 @@ def run_container(
         cpus=cpus,
         pids=pids,
     )
-    _make_mountpoints(workdir, [c for _, c in mount_pairs(data_mounts)])
+    # HOME first (created by us, writable), then the data mountpoints (may sit below HOME)
+    _make_mountpoints(workdir, [CONTAINER_HOME, *(c for _, c in mount_pairs(data_mounts))])
     start = time.monotonic()
     timed_out = False
     try:

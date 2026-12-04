@@ -384,7 +384,10 @@ def data_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
             + (f" error={p.status.error}" if p.status.error else "")
             for p in prov
         ),
-        mounts=tuple(f"{m.host} -> {m.container} (ro)" for m in plan.mounts),
+        mounts=tuple(
+            f"{m.host} -> {m.container} (ro)" + "".join(f"; {how}" for how in m.resolved)
+            for m in plan.mounts
+        ),
         unresolved=tuple(f"{u.call}: {u.reason}" for u in plan.unresolved),
         dataset_source=source_status,
         proof=proof,

@@ -859,6 +859,8 @@ def _cmd_data(args: argparse.Namespace) -> int:
     print("mount plan:")
     for m in plan.mounts:
         print(f"  {m.host} -> {m.container} (ro)  used by {list(m.calls)}")
+        for how in m.resolved:
+            print(f"    home-relative: {how}")
     for u in plan.unresolved:
         print(f"  unresolved: {u.call}: {u.reason} -> no mount")
     if not plan.mounts and not plan.unresolved:

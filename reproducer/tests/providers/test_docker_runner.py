@@ -70,7 +70,7 @@ def test_run_args_security_flags() -> None:
     assert "--read-only" in args
     assert _flag_values(args, "--tmpfs") == ["/tmp:rw,size=2g"]
     assert _flag_values(args, "--user") == ["1000:1000"]
-    assert "HOME=/tmp" in _flag_values(args, "-e")
+    assert "HOME=/work/home" in _flag_values(args, "-e")
     assert _flag_values(args, "--memory") == ["12g"]
     assert _flag_values(args, "--pids-limit") == ["512"]
     assert _flag_values(args, "--cpus") == ["4"]
@@ -402,6 +402,52 @@ def test_run_container_refuses_symlinked_mountpoint(tmp_path: Path) -> None:
             log_path=tmp_path / "x.log",
             name="reproducer-never-started",
         )
+
+
+def test_run_args_refuses_data_mount_at_home() -> None:
+    with pytest.raises(ValueError, match="reserved"):
+        _run_args(data_mounts={"/cache": "/work/home"})
+    vols = _flag_values(_run_args(data_mounts={"/cache": "/work/home/data"}), "-v")
+    assert "/cache:/work/home/data:ro" in vols
+
+
+def test_run_container_refuses_non_dir_home(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "home").write_text("a repo file named home")
+    with pytest.raises(ValueError, match="not a directory"):
+        run_container(
+            "img:tag", ["true"], workdir=work, out_dir=tmp_path / "out", gpu=False,
+            timeout_s=1, log_path=tmp_path / "x.log", name="reproducer-never-started",
+        )  # fmt: skip
+
+
+@pytest.mark.docker
+def test_docker_home_is_writable_and_tilde_root_is_mounted_ro(
+    tiny_image: str, tmp_path: Path
+) -> None:
+    """HOME=/work/home (created by us, host-owned, writable); '~/data' expands to the
+    read-only cache mounted at /work/home/data."""
+    data = tmp_path / "cache"
+    data.mkdir()
+    (data / "x.txt").write_text("cached")
+    code = (
+        "import os\n"
+        "print('HOME', os.environ['HOME'])\n"
+        "print(open(os.path.expanduser('~/data/x.txt')).read())\n"
+        "open(os.path.expanduser('~/h.txt'), 'w').write('h')\n"
+        "try:\n"
+        "    open(os.path.expanduser('~/data/y.txt'), 'w'); print('DATA_WRITABLE')\n"
+        "except OSError:\n"
+        "    print('DATA_RO')\n"
+    )
+    res = _run(tiny_image, code, tmp_path, data_mounts={str(data): "/work/home/data"})
+    log = res.log_path.read_text()
+    assert res.exit_code == 0, log
+    assert "HOME /work/home" in log and "cached" in log and "DATA_RO" in log
+    home = tmp_path / "work" / "home"
+    assert home.stat().st_uid == os.getuid() and (home / "h.txt").read_text() == "h"
+    assert not (data / "y.txt").exists()
 
 
 # --- known-fix support: unbuffered output, mount pairs, prep dirs ----------------------------
