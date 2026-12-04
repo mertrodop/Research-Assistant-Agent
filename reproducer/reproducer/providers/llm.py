@@ -793,10 +793,14 @@ class FakeLLM:
 
 
 class Budget:
-    """Shared, thread-safe token + wall-clock budget.
+    """Shared, thread-safe token + LLM wall-clock budget.
 
     The pre-check reserves `max_tokens` so concurrent calls can never jointly exceed the
     cap; after the call the reservation is replaced by the actual input+output tokens.
+    The wall-clock cap applies to LLM work only: the summed duration of the LLM calls made
+    through it (MeteredLLM measures each call, retries / backoff included). Time spent
+    elsewhere (container runs, data downloads, waiting for a human) never counts, so a long
+    full run cannot exhaust the budget of the reflection that follows it.
     """
 
     def __init__(
@@ -808,7 +812,7 @@ class Budget:
         self.max_tokens_total = max_tokens_total
         self.max_wall_s = max_wall_s
         self._clock = clock
-        self._start = clock()
+        self._llm_s = 0.0  # summed duration of finished LLM calls
         self._used = 0
         self._reserved = 0
         self._lock = threading.Lock()
@@ -820,7 +824,12 @@ class Budget:
 
     @property
     def elapsed_s(self) -> float:
-        return self._clock() - self._start
+        """Seconds of LLM calls so far (what the wall-clock cap counts)."""
+        with self._lock:
+            return self._llm_s
+
+    def now(self) -> float:
+        return self._clock()
 
     @property
     def remaining_tokens(self) -> int:
@@ -829,10 +838,10 @@ class Budget:
 
     def reserve(self, max_tokens: int) -> None:
         with self._lock:
-            elapsed = self._clock() - self._start
-            if elapsed > self.max_wall_s:
+            if self._llm_s > self.max_wall_s:
                 raise BudgetExceeded(
-                    f"wall-clock budget exceeded: {elapsed:.1f}s > {self.max_wall_s}s"
+                    f"wall-clock budget exceeded: {self._llm_s:.1f}s of LLM calls > "
+                    f"{self.max_wall_s}s"
                 )
             if self._used + self._reserved + max_tokens > self.max_tokens_total:
                 raise BudgetExceeded(
@@ -841,14 +850,16 @@ class Budget:
                 )
             self._reserved += max_tokens
 
-    def commit(self, reserved: int, actual_tokens: int) -> None:
+    def commit(self, reserved: int, actual_tokens: int, seconds: float = 0.0) -> None:
         with self._lock:
             self._reserved -= reserved
             self._used += actual_tokens
+            self._llm_s += max(0.0, seconds)
 
-    def release(self, reserved: int) -> None:
+    def release(self, reserved: int, seconds: float = 0.0) -> None:
         with self._lock:
             self._reserved -= reserved
+            self._llm_s += max(0.0, seconds)
 
 
 def prompt_sha256(system: str, prompt: str) -> str:
@@ -891,14 +902,17 @@ class MeteredLLM:
         json_schema: dict | None = None,
     ) -> LLMResponse:
         self.budget.reserve(max_tokens)
+        t0 = self.budget.now()
         try:
             resp = self.inner.complete(
                 system, prompt, max_tokens=max_tokens, json_schema=json_schema
             )
         except BaseException:
-            self.budget.release(max_tokens)
+            self.budget.release(max_tokens, self.budget.now() - t0)
             raise
-        self.budget.commit(max_tokens, resp.input_tokens + resp.output_tokens)
+        self.budget.commit(
+            max_tokens, resp.input_tokens + resp.output_tokens, self.budget.now() - t0
+        )
         record = CallRecord(
             node=self.node,
             backend=resp.backend,
@@ -942,14 +956,17 @@ class MeteredLLM:
         if chat is None:
             raise ToolsUnsupported(f"{self.inner!r} has no function-calling support")
         self.budget.reserve(max_tokens)
+        t0 = self.budget.now()
         try:
             resp: ChatResponse = chat(
                 messages, tools, max_tokens=max_tokens, tool_choice=tool_choice
             )
         except BaseException:
-            self.budget.release(max_tokens)
+            self.budget.release(max_tokens, self.budget.now() - t0)
             raise
-        self.budget.commit(max_tokens, resp.input_tokens + resp.output_tokens)
+        self.budget.commit(
+            max_tokens, resp.input_tokens + resp.output_tokens, self.budget.now() - t0
+        )
         self._record(
             CallRecord(
                 node=self.node,

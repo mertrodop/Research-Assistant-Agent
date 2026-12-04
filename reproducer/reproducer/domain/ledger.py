@@ -155,6 +155,7 @@ def make_run_evidence(
     links: tuple[str, ...] = (),
     artifacts: Sequence[str] | None = None,
     reeval_of: str | None = None,
+    artifacts_not_copied: Sequence[Mapping[str, Any]] = (),
 ) -> Evidence:
     """run_result evidence. Non-finite metrics become None and mark the run diverged
     (informational only; the ledger decides completion from the claimed metric). Evidence
@@ -162,7 +163,8 @@ def make_run_evidence(
     `artifacts` (store-relative refs of the kept output files) adds an "artifacts" content key;
     None leaves it out (older records have none). `reeval_of` (a run_result evidence id) marks
     a re-evaluation of that run's log under a changed metric source (nothing executed, 0 GPU
-    hours); the key is left out otherwise.
+    hours); the key is left out otherwise. `artifacts_not_copied` (output files too large to
+    keep: {path, bytes}) adds that key only when non-empty.
 
     Raises ValueError if spec_faithful=True while assumptions were used.
     """
@@ -185,6 +187,11 @@ def make_run_evidence(
         content["artifacts"] = sorted(artifacts)
     if reeval_of is not None:
         content["reeval_of"] = reeval_of
+    if artifacts_not_copied:
+        content["artifacts_not_copied"] = sorted(
+            ({"path": str(a["path"]), "bytes": int(a["bytes"])} for a in artifacts_not_copied),
+            key=lambda a: a["path"],
+        )
     return make_evidence(
         kind="run_result",
         source=source,

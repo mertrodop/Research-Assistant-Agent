@@ -363,15 +363,44 @@ def test_budget_check_uses_used_plus_max_tokens() -> None:
         m.complete("s", "p", max_tokens=15)  # 6 + 15 > 20
 
 
-def test_budget_wall_clock_cap() -> None:
+def test_budget_wall_clock_cap_counts_llm_call_time() -> None:
     clock = FakeClock()
     b = Budget(max_tokens_total=10_000, max_wall_s=60, clock=clock)
+
+    def slow(system: str, prompt: str) -> str:
+        clock.t += 60.5  # the call itself takes 60.5 s
+        return "x"
+
+    m = MeteredLLM(FakeLLM(slow), b, "n")
+    m.complete("s", "p", max_tokens=5)
+    assert b.elapsed_s == pytest.approx(60.5)
+    with pytest.raises(BudgetExceeded, match="wall-clock budget exceeded: 60.5s of LLM calls"):
+        m.complete("s", "p", max_tokens=5)
+
+
+def test_budget_wall_clock_ignores_time_between_calls() -> None:
+    """A 4091 s full run between two LLM calls (runs/random_erasing) uses no LLM time."""
+    clock = FakeClock()
+    b = Budget(max_tokens_total=10_000, max_wall_s=3600, clock=clock)
     m = MeteredLLM(FakeLLM(lambda s, p: "x"), b, "n")
     m.complete("s", "p", max_tokens=5)
-    clock.t += 60.5
-    assert b.elapsed_s == pytest.approx(60.5)
+    clock.t += 4091.3  # container run time
+    m.complete("s", "p", max_tokens=5)  # was: wall-clock budget exceeded: 4091.3s > 3600s
+    assert b.elapsed_s == pytest.approx(0.0)
+
+
+def test_failed_calls_count_their_time() -> None:
+    clock = FakeClock()
+    b = Budget(max_tokens_total=10_000, max_wall_s=10, clock=clock)
+
+    def boom(system: str, prompt: str) -> str:
+        clock.t += 11
+        raise LLMError("timeout")
+
+    with pytest.raises(LLMError):
+        MeteredLLM(FakeLLM(boom), b, "n").complete("s", "p", max_tokens=5)
     with pytest.raises(BudgetExceeded, match="wall-clock"):
-        m.complete("s", "p", max_tokens=5)
+        MeteredLLM(FakeLLM(["ok"]), b, "n").complete("s", "p", max_tokens=5)
 
 
 def test_budget_released_on_inner_failure() -> None:

@@ -585,3 +585,39 @@ def test_max_trials_env_limits_the_loop(tmp_path: Path) -> None:
     assert d == "open" and why.startswith("breaker: claim toyB_err: 2/2 trials used")
     note = (out / "vault_out" / "Claims" / "toy_reflexion__toyB_err.md").read_text()
     assert "trial budget used (2/2)" in note
+
+
+class SlowRunFakes(ToyFakes):
+    """Each full run takes 4091.3 s on the budget's clock (the runs/random_erasing c100 run)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.now = 1000.0
+
+    def runner(self, image, cmd, *, workdir, log_path, name, **kw):  # type: ignore[no-untyped-def]
+        res = super().runner(image, cmd, workdir=workdir, log_path=log_path, name=name, **kw)
+        if (
+            "-smoke-" not in name
+            and not name.endswith("-smoke")
+            and name.rsplit("-", 1)[1] not in ("probe", "imports")
+        ):
+            self.now += 4091.3
+        return res
+
+    def deps(self, store: RunStore) -> dict[str, Any]:
+        d = super().deps(store)
+        budget = Budget(max_wall_s=3600, clock=lambda: self.now)
+        return {**d, "llm_for": self.llm_for(budget), "budget": budget}
+
+
+def test_long_full_runs_do_not_use_the_llm_wall_clock_budget(tmp_path: Path) -> None:
+    """Reflection after full runs longer than the 3600 s wall-clock cap: the cap counts LLM
+    call time only (before: BudgetExceeded 'wall-clock budget exceeded: 4091.3s > 3600s')."""
+    out, spec = make_toy(tmp_path)
+    fakes = SlowRunFakes()
+    final = run_toy(out, spec, fakes)
+    assert fakes.now > 1000.0 + 3600  # the runs took longer than the cap
+    log = "\n".join(final["reflexion_log"])
+    assert "BudgetExceeded" not in log and "wall-clock" not in log
+    assert len(fakes.reflect_prompts) == 3  # same loop as with instant runs
+    assert statuses(final) == {"toyA_err": "verified", "toyB_err": "open"}

@@ -22,8 +22,11 @@ Per current plan (orchestrator.load_current_plans; mapping order):
      command (+ known-fix overrides, e.g. a halved batch) in the locked-down container
      (docker_runner: network none, data read-only, GPU), timeout = min(run cap, 1.5 x estimate
      + 10 min). Progress (epoch k/N) goes to stderr. After exit the repo's output dirs (the fix
-     state's prep dirs, e.g. logs/, checkpoints/) are copied to <run dir>/artifacts (without
-     *.pt / *.pth with no_checkpoints) BEFORE the working copy is deleted.
+     state's prep dirs, e.g. logs/, checkpoints/, plus the output dirs the entrypoint declares
+     through argparse, e.g. -c/--checkpoint 'checkpoint': domain/run_outputs.py, the command's
+     value else the default) are copied to <run dir>/artifacts (without checkpoint files with
+     no_checkpoints) BEFORE the working copy is deleted. Files over MAX_ARTIFACT_BYTES (50 MB)
+     are not copied, only listed (run_result "artifacts_not_copied": [{path, bytes}]).
   3. metric: extract_metric(log, plan.metric_source) -> raw, convert -> value; ExperimentResult
      metrics {claim.metric: value, "raw:<name>": raw}; a nonzero exit, a timeout or a missing /
      unconvertible metric leaves the claim metric out (not completed).
@@ -77,6 +80,7 @@ from reproducer.domain.env_rules import env_plan_to_evidence
 from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.ledger import make_aborted_run_evidence, make_run_evidence
 from reproducer.domain.metric_format import metric_decimals
+from reproducer.domain.run_outputs import declared_output_dirs
 from reproducer.domain.run_plan import (
     convert,
     extract_metric,
@@ -107,7 +111,8 @@ DEFAULT_PAPER_CAP_H = 10.0
 TIMEOUT_FACTOR = 1.5
 TIMEOUT_SLACK_S = 600.0
 PROGRESS_EVERY_S = 30.0
-CHECKPOINT_PATTERNS = ("*.pt", "*.pth")
+CHECKPOINT_PATTERNS = ("*.pt", "*.pth", "*.pth.tar", "*.ckpt")
+MAX_ARTIFACT_BYTES = 50 * 1024 * 1024  # larger files are listed, not copied
 
 Decision = Literal["run", "skip_cap", "skip_smoke_failed"]
 SetupStage = Literal["prepare_workdir", "image_check"]
@@ -418,17 +423,56 @@ def experiment_result(
 # --- execute (IO) ----------------------------------------------------------------------------
 
 
+def parsed_arguments(
+    evidence: Mapping[str, Evidence], source: str, entrypoint: str
+) -> list[Mapping[str, Any]]:
+    """The entrypoint's stored argparse arguments ('#parsed' evidence), [] if none."""
+    for ev in evidence.values():
+        if ev.source == source and ev.locator == f"{entrypoint}#parsed":
+            result = ev.content.get("result")
+            if isinstance(result, Mapping) and isinstance(result.get("arguments"), list):
+                return [a for a in result["arguments"] if isinstance(a, Mapping)]
+    return []
+
+
 def copy_artifacts(
-    workdir: Path, dest: Path, dirs: Iterable[str], *, no_checkpoints: bool
+    workdir: Path,
+    dest: Path,
+    dirs: Iterable[str],
+    *,
+    no_checkpoints: bool,
+    max_bytes: int = MAX_ARTIFACT_BYTES,
+    not_copied: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     """Copy the repo's output dirs from the per-run copy to dest (symlinks copied as links,
-    never followed). Returns the copied files, relative to dest."""
-    ignore = shutil.ignore_patterns(*CHECKPOINT_PATTERNS) if no_checkpoints else None
+    never followed). Returns the copied files, relative to dest. A regular file larger than
+    max_bytes is not copied; it is appended to `not_copied` as {path (relative to dest),
+    bytes}. A dir that is a symlink or lies outside the work copy is skipped."""
+    patterns = shutil.ignore_patterns(*CHECKPOINT_PATTERNS) if no_checkpoints else None
+    root = workdir.resolve()
+
+    def ignore(folder: str, names: list[str]) -> set[str]:
+        skip = set(patterns(folder, names)) if patterns is not None else set()
+        for n in names:
+            p = Path(folder) / n
+            if n in skip or p.is_symlink() or not p.is_file():
+                continue
+            size = p.stat().st_size
+            if size > max_bytes:
+                skip.add(n)
+                if not_copied is not None:
+                    not_copied.append({"path": str(p.resolve().relative_to(root)), "bytes": size})
+        return skip
+
     copied: list[str] = []
     for d in dict.fromkeys(dirs):
         src = workdir / d
         if src.is_symlink() or not src.is_dir():
             continue
+        try:
+            src.resolve().relative_to(root)
+        except ValueError:
+            continue  # a parent symlink leads outside the copy
         shutil.copytree(src, dest / d, symlinks=True, ignore=ignore, dirs_exist_ok=True)
     if dest.is_dir():
         copied = sorted(
@@ -522,6 +566,9 @@ class RunJob:
     gpu: bool = True
     mem: str = "12g"
     links: tuple[str, ...] = ()  # run_result links besides the assumptions (plan, preflight)
+    # output dirs the entrypoint declares (argparse; domain/run_outputs.py), copied with the
+    # prep dirs after the run
+    output_dirs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -562,6 +609,7 @@ def execute_job(
     work = run_dir / "work"
     log_path = run_dir / "run.log"
     artifacts: list[str] = []
+    not_copied: list[dict[str, Any]] = []
     res: RunResult | None = None
     written = False
     started = False  # the runner (container) was called
@@ -592,8 +640,9 @@ def execute_job(
                     name=f"reproducer-{run_dir.name}",
                 )
             artifacts = copy_artifacts(
-                work, run_dir / "artifacts", job.prep_dirs, no_checkpoints=no_checkpoints
-            )
+                work, run_dir / "artifacts", (*job.prep_dirs, *job.output_dirs),
+                no_checkpoints=no_checkpoints, not_copied=not_copied,
+            )  # fmt: skip
         finally:
             shutil.rmtree(work, ignore_errors=True)
         try:
@@ -618,6 +667,7 @@ def execute_job(
             source=job.source,
             links=job.links,
             artifacts=[make_ref(out, run_dir / "artifacts" / a) for a in artifacts],
+            artifacts_not_copied=not_copied,
         )
         store.append_evidence(ev)
         written = True
@@ -1079,6 +1129,9 @@ def run_claims(
             spec_faithful=faithful,
             assumption_evidence_ids=a_ids,
             links=(p.evidence.evidence_id, pf_ev.evidence_id),
+            output_dirs=declared_output_dirs(
+                parsed_arguments(evidence, setup.source, p.plan.entrypoint), argv
+            ),
         )
         deps["unload"]()
         log(f"  running:      {command} (timeout {timeout / 3600:.2f} h)")
