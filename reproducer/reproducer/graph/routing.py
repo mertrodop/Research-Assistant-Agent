@@ -6,6 +6,8 @@ setup graph's route_smoke both use it, so the two cannot drift apart. Order of t
   passed                                   -> ready   (stop "passed")
   no auto-fix                              -> stop    (stop "no_auto_fix")
   class infra                              -> infra   (stop "infra"; the critic is never called)
+  same signature as before the critic patch -> capped  (stop "repeated_failure"; known-fix
+                                              reruns excluded: they have the loop guard)
   class critic without critic / traceback  -> stop    (stop "critic")
   class critic, critic_attempts >= cap     -> capped  (stop "max_critic")
   class critic                             -> critic
@@ -39,6 +41,7 @@ StopReason = Literal[
     "critic_failed",  # the critic gave no valid patch
     "awaiting_approval",  # a validated critic patch waits for a human (approval_request)
     "needs_human_unattended",  # a patch needs a human and no approver can answer: no retry
+    "repeated_failure",  # the failure after a critic patch = the one it was meant to fix
 ]
 SmokeRoute = Literal["ready", "infra", "known", "critic", "capped", "stop"]
 ClassName = Literal["infra", "known", "critic", "unfixable"]
@@ -83,13 +86,20 @@ def decide_smoke(
     max_critic: int = MAX_CRITIC_ATTEMPTS,
     auto_fix: bool = True,
     has_critic: bool = True,
+    repeated: str | None = None,
 ) -> SmokeDecision:
+    """repeated: the signature when the failure after a critic patch has the signature of the
+    failure that patch was meant to fix (rules/signature.py), else None."""
     if smoke.passed:
         return SmokeDecision("ready", "passed", f"smoke passed ({smoke.signal})", False)
     if smoke.cls is None:
         raise ValueError("a failed smoke run needs a classification")
     if not auto_fix:
         return SmokeDecision("stop", "no_auto_fix", smoke.reason, False)
+    if smoke.cls != "infra" and repeated is not None:
+        return SmokeDecision("capped", "repeated_failure",
+                             f"the critic patch left the failure unchanged ({repeated})",
+                             True)  # fmt: skip
     if smoke.cls == "critic" and (not has_critic or not smoke.has_traceback):
         return SmokeDecision("stop", "critic", smoke.reason, False)
     if smoke.cls == "critic" and critic_attempts >= max_critic:

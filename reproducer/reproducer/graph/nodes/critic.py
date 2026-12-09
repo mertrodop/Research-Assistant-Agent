@@ -12,10 +12,13 @@ Signature gating: the critic runs only if the error signature (exc_type + normal
 signature was just found ineffective (failed_patches): otherwise there is no new evidence and
 it is skipped (no LLM call).
 
-Ineffective patch: when the re-smoke after a patch shows the SAME signature, the loop records
-critic_revert evidence (authority rule, derived; links: the critic_patch and the new smoke),
-drops the patch from the stack and calls the critic again with "previous patch <diff> did not
-change the error" in the prompt. The failed attempt stays counted (cap MAX_CRITIC_ATTEMPTS).
+Ineffective patch: when the re-smoke after a patch shows the SAME traceback signature
+(rules/signature.py), the loop records critic_revert evidence (authority rule, derived; links:
+the critic_patch and the new smoke), drops the patch from the stack and ends at once
+(repeated_failure, loop_detected evidence; graph/nodes/smoke.py): the critic is not called
+again. The failed attempt stays counted (cap MAX_CRITIC_ATTEMPTS). (failed_patches, the
+"did not change the error" prompt section, is kept for callers but the smoke loop no longer
+passes reverted patches: a revert now ends the loop.)
 
 Patches are rendered to a unified diff in code and stored as critic_patch evidence (authority
 llm, confidence inferred). They are applied only to per-run copies (prepare_workdir), never

@@ -174,6 +174,8 @@ class SetupState(ConfigureState, total=False):
     last_critic_status: str
     smoke_iterations: int
     smoke_log: Annotated[list[Any], operator.add]  # IterationSummary per smoke run
+    smoke_signatures: Annotated[list[str], operator.add]  # traceback signature per smoke run
+    # (rules/signature.py; "" = passed / no traceback), append-only
     known_fixes_used: int  # <= routing.MAX_KNOWN_FIXES
     critic_attempts: int  # <= critic.MAX_CRITIC_ATTEMPTS: the critic loop's bounded counter,
     # +1 per critic attempt (applied, rejected in code, denied, auto-rejected, failed); the

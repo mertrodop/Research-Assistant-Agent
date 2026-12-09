@@ -22,6 +22,7 @@ import pytest
 from reproducer.domain.ledger import compute_ledger, make_smoke_evidence
 from reproducer.domain.traceback_parse import Frame, ParsedTraceback
 from reproducer.graph.nodes.critic import (
+    MAX_CRITIC_ATTEMPTS,
     CriticState,
     critic_patch_evidence,
     critic_prompt,
@@ -330,37 +331,28 @@ def test_loop_caps_critic_at_3(tmp_path: Path) -> None:
 USELESS = _patch_json(2, "import sys", "import sys  # noqa")  # valid, but fixes nothing
 
 
-def test_loop_ineffective_patch_is_reverted_and_critic_sees_its_diff(tmp_path: Path) -> None:
+def test_loop_ineffective_patch_ends_the_loop_with_repeated_failure(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
-    llm = FakeLLM([USELESS, VALID])
+    llm = FakeLLM([USELESS, VALID])  # VALID is never asked for
     runner = PatchAwareRunner()
     out = _loop(tmp_path, repo, llm, runner)
-    assert out.stop == "passed" and len(llm.prompts) == 2
-    first, second, third = out.iterations
+    assert out.stop == "repeated_failure" and len(llm.prompts) == 1
+    first, second = out.iterations
     useless = first.critic.patch  # type: ignore[union-attr]
-    assert useless is not None and first.reverted is None
-    assert second.reverted == useless and not second.capped  # same signature -> revert
-    prompt2 = llm.prompts[1][1]
-    assert "did not change the error" in prompt2 and useless.diff.rstrip() in prompt2
-    assert "-print(loss.data[0])" not in prompt2  # only the failed diff, not a new one
-    assert "import sys  # noqa" not in runner.run_texts[2]  # dropped from the stack
-    assert third.result.patches_applied == (second.critic.patch.patch_id,)  # type: ignore[union-attr]
-    cs = out.critic_state
-    assert cs.attempts == 2 and [p.patch_id for p in cs.stack] == [
-        second.critic.patch.patch_id  # type: ignore[union-attr]
-    ]
-    assert cs.failed == (useless,)
+    assert useless is not None and first.reverted is None and not first.capped
+    assert second.reverted == useless and second.capped  # same signature -> revert, stop
+    assert second.stop_reason == "repeated_failure" and second.critic is None
+    assert second.signature == first.signature == second.previous_signature
+    assert out.critic_state.stack == () and out.critic_attempts == 1
 
 
-def test_loop_ineffective_patches_reach_cap_capped(tmp_path: Path) -> None:
+def test_loop_ineffective_patches_never_spend_the_remaining_attempts(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     llm = FakeLLM([USELESS] * 3)
     out = _loop(tmp_path, repo, llm, PatchAwareRunner())
-    assert out.stop == "max_critic" and len(llm.prompts) == 3
-    assert [it.reverted is not None for it in out.iterations] == [False, True, True, True]
-    assert out.iterations[-1].capped and not any(it.capped for it in out.iterations[:-1])
-    assert out.critic_state.attempts == 3 and out.critic_state.stack == ()
-    assert llm.prompts[2][1].count("did not change the error") == 2  # both failed diffs shown
+    assert out.stop == "repeated_failure" and len(llm.prompts) == 1  # not max_critic after 3
+    assert out.critic_attempts == 1 < MAX_CRITIC_ATTEMPTS
+    assert [it.reverted is not None for it in out.iterations] == [False, True]
 
 
 def test_same_signature_without_revert_is_still_skipped(tmp_path: Path) -> None:

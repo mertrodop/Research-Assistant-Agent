@@ -241,6 +241,7 @@ from reproducer.graph.nodes.smoke import (
     SmokeResult,
     make_build,
     prepare_smoke,
+    prior_attempts_line,
     record_iteration,
     smoke_loop,
 )
@@ -1033,11 +1034,10 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
         print(f"warning:        unresolved dataset root {u.call}: {u.reason} (no mount)")
     if state0 != FixState():
         print(f"fix state:      {state0.model_dump(mode='json')} (from stored known_fix evidence)")
-    if critic0.attempts:
-        print(
-            f"critic state:   {len(critic0.stack)} patch(es) on the stack, "
-            f"{critic0.attempts} attempt(s) (from stored critic_patch evidence)"
-        )
+    if critic0.attempts:  # per invocation, like `reproduce`: logged, not counted (D34)
+        print(f"critic state:   {len(critic0.stack)} patch(es) on the stack (from stored "
+              "critic_patch evidence)")  # fmt: skip
+        print(prior_attempts_line(critic0.attempts))
     print(
         f"auto-fix:       {args.auto_fix} (max {args.max_fixes} fixes, "
         f"max {args.max_critic} critic attempts)"
@@ -1055,6 +1055,7 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
             critic_state=critic0,
             max_critic=args.max_critic,
             rule=make_rule_fn(store, setup, policy) if args.auto_fix else None,
+            prev_signature=setup.signature0,
         )
     except (ValueError, LLMError, BudgetExceeded) as e:
         print(f"error: {e}", file=sys.stderr)
@@ -1064,9 +1065,13 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
     print(f"stop:           {outcome.stop}: {outcome.reason}")
     print(f"fix state:      {outcome.state.model_dump(mode='json')}")
     cs = outcome.critic_state
-    print(f"critic:         {len(cs.stack)} patch(es) applied, {cs.attempts} attempt(s)")
+    print(
+        f"critic:         {len(cs.stack)} patch(es) applied, {outcome.critic_attempts}/"
+        f"{args.max_critic} attempt(s) this invocation ({cs.attempts} in the store)"
+    )
     if (
-        outcome.stop in ("critic", "critic_failed", "no_new_evidence", "max_critic")
+        outcome.stop
+        in ("critic", "critic_failed", "no_new_evidence", "max_critic", "repeated_failure")
         and last.traceback is not None
     ):
         print("unresolved traceback:")
@@ -2425,7 +2430,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-critic",
         type=int,
         default=MAX_CRITIC_ATTEMPTS,
-        help="max critic LLM attempts per repo (stored attempts count)",
+        help="max critic LLM attempts per invocation (earlier attempts in the store are "
+        "logged, not counted; same as reproduce)",
     )
     sm.add_argument(
         "--critic-budget-tokens", type=int, default=60_000, help="token cap for the critic"

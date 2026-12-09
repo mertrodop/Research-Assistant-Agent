@@ -33,6 +33,10 @@ EvidenceKind = Literal[
     "known_fix",  # a zero-token rule fix (authority rule, derived; links: the smoke evidence)
     "critic_revert",  # a critic patch that left the error signature unchanged, dropped from
     # the patch stack (authority rule, derived; links: the critic_patch + the new smoke)
+    "loop_detected",  # the failure after a critic patch has the signature of the failure it
+    # was meant to fix: the smoke loop stops (repeated_failure). Authority rule, derived;
+    # content {stop_reason, patch_id, file, previous_signature, signature}; links: the
+    # critic_patch + the new smoke
     "tolerance",  # a pre-registered claim tolerance, written before any run (authority rule,
     # derived; links: the paper_claim evidence)
     "claim_mapping",  # the orchestrator's validated claim -> repo mapping (authority llm,

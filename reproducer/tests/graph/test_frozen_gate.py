@@ -1603,3 +1603,47 @@ def test_stty_no_tty_crash_is_a_known_fix_rerun_with_a_tty_and_no_critic(tmp_pat
     args = run_args("img:tag", ["python", "train.py"], name="n", workdir="/w", out_dir="/o",
                     gpu=False, uid=1000, gid=1000, tty=True)  # fmt: skip
     assert "-t" in args and all(f"{k}={v}" in args for k, v in TTY_ENV)
+
+
+class StubbornAsyncRunner(AsyncRunner):
+    """The run fails with the first run's SyntaxError every time (the fix changes nothing)."""
+
+    def __call__(self, image, cmd, *, workdir, log_path, name, **kw):  # type: ignore[no-untyped-def]
+        res = super().__call__(image, cmd, workdir=workdir, log_path=log_path, name=name, **kw)
+        if name.endswith("-run"):
+            self.first = getattr(self, "first", Path(log_path).read_text())
+            Path(log_path).write_text(self.first)
+            return replace(res, exit_code=1)
+        return res
+
+
+def test_known_fix_rerun_with_an_unchanged_error_is_the_loop_guard_not_repeated_failure(
+    tmp_path: Path,
+) -> None:
+    out, store = _toy_async(tmp_path, ASYNC_OUTSIDE)
+    fn, llm = _critic(out, store, [], ApprovalPolicy(), metric={"train.py": [TOY_METRIC]})
+    rule = _rule_fn(out, store, ApprovalPolicy())
+    res = _smoke(out, store, fn, StubbornAsyncRunner(), tmp_path / "s", rule=rule)
+    assert res.stop == "unfixable" and "fix already applied" in res.reason, res.reason
+    first, second = res.iterations
+    assert first.action.kind == "rule_patch" and second.signature == first.signature
+    assert second.reverted is None and second.stop_reason == "unfixable"
+    assert llm.prompts == [] and not _kinds(store, "loop_detected")
+
+
+def test_no_tty_rerun_with_an_unchanged_error_is_the_loop_guard(tmp_path: Path) -> None:
+    out, store = _toy(tmp_path)
+    fn, llm = _critic(out, store, [], ApprovalPolicy(), metric={"train.py": [TOY_METRIC]})
+    manifest = stored_manifest(store.load_evidence(), SRC)[1]  # type: ignore[index]
+    inputs = SmokeInputs(image="img:tag", clone_dir=out / "repo", example="python train.py",
+                         arguments=(), third_party=(), local_modules=(),
+                         run_root=tmp_path / "s", gpu=False, timeout_s=60.0,
+                         probe_cmd=("python", "-c", f"print({PROBE_OK!r})"), mem="2g",
+                         frozen=manifest.frozen_paths())  # fmt: skip
+    runner = TtyRunner()
+    res = smoke_loop(lambda st: inputs,  # the tty never reaches the run: same error again
+                     ClassifyContext(repo_files=_repo_files(out)), runner=runner,
+                     critic=fn)  # fmt: skip
+    assert res.stop == "unfixable" and runner.ttys == [False, False]
+    assert res.iterations[0].signature == res.iterations[1].signature
+    assert llm.prompts == []

@@ -861,3 +861,32 @@ def test_unflagged_patch_is_applied_when_off(setup_fixture: tuple[Path, Path]) -
     assert final_setup_status(final) == "ready" and _requests(out) == []
     (patch,) = [e for e in RunStore(out).load_evidence().values() if e.kind == "critic_patch"]
     assert "metric_lines_touched" not in patch.content
+
+
+def test_cli_smoke_on_a_store_with_3_prior_attempts_starts_at_0_and_logs_them(
+    setup_fixture: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    """The standalone `smoke` command counts critic attempts per invocation, like reproduce."""
+    from reproducer.graph.nodes.critic import fold_critic_state
+
+    out, spec = setup_fixture
+    run_setup(out, spec, _gated())
+    for i in range(3):
+        _decide(out, "rejected", f"no {i}")
+        run_setup(out, spec, _gated())
+    assert fold_critic_state(RunStore(out).load_evidence().values()).attempts == 3
+    fakes = _gated()
+    cli = _patch_cli(monkeypatch, fakes)
+    monkeypatch.setattr(cli, "image_exists", lambda tag: True)  # built by the setup runs
+    loop = cli.smoke_loop
+    monkeypatch.setattr(cli, "smoke_loop", lambda *a, **kw: loop(*a, runner=fakes.runner, **kw))
+    assert cli.main(["smoke", "--out", str(out), "--auto-fix"]) == 4  # awaits the human
+    text = capsys.readouterr().out
+    assert "3 attempt(s) by earlier invocations in the store (audit); this invocation starts " \
+           f"at 0/{MAX_CRITIC_ATTEMPTS}" in text  # fmt: skip
+    # 3 stored attempts >= the cap, yet the loop routes to the critic (which re-asks the
+    # stored, undecided request) instead of stopping max_critic: the counter started at 0
+    assert "max_critic" not in text and "critic:         awaiting_approval" in text
+    assert "stop:           awaiting_approval" in text
+    assert f"0/{MAX_CRITIC_ATTEMPTS} attempt(s) this invocation (3 in the store)" in text

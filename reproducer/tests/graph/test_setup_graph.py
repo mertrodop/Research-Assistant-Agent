@@ -419,21 +419,36 @@ def test_critic_patch_then_pass(fixture: tuple[Path, Path]) -> None:
     assert [r.node for r in records].count("critic") == 1
 
 
-def test_ineffective_patch_reverted_then_second_patch_passes(fixture: tuple[Path, Path]) -> None:
+def test_ineffective_patch_ends_the_loop_with_repeated_failure(fixture: tuple[Path, Path]) -> None:
+    """A critic patch that leaves its failure unchanged ends the loop at once: the remaining
+    attempts are not spent, the critic is not called again, loop_detected is written."""
     out, spec = fixture
-    fakes = Fakes(
-        _index_scenario, critic=lambda p, n: (_noop_patch if n == 1 else _item_patch)(p, n)
-    )
+
+    def critic(p: str, n: int) -> str:
+        assert n == 1, "the critic must not be called again after a repeated failure"
+        return _noop_patch(p, n)
+
+    fakes = Fakes(_index_scenario, critic=critic)
     final = run_setup(out, spec, fakes)
-    assert final_setup_status(final) == "ready"
+    assert final_setup_status(final) == "capped" and final["stop_reason"] == "repeated_failure"
     log = final["smoke_log"]
-    assert [s.signal for s in log] == ["traceback", "traceback", "passed_exit0"]
-    assert log[0].reverted is None and log[1].reverted is not None
-    assert "Previous patch 1" in fakes.critic_prompts[1]
-    assert "did not change the error" in fakes.critic_prompts[1]
-    assert final["critic_attempts"] == 2 and len(final["critic_state"].stack) == 1
-    kinds = _kinds(out)
-    assert kinds.count("critic_patch") == 2 and kinds.count("critic_revert") == 1
+    assert [s.signal for s in log] == ["traceback", "traceback"]
+    assert log[0].reverted is None and log[1].reverted is not None and log[1].capped
+    assert len(fakes.critic_prompts) == 1 and final["critic_attempts"] == 1
+    sig0, sig1 = final["smoke_signatures"]
+    assert sig0 == sig1 and sig0.startswith("IndexError|train.py:")
+    ev = list(RunStore(out).load_evidence().values())
+    smokes = [e for e in ev if e.kind == "smoke_result"]
+    assert [s.content["signature"] for s in smokes] == [sig0, sig1]
+    assert smokes[-1].content["stop_reason"] == "repeated_failure"
+    (loop,) = [e for e in ev if e.kind == "loop_detected"]
+    (patch,) = [e for e in ev if e.kind == "critic_patch"]
+    assert (loop.authority, loop.confidence) == ("rule", "derived")
+    assert loop.content["previous_signature"] == loop.content["signature"] == sig0
+    assert loop.content["patch_id"] == patch.content["patch_id"]
+    assert loop.links == (patch.evidence_id, smokes[-1].evidence_id)
+    assert [e.kind for e in ev].count("critic_revert") == 1
+    assert final["critic_state"].stack == ()
 
 
 def test_infra_stops_and_never_calls_the_critic(fixture: tuple[Path, Path]) -> None:
@@ -452,15 +467,28 @@ def test_infra_stops_and_never_calls_the_critic(fixture: tuple[Path, Path]) -> N
 
 
 def test_critic_cap_is_capped_and_blocks_claims(fixture: tuple[Path, Path]) -> None:
+    """Each patch changes the failure (a new message each time): no repeated failure, the loop
+    runs up to the normal cap."""
     out, spec = fixture
-    fakes = Fakes(_index_scenario, critic=_noop_patch)
+
+    def scenario(stage: str, image: str, work: Path, n: int) -> tuple[int, str]:
+        text = (work / "train.py").read_text() if stage == "run" else ""
+        if "loss.data[0]" in text:
+            m = re.search(r"# try (\w)", text)  # the noop patch's comment: new per attempt
+            state = m.group(1) if m else "-"
+            return 1, INDEX_TB.replace(INDEX_MSG, f"{INDEX_MSG} (state {state})")
+        return _ok(stage)
+
+    fakes = Fakes(scenario, critic=_noop_patch)
     final = run_setup(out, spec, fakes)
     assert final_setup_status(final) == "capped" and final["stop_reason"] == "max_critic"
     assert final["critic_attempts"] == MAX_CRITIC_ATTEMPTS
     assert len(fakes.critic_prompts) == MAX_CRITIC_ATTEMPTS
     log = final["smoke_log"]
     assert len(log) == MAX_CRITIC_ATTEMPTS + 1 and log[-1].capped
-    assert all(s.reverted for s in log[1:])  # every patch was ineffective
+    assert not any(s.reverted for s in log)  # every patch changed the failure
+    assert len(set(final["smoke_signatures"])) == MAX_CRITIC_ATTEMPTS + 1
+    assert "loop_detected" not in _kinds(out)
     assert _ledger_status(out, spec) == "blocked"
 
 
