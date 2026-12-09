@@ -20,6 +20,7 @@ import pytest
 from reproducer.domain.env_rules import EnvPlan
 from reproducer.providers.docker_runner import (
     CappedLog,
+    CrlfToLf,
     PatchError,
     build_args,
     build_image,
@@ -87,6 +88,22 @@ def test_run_args_gpu_and_readonly_data_mounts() -> None:
     vols = _flag_values(args, "-v")
     assert "/data/cifar:/data/cifar10:ro" in vols and "/data/b:/b:ro" in vols
     assert sum(v.endswith(":rw") for v in vols) == 2  # only /work and /out are writable
+
+
+def test_run_args_tty_known_fix_adds_a_pty_and_the_terminal_env() -> None:
+    assert "-t" not in _run_args()
+    args = _run_args(tty=True)
+    assert "-t" in args and args.index("-t") < args.index("img:tag")
+    env = _flag_values(args, "-e")
+    assert {"TERM=xterm", "COLUMNS=80", "LINES=24", "HOME=/work/home"} <= set(env)
+    assert _flag_values(args, "--network") == ["none"] and "--read-only" in args  # unchanged
+
+
+def test_crlf_to_lf_across_chunks_keeps_a_lone_cr() -> None:
+    fix = CrlfToLf()
+    parts = [b"a\r", b"\nb\r\n", b"50%\r60%\r", b"\n", b"end\r"]
+    out = b"".join(fix(p) for p in parts) + fix.flush()
+    assert out == b"a\nb\n50%\r60%\nend\r"
 
 
 def test_run_args_accepts_readonly_data_under_work() -> None:
@@ -261,6 +278,19 @@ def test_docker_run_print(tiny_image: str, tmp_path: Path) -> None:
     assert res.exit_code == 0 and not res.timed_out and not res.oom_killed
     assert res.log_path.read_text().strip() == "1"
     assert _container_gone(res.name)
+
+
+@pytest.mark.docker
+def test_docker_tty_answers_stty_size_and_keeps_lf_line_ends(
+    tiny_image: str, tmp_path: Path
+) -> None:
+    code = ("import os, subprocess; print(subprocess.run(['stty', 'size'], capture_output=False)"
+            ".returncode); print(os.environ['COLUMNS'])")  # fmt: skip
+    plain = _run(tiny_image, code, tmp_path / "a")
+    assert "Inappropriate ioctl" in plain.log_path.read_text()  # no terminal: the crash class
+    res = _run(tiny_image, code, tmp_path / "b", tty=True)
+    text = res.log_path.read_bytes()
+    assert res.exit_code == 0 and b"\r\n" not in text and text.endswith(b"0\n80\n"), text
 
 
 @pytest.mark.docker

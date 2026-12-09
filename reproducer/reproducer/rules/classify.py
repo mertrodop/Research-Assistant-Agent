@@ -12,7 +12,14 @@ classify(smoke evidence content, context) -> Classification{cls, pattern, params
                                  argparse spec (dest batch_size | bs | train_batch_size);
              missing_module      ModuleNotFoundError "No module named X" for a non-local X;
              missing_data_path   FileNotFoundError reading under a scanned dataset root that is
-                                 not mounted, when a registry dataset is called at that root.
+                                 not mounted, when a registry dataset is called at that root;
+             no_tty              the repo asks the terminal its size and there is none: a
+                                 ValueError / IndexError raised on a source line that runs
+                                 `stty` (`_, w = os.popen('stty size').read().split()`), or
+                                 OSError "Inappropriate ioctl for device" (os.get_terminal_size);
+             async_kwarg         SyntaxError in a repo file whose source line passes `async=`
+                                 to a .cuda() / .to() call (a reserved word since Python 3.7;
+                                 torch renamed it non_blocking=).
   critic   any other real traceback (kind python / cuda), with its repo_frame (S5).
   unfixable no traceback and no known pattern (timeout without progress, Killed, exit codes),
            an OOM without a batch argument, a write into a read-only data mount, a compile
@@ -59,6 +66,9 @@ _INFRA_RE = re.compile(
 _NO_FILE_RE = re.compile(r"No such file or directory: '(?P<path>[^']+)'")
 _COMPILE_ERRORS = frozenset({"SyntaxError", "IndentationError", "TabError"})
 _NO_MODULE_RE = re.compile(r"No module named '(?P<mod>[\w.]+)'")
+_STTY_RE = re.compile(r"\bstty\b")
+_NO_TTY_MSG = "Inappropriate ioctl for device"
+ASYNC_KWARG_RE = re.compile(r"\.(?:cuda|to)\s*\((?:[^()]|\([^()]*\))*?\basync(?=\s*=)")
 _FRAME_RE = re.compile(r'^\s*File "[^"]+", line \d+')
 _OPEN_WRITE_RE = re.compile(
     r"""\bopen\s*\((?:[^()]|\([^()]*\))*?(?:,\s*|mode\s*=\s*)[rbt]*['"][rbt+]*[wax][rbt+]*['"]"""
@@ -251,6 +261,27 @@ def classify(smoke: Mapping[str, Any], ctx: ClassifyContext) -> Classification:
                 reason=f"syntax error in non-repo file {where['file']}:{where['line']} "
                 "(likely environment/version mismatch)",
             )  # fmt: skip
+
+    if exc == "SyntaxError" and frames:
+        where = frames[-1]
+        rel = _repo_path(str(where["file"]), ctx.repo_files)
+        src = next((s for f, s in reversed(_frame_sources(raw)) if f == where["file"]), "")
+        if rel is not None and ASYNC_KWARG_RE.search(src):
+            return Classification(
+                cls="known", pattern="async_kwarg",
+                params={"file": rel, "line": int(where["line"]), "source": src},
+                reason=f"async= in a .cuda()/.to() call at {rel}:{where['line']} (a reserved "
+                "word since Python 3.7; torch's name is non_blocking=)",
+            )  # fmt: skip
+
+    stty = exc in ("ValueError", "IndexError") and any(
+        _STTY_RE.search(s) for _, s in _frame_sources(raw)[-1:]
+    )
+    if stty or (exc == "OSError" and _NO_TTY_MSG in msg):
+        return Classification(
+            cls="known", pattern="no_tty",
+            reason=f"{exc}: the repo asks the terminal its size and the container has none",
+        )  # fmt: skip
 
     if exc in ("ModuleNotFoundError", "ImportError"):
         m = _NO_MODULE_RE.search(msg)

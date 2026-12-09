@@ -5,6 +5,11 @@ Pure domain: text in, text out. Nothing here executes repo code (ast.parse only)
   split_lines / apply_line_edits  lines are split on "\\n" only (git's notion); an edit
                                   replaces lines start..end (1-based, inclusive)
   unified_diff                    git-apply compatible diff (a/<file> b/<file>)
+  diff_touched_lines              the original's 1-based lines a diff's hunks for one file
+                                  replace, plus the lines around each pure insertion
+  apply_unified_diff              the inverse, pure: apply a diff's hunks for one file to its
+                                  text (context must match; a hunk may sit at an offset, the
+                                  nearest match wins); DiffError when it does not apply
   diff_changed_lines              removed + added lines of a unified diff
   value_literals                  multiset of numeric literals of a module, EXCEPT subscript
                                   indices / slice bounds (x[0], x[:, 1]) and INTEGER axis
@@ -94,6 +99,89 @@ def unified_diff(path: str, before: str, after: str, context: int = 3) -> str:
         else:
             out.append(ln + "\n" + _NO_EOL)
     return "".join(out)
+
+
+class DiffError(ValueError):
+    """A unified diff does not apply to the given text."""
+
+
+_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _file_hunks(diff: str, path: str) -> list[tuple[int, int, list[tuple[str, str]]]]:
+    """(old start, old count, [(op, line with its ending)]) of the hunks for `path`."""
+    hunks: list[tuple[int, int, list[tuple[str, str]]]] = []
+    current: str | None = None
+    ops: list[tuple[str, str]] | None = None
+    for ln in split_lines(diff):
+        body = ln[:-1] if ln.endswith("\n") else ln
+        if body.startswith("--- "):
+            ops = None
+            continue
+        if body.startswith("+++ "):
+            current = body[4:].split("\t", 1)[0].strip().removeprefix("b/")
+            ops = None
+            continue
+        m = _HUNK_RE.match(body)
+        if m:
+            ops = None
+            if current == path:
+                ops = []
+                count = 1 if m.group(2) is None else int(m.group(2))
+                hunks.append((int(m.group(1)), count, ops))
+            continue
+        if ops is None:
+            continue
+        if body.startswith("\\"):  # "\ No newline at end of file": the previous line has none
+            if ops:
+                op, text = ops[-1]
+                ops[-1] = (op, text[:-1] if text.endswith("\n") else text)
+            continue
+        if body[:1] in (" ", "-", "+"):
+            ops.append((body[:1], body[1:] + "\n"))
+    return hunks
+
+
+def diff_touched_lines(diff: str, path: str) -> tuple[int, ...]:
+    """The original's 1-based line numbers the hunks for `path` remove or replace; for an
+    insertion, the lines on either side of it. Sorted, unique."""
+    out: set[int] = set()
+    for start, count, ops in _file_hunks(diff, path):
+        cur = start if count else start + 1  # a 0-line hunk names the line before it
+        replacing = False  # a "+" right after "-" lines replaces them: no neighbour touched
+        for op, _ in ops:
+            if op == " ":
+                cur += 1
+                replacing = False
+            elif op == "-":
+                out.add(cur)
+                cur += 1
+                replacing = True
+            elif not replacing:
+                out.update(n for n in (cur - 1, cur) if n >= 1)
+    return tuple(sorted(out))
+
+
+def apply_unified_diff(text: str, diff: str, path: str) -> str:
+    """`text` with the hunks of `diff` for `path` applied (unified_diff's inverse). Each hunk's
+    old lines must occur verbatim; at the stated line, else at the nearest offset after the
+    previous hunk. Raises DiffError when a hunk does not apply."""
+    lines = split_lines(text)
+    offset = 0
+    floor = 0
+    for start, count, ops in _file_hunks(diff, path):
+        old = [t for op, t in ops if op in (" ", "-")]
+        new = [t for op, t in ops if op in (" ", "+")]
+        want = (start if count == 0 else start - 1) + offset
+        n = len(old)
+        hits = [i for i in range(floor, len(lines) - n + 1) if lines[i : i + n] == old]
+        if not hits:
+            raise DiffError(f"{path}: hunk at line {start} does not apply")
+        i = min(hits, key=lambda h: (abs(h - want), h))
+        lines[i : i + len(old)] = new
+        offset = i + len(new) - (start - 1 + len(old)) if count else i + len(new) - start
+        floor = i + len(new)
+    return "".join(lines)
 
 
 def diff_changed_lines(diff: str) -> int:

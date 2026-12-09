@@ -112,7 +112,8 @@ def _claims_harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sec_per_epo
         deps = {
             "runner": runner, "plan_env": lambda out, cpu: plan_env,
             "image_exists": lambda image: True, "build_image": None, "unload": lambda: None,
-            "make_critic": lambda setup: None, "env": env or {},
+            "make_critic": lambda setup: None,
+            "env": {"REPRODUCER_APPROVER": "cli", **(env or {})},
         }  # fmt: skip
         return ex.run_claims(out, store, deps)
 
@@ -173,9 +174,18 @@ def test_full_run_rejected_stays_open_with_reason(
 def test_full_run_below_threshold_or_off_needs_no_approval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    out, run, runner = _claims_harness(tmp_path, monkeypatch, sec_per_epoch=36.0)
-    (r,) = run({"REPRODUCER_APPROVAL": "off"})
+    out, run, runner = _claims_harness(tmp_path, monkeypatch, sec_per_epoch=36.0)  # 2 h
+    # off disables only the optional gate: a run below the threshold needs no approval
+    (r,) = run({"REPRODUCER_APPROVAL": "off", "REPRODUCER_APPROVE_GPU_HOURS": "3"})
     assert r.status == "ran" and runner.calls == 1 and _requests(out) == []
+
+
+def test_off_mode_still_gates_a_full_run_at_the_threshold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, run, runner = _claims_harness(tmp_path, monkeypatch, sec_per_epoch=36.0)  # 2 h >= 1 h
+    (r,) = run({"REPRODUCER_APPROVAL": "off"})
+    assert r.status == "awaiting_approval" and runner.calls == 0 and len(_requests(out)) == 1
 
 
 def test_full_run_strict_gates_a_cheap_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -243,7 +253,7 @@ def test_critic_patch_rejected_is_a_failed_attempt_and_the_note_reaches_the_crit
     assert len(_requests(out)) == 2 and final["critic_state"].stack == ()
 
 
-def test_critic_rejections_hit_the_same_cap(setup_fixture: tuple[Path, Path]) -> None:
+def test_critic_rejections_count_per_invocation(setup_fixture: tuple[Path, Path]) -> None:
     out, spec = setup_fixture
     run_setup(out, spec, _gated())
     prompts = 0
@@ -252,10 +262,145 @@ def test_critic_rejections_hit_the_same_cap(setup_fixture: tuple[Path, Path]) ->
         fakes = _gated()
         final = run_setup(out, spec, fakes)
         prompts += len(fakes.critic_prompts)
+        # a new invocation starts at 0: the stored rejection is one attempt of THIS
+        # invocation (asked again with the note), the earlier ones are audit only
+        assert final_setup_status(final) == "awaiting_approval"
+        assert final["critic_attempts"] == 1
+    assert prompts == MAX_CRITIC_ATTEMPTS  # one new patch for the human per invocation
+    ev = RunStore(out).load_evidence()
+    assert sum(1 for e in ev.values() if e.kind == "critic_patch"
+               and e.content.get("rejected_by_human")) == MAX_CRITIC_ATTEMPTS  # fmt: skip
+    assert len(pending_requests(ev)) == 1
+
+
+def test_new_invocation_on_a_store_with_3_prior_attempts_starts_at_0_and_logs_them(
+    setup_fixture: tuple[Path, Path],
+) -> None:
+    from reproducer.graph.build import build_setup_graph
+    from reproducer.graph.nodes.critic import fold_critic_state
+
+    out, spec = setup_fixture
+    run_setup(out, spec, _gated())
+    for i in range(3):  # each invocation records the previous, human-rejected attempt
+        _decide(out, "rejected", f"no {i}")
+        run_setup(out, spec, _gated())
+    _decide(out, "rejected", "no again")
+    prior = fold_critic_state(RunStore(out).load_evidence().values()).attempts
+    assert prior == 3  # the store holds 3 attempts by earlier invocations
+    fakes, logs = _gated(), []
+    deps = {**fakes.deps(RunStore(out)), "log": logs.append}
+    final = _graph_run(out, spec, fakes, graph=build_setup_graph(deps))  # type: ignore[arg-type]
+    assert final["critic_attempts"] == 1 and len(fakes.critic_prompts) == 1  # started at 0
+    assert any("3 attempt(s) by earlier invocations" in m and "starts at 0/" in m
+               for m in logs), logs  # fmt: skip
+    # the earlier attempts stay in the evidence (audit)
+    assert fold_critic_state(RunStore(out).load_evidence().values()).attempts == 4
+
+
+class _DedupStore(RunStore):
+    """Simulates a store that deduplicates identical rejection records: only the FIRST
+    rejected critic_patch is kept, so anything counted from stored evidence stays at 1."""
+
+    def append_evidence(self, ev: Any) -> bool:
+        if ev.kind == "critic_patch" and not ev.content.get("ok"):
+            if any(e.kind == "critic_patch" and not e.content.get("ok")
+                   for e in self.load_evidence().values()):  # fmt: skip
+                return False
+        return super().append_evidence(ev)
+
+
+def _count_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The in-memory fold does not count either: only the graph state's counter can stop."""
+    push = CriticState.push
+
+    def no_count(self: CriticState, outcome: Any, count: bool = True) -> CriticState:
+        from dataclasses import replace
+
+        return replace(push(self, outcome, count), attempts=self.attempts)
+
+    monkeypatch.setattr(CriticState, "push", no_count)
+
+
+def _graph_run(out: Path, spec: Path, fakes: Fakes, graph: Any = None,
+               config: dict | None = None) -> dict[str, Any]:  # fmt: skip
+    from reproducer.graph.build import SETUP_RECURSION_LIMIT, build_setup_graph
+
+    g = graph or build_setup_graph(fakes.deps(_DedupStore(out)))  # type: ignore[arg-type]
+    init = {"out_dir": str(out), "spec_path": str(spec), "commit": None, "max_chars": 12_000,
+            "max_tokens": 1_500, "status": "running", "configure_attempts": 0,
+            "setup_status": "running", "known_fixes_used": 0, "smoke_iterations": 0,
+            "env_builds": 0}  # fmt: skip
+    cfg = {"recursion_limit": SETUP_RECURSION_LIMIT, **(config or {})}
+    final: dict[str, Any] = {}
+    for state in g.stream(init, config=cfg, stream_mode="values"):
+        assert state.get("critic_attempts", 0) <= MAX_CRITIC_ATTEMPTS
+        final = state
+    return final
+
+
+def test_identical_rejected_patch_stops_at_the_cap_via_the_state_counter(
+    setup_fixture: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An attended code approver rejects the same patch every time (a rejection that does
+    not need a missing human, so the critic may try again); the store keeps one rejection
+    record and the in-memory fold counts nothing. The state counter stops the loop at
+    exactly MAX_CRITIC_ATTEMPTS attempts."""
+    from reproducer.domain.approval import register_approval_handler, unregister_approval_handler
+
+    out, spec = setup_fixture
+    _count_nothing(monkeypatch)
+
+    def same_patch(prompt: str, n: int) -> str:
+        assert n <= MAX_CRITIC_ATTEMPTS, "the loop must stop at the cap"
+        return _item_patch(prompt, n)
+
+    register_approval_handler("reject-bot", lambda r: ("rejected", "no"))
+    try:
+        fakes = Fakes(_index_scenario, critic=same_patch, approval="default",
+                      approver="reject-bot")  # fmt: skip
+        final = _graph_run(out, spec, fakes)
+    finally:
+        unregister_approval_handler("reject-bot")
     assert final_setup_status(final) == "capped" and final["stop_reason"] == "max_critic"
     assert final["critic_attempts"] == MAX_CRITIC_ATTEMPTS
-    assert prompts == MAX_CRITIC_ATTEMPTS - 1  # no critic call once the cap is reached
-    assert pending_requests(RunStore(out).load_evidence()) == []
+    # the deduplicated store shows the same rejected request again: asked without a prompt
+    assert 1 <= len(fakes.critic_prompts) <= MAX_CRITIC_ATTEMPTS
+    evidence = RunStore(out).load_evidence().values()
+    rejected = [e for e in evidence if e.kind == "critic_patch" and not e.content.get("ok")]
+    assert len(rejected) == 1  # the store kept one rejection record (deduplicated)
+
+
+def test_critic_counter_survives_a_resumed_run_on_the_same_thread(
+    setup_fixture: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Human rejections, each followed by a resumed run on the same checkpoint thread: the
+    counter is kept in the checkpoint (the store keeps one rejection record, the fold counts
+    nothing). After the 2nd rejection the deduplicated store shows the critic the same
+    rejected request again: each ask is an attempt, so that resume reaches the cap."""
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from reproducer.graph.build import build_setup_graph
+
+    out, spec = setup_fixture
+    _count_nothing(monkeypatch)
+    fakes = _gated()
+    graph = build_setup_graph(fakes.deps(_DedupStore(out)), checkpointer=InMemorySaver())  # type: ignore[arg-type]
+    thread = {"configurable": {"thread_id": "repro-1"}}
+    final = _graph_run(out, spec, fakes, graph, thread)
+    assert final["stop_reason"] == "awaiting_approval" and final.get("critic_attempts", 0) == 0
+    seen = []
+    for i in range(MAX_CRITIC_ATTEMPTS):
+        if final.get("stop_reason") != "awaiting_approval":
+            break
+        _decide(out, "rejected", f"no {i}")
+        final = _graph_run(out, spec, fakes, graph, thread)
+        seen.append(final["critic_attempts"])
+    assert seen == [1, MAX_CRITIC_ATTEMPTS]  # carried over from the checkpoint, never reset
+    rejected = [e for e in RunStore(out).load_evidence().values()
+                if e.kind == "critic_patch" and not e.content.get("ok")]  # fmt: skip
+    assert len(rejected) == 1
+    assert final_setup_status(final) == "capped" and final["stop_reason"] == "max_critic"
+    assert graph.get_state(thread).values["critic_attempts"] == MAX_CRITIC_ATTEMPTS
 
 
 # --- shared_vault_write ----------------------------------------------------------------------
@@ -278,7 +423,7 @@ def test_shared_vault_write_waits_for_approval(
     out, spec = pipeline_fixture
     _install(monkeypatch, PipelineFakes())
     vault = out / "vault_out"
-    env = {"REPRODUCER_SHARED_VAULT": str(vault)}
+    env = {"REPRODUCER_SHARED_VAULT": str(vault), "REPRODUCER_APPROVER": "cli"}
     final, _ = run_pipeline(out, spec, _ok_fakes(), env=env)
     assert final["vault_approval"].status == "pending" and awaiting_approval(final)
     assert "vault_counts" not in final and not vault.exists()  # nothing written
@@ -322,6 +467,9 @@ def _patch_cli(monkeypatch: pytest.MonkeyPatch, fakes: Fakes) -> Any:
         monkeypatch.setattr(cli, name, fn)
     monkeypatch.delenv("REPRODUCER_VAULT", raising=False)
     monkeypatch.delenv("REPRODUCER_APPROVAL", raising=False)
+    monkeypatch.setenv("REPRODUCER_APPROVER", "cli")  # a human answers through the CLI
+    for name in ("REPRODUCER_UNATTENDED", "CI"):
+        monkeypatch.delenv(name, raising=False)
     return cli
 
 
@@ -337,7 +485,7 @@ def test_cli_reproduce_awaits_then_approve_resumes(
     assert cli.main(args) == 4
     text = capsys.readouterr().out
     assert "=== awaiting approval (final status awaiting_approval) ===" in text
-    assert "approval requests: 1 pending" in text and "shared_vault_write" in text
+    assert "approval requests: 1 awaiting human" in text and "shared_vault_write" in text
     assert "vault:          awaiting_approval (request" in text
 
     (req,) = _requests(out)
@@ -386,7 +534,7 @@ def test_cli_queue_lists_unknowns_and_answer_resolves(
     assert cli.main(["queue", "--out", str(out)]) == 0
     text = capsys.readouterr().out
     assert store.load_evidence() == before  # read-only
-    assert "approval requests: 1 pending" in text and "critic_patch" in text
+    assert "approval requests: 1 awaiting human" in text and "critic_patch" in text
     assert "| " in text and ".item()" in text  # the diff is shown for review
     assert "open unknowns:" in text and "\n  momentum" in text
     assert f"answer --out {out} momentum <value>" in text
@@ -414,7 +562,7 @@ def test_shared_vault_approval_is_standing_per_path(
     store.append_evidence(make_evidence(kind="repo_file", source="t", locator="x", content={},
                                         confidence="derived", authority="rule"))  # fmt: skip
     vault = out / "team_vault"
-    policy = ApprovalPolicy(shared_vault=str(vault))
+    policy = ApprovalPolicy(shared_vault=str(vault), unattended=False)  # a human answers
     g = vault_gate(store, vault, {"Papers/a.md": "v1"}, policy)
     assert g.status == "pending" and g.new_request
     rid = _decide(out, "approved", "ok")
@@ -430,8 +578,178 @@ def test_shared_vault_approval_is_standing_per_path(
     assert len(_requests(out)) == 1 and len(decisions_for(store.load_evidence(), rid)) == 3
     # another vault path is its own standing request
     other = out / "team_vault2"
-    g = vault_gate(store, other, {"Papers/a.md": "v4"}, ApprovalPolicy(shared_vault=str(other)))
+    g = vault_gate(
+        store,
+        other,
+        {"Papers/a.md": "v4"},
+        ApprovalPolicy(shared_vault=str(other), unattended=False),
+    )
     assert g.status == "pending" and len(_requests(out)) == 2
+
+
+@pytest.mark.parametrize("mode", ["default", "off"])
+@pytest.mark.parametrize("relays", [False, True])
+def test_shared_vault_write_needs_a_human_relaying_handler(
+    pipeline_fixture: tuple[Path, Path], relays: bool, mode: str
+) -> None:
+    """The shared vault is a human-only gate: REPRODUCER_APPROVAL=off does not disable it (a
+    code-only handler is still non_human_approver); off skips only the optional gates."""
+    from reproducer.domain.approval import (
+        policy_from_env,
+        register_approval_handler,
+        unregister_approval_handler,
+    )
+    from reproducer.graph.nodes.pipeline import vault_gate
+
+    out, _ = pipeline_fixture
+    store = RunStore(out)
+    store.append_evidence(make_evidence(kind="repo_file", source="t", locator="x", content={},
+                                        confidence="derived", authority="rule"))  # fmt: skip
+    vault = out / "team_vault"
+    register_approval_handler("vault-bot", lambda r: ("approved", "looks fine"),
+                              relays_human=relays)  # fmt: skip
+    try:
+        policy = policy_from_env({"REPRODUCER_SHARED_VAULT": str(vault),
+                                  "REPRODUCER_APPROVAL": mode})  # fmt: skip
+        g = vault_gate(store, vault, {"Papers/a.md": "v1"}, policy)
+        if mode == "off":  # an optional gate (a private vault) is skipped: nothing is filed
+            n = len(store.load_evidence())
+            private = vault_gate(store, out / "my_vault", {"Papers/a.md": "v1"}, policy)
+            assert private.proceed and len(store.load_evidence()) == n
+    finally:
+        unregister_approval_handler("vault-bot")
+    kinds = [e.kind for e in store.load_evidence().values()]
+    if relays:
+        assert g.status == "approved" and "approval_decision" in kinds
+        assert "approval_auto_rejected" not in kinds
+    else:
+        assert g.status == "rejected" and "approval_decision" not in kinds
+        (log,) = [e for e in store.load_evidence().values()
+                  if e.kind == "approval_auto_rejected"]  # fmt: skip
+        assert log.content["reason"] == "non_human_approver"
+        assert "shared vault" in log.content["detail"]
+        # standing: the next write is still rejected without asking again
+        again = vault_gate(store, vault, {"Papers/a.md": "v2"}, policy)
+        assert again.status == "rejected" and len(_requests(out)) == 1
+
+
+def _vault_store(out: Path) -> RunStore:
+    store = RunStore(out)
+    store.append_evidence(make_evidence(kind="repo_file", source="t", locator="x", content={},
+                                        confidence="derived", authority="rule"))  # fmt: skip
+    return store
+
+
+def _vault_with(name: str, relays: bool, answer: str, store: RunStore, vault: Path,
+                notes: dict) -> Any:  # fmt: skip
+    from reproducer.domain.approval import (
+        policy_from_env,
+        register_approval_handler,
+        unregister_approval_handler,
+    )
+    from reproducer.graph.nodes.pipeline import vault_gate
+
+    asked: list[str] = []
+
+    def handler(r: Any) -> tuple[str, str]:
+        asked.append(r.evidence_id)
+        return answer, f"{name}: {answer}"
+
+    register_approval_handler(name, handler, relays_human=relays)  # type: ignore[arg-type]
+    try:
+        env = {"REPRODUCER_SHARED_VAULT": str(vault), "REPRODUCER_APPROVER": name}
+        return vault_gate(store, vault, notes, policy_from_env(env)), asked
+    finally:
+        unregister_approval_handler(name)
+
+
+def test_code_only_vault_rejection_does_not_stand_a_human_is_asked_again(
+    pipeline_fixture: tuple[Path, Path],
+) -> None:
+    from reproducer.domain.approval import decision_for, policy_from_env
+    from reproducer.graph.nodes.pipeline import vault_gate
+
+    out, _ = pipeline_fixture
+    store, vault = _vault_store(out), out / "team_vault"
+    g1, asked1 = _vault_with("bot", False, "approved", store, vault, {"Papers/a.md": "v1"})
+    assert g1.status == "rejected" and len(asked1) == 1  # non_human_approver
+    (req,) = _requests(out)
+    # the next write: the same standing request, asked again; a human-relaying UI approves
+    g2, asked2 = _vault_with("ui", True, "approved", store, vault, {"Papers/a.md": "v2"})
+    assert g2.status == "approved" and asked2 == [req.evidence_id]
+    assert len(_requests(out)) == 1
+    dec = decision_for(store.load_evidence(), req.evidence_id)
+    assert dec is not None and (dec.kind, dec.authority) == ("approval_decision", "human")
+    # a human approval stands: a later write is not asked again
+    g3, asked3 = _vault_with("bot", False, "rejected", store, vault, {"Papers/a.md": "v3"})
+    assert g3.status == "approved" and asked3 == []
+    # and an automated approval never stands either: unattended, a code answer is not reused
+    store2 = _vault_store(out / "second")
+    _vault_with("bot", False, "approved", store2, vault, {"Papers/a.md": "v1"})
+    shut = policy_from_env({"REPRODUCER_SHARED_VAULT": str(vault)})
+    assert shut.unattended
+    for i in (1, 2):
+        g = vault_gate(store2, vault, {"Papers/a.md": f"w{i}"}, shut)
+        assert g.status == "rejected" and g.unattended
+    logs = [e for e in store2.load_evidence().values() if e.kind == "approval_auto_rejected"
+            and e.content["reason"] == "no_approver"]  # fmt: skip
+    assert len(logs) == 2  # each later rejection logged
+
+
+def test_automated_full_run_approval_applies_to_that_call_only(tmp_path: Path) -> None:
+    from reproducer.domain.approval import (
+        approval_request_evidence,
+        policy_from_env,
+        register_approval_handler,
+        request_digest,
+        unregister_approval_handler,
+    )
+    from reproducer.graph.nodes.execute import full_run_gate
+
+    store = RunStore(tmp_path / "out")
+    req = approval_request_evidence(
+        action="full_run", subject="c1", cost={"gpu_h": 0.5}, detail={"command": "python x"},
+        input_digest=request_digest("full_run", {"claim_id": "c1", "run_digest": "r"}),
+        source="repo:x@0", links=("p" * 64,),
+    )  # fmt: skip
+    answers = iter(["approved", "rejected"])
+    register_approval_handler("bot", lambda r: (next(answers), "auto"))
+    try:
+        policy = policy_from_env({"REPRODUCER_APPROVAL": "strict"})
+        assert full_run_gate(store, req, policy, 0.5).status == "approved"
+        assert full_run_gate(store, req, policy, 0.5).status == "rejected"  # asked again
+    finally:
+        unregister_approval_handler("bot")
+    autos = [e for e in store.load_evidence().values() if e.kind == "approval_automated"]
+    assert [(a.content["ask"], a.content["decision"]) for a in autos] == [
+        (0, "approved"),
+        (1, "rejected"),
+    ]
+    assert len([e for e in store.load_evidence().values() if e.kind == "approval_request"]) == 1
+
+
+def test_cli_queue_shows_a_code_only_answered_request_as_awaiting_human(
+    pipeline_fixture: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from reproducer.cli import print_queue
+
+    out, _ = pipeline_fixture
+    store, vault = _vault_store(out), out / "team_vault"
+    g, _asked = _vault_with("bot", False, "approved", store, vault, {"Papers/a.md": "v1"})
+    assert g.status == "rejected"  # non_human_approver
+    (req,) = _requests(out)
+    capsys.readouterr()
+    assert print_queue(out, RunStore(out)) == 1
+    text = capsys.readouterr().out
+    assert "approval requests: 1 awaiting human" in text
+    assert f"[{req.evidence_id[:12]}] shared_vault_write" in text and "(awaiting human)" in text
+    assert ("code answer (newest of 1, not standing): rejected (answered approved: "
+            "non_human_approver) by handler:bot") in text  # fmt: skip
+    assert f"approve --out {out} {req.evidence_id[:12]}" in text
+    # once a human decides, it leaves the queue
+    store.append_evidence(approval_decision_evidence(req, "approved", "ok"))
+    capsys.readouterr()
+    assert print_queue(out, RunStore(out)) == 0
 
 
 def test_cli_vault_command_is_gated_for_the_shared_vault(

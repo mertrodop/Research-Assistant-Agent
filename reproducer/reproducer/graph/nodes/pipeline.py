@@ -48,9 +48,11 @@ from reproducer.domain.approval import (
     ApprovalPolicy,
     GateResult,
     approval_request_evidence,
+    file_request,
     gate,
     policy_from_env,
     request_digest,
+    unattended_rejection_evidence,
 )
 from reproducer.domain.breaker import (
     breaker_state,
@@ -350,18 +352,25 @@ def join_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
 
 
 def evaluate_store(
-    store: RunStore, env: Mapping[str, str] | None = None
+    store: RunStore,
+    env: Mapping[str, str] | None = None,
+    plan_failures: Mapping[str, str] | None = None,
 ) -> tuple[tuple[ResultClaim, ...], dict[str, ClaimEvaluation]]:
     """(claims, evaluations) recomputed from the store (read-only); the ledger's trial limit
-    is REPRODUCER_MAX_TRIALS of env (default os.environ). Raises ValueError when there are
-    no claims or no pre-registered tolerance."""
+    is REPRODUCER_MAX_TRIALS of env (default os.environ). plan_failures (claim_id -> why it
+    did not plan; default: recomputed from the store, stored_plan_failures) makes such a
+    claim open with its reason. Raises ValueError when there are no claims or no
+    pre-registered tolerance."""
     evidence = store.load_evidence()
     unknowns = fold_unknowns(store.load_events(), evidence)
     claims = tuple(c for c, _ in paper_claims(evidence).values())
     if not claims:
         raise ValueError("no paper_claim evidence: configure with --spec first")
     max_tries = max_trials_from_env(os.environ if env is None else env)
-    return claims, evaluate_claims(claims, evidence, unknowns, max_tries=max_tries)
+    if plan_failures is None:
+        plan_failures = stored_plan_failures(store, store.root)
+    return claims, evaluate_claims(claims, evidence, unknowns, max_tries=max_tries,
+                                   plan_failures=plan_failures)  # fmt: skip
 
 
 def render_store_vault(
@@ -378,7 +387,7 @@ def render_store_vault(
     evidence = store.load_evidence()
     events = store.load_events()
     unknowns = fold_unknowns(events, evidence)
-    claims, evals = evaluate_store(store, env)
+    claims, evals = evaluate_store(store, env, plan_failures)
     notes = render_vault(
         evidence, events, unknowns, evals,
         call_records=store.load_call_records(), run_files=run_files(out_dir, evidence),
@@ -433,16 +442,19 @@ def targets_shared_vault(root: Path, policy: ApprovalPolicy) -> bool:
 def vault_gate(
     store: RunStore, root: Path, notes: Mapping[str, str], policy: ApprovalPolicy
 ) -> GateResult:
-    """Gate a vault write; files the request when it is new. The shared vault path of the
-    policy is compared resolved."""
+    """Gate a vault write; files the request when it is new, and asks the approver again for
+    a stored request no human decided (an automated answer never stands). The shared vault
+    path of the policy is compared resolved."""
     if policy.shared_vault:
         policy = dataclasses.replace(policy, shared_vault=str(Path(policy.shared_vault).resolve()))
     req = vault_request(store, root, notes)
     g = gate(store.load_evidence(), req, policy, float(len(notes)))
-    if g.new_request:
-        req = vault_request(store, root, notes, g.reason)
-        store.append_evidence(req)
-        g = dataclasses.replace(g, request=req)
+    if g.unattended:
+        store.append_evidence(unattended_rejection_evidence(g))
+        return g
+    if g.status == "pending":  # new, or stored with no human decision: ask (again)
+        g = file_request(store.append_evidence, g, vault_request(store, root, notes, g.reason),
+                         policy)  # fmt: skip
     return g
 
 
@@ -508,7 +520,8 @@ def evaluate_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str
     """evaluations (and, with the loop on, reflect_info) of the selected claims: all, or only
     the --claim one (the others are not evaluated, so never reflected on)."""
     try:
-        claims, evals = evaluate_store(deps["store"], deps.get("env", os.environ))
+        claims, evals = evaluate_store(deps["store"], deps.get("env", os.environ),
+                                       state.get("plan_failures"))  # fmt: skip
     except ValueError as e:
         return {"evaluate_error": str(e)}
     keep = set(selected_claims(state, evals))

@@ -175,7 +175,10 @@ class SetupState(ConfigureState, total=False):
     smoke_iterations: int
     smoke_log: Annotated[list[Any], operator.add]  # IterationSummary per smoke run
     known_fixes_used: int  # <= routing.MAX_KNOWN_FIXES
-    critic_attempts: int  # <= critic.MAX_CRITIC_ATTEMPTS (stored attempts count)
+    critic_attempts: int  # <= critic.MAX_CRITIC_ATTEMPTS: the critic loop's bounded counter,
+    # +1 per critic attempt (applied, rejected in code, denied, auto-rejected, failed); the
+    # cap's authority (stored evidence is the audit trail). Seeded from the store only when a
+    # fresh invocation has no state
     # resume (full pipeline only): stages taken from the store instead of re-run
     resumed: list[str]  # "subtasks" (stored A/B/C output), "smoke" (a passed smoke with the
     # current smoke input digest)

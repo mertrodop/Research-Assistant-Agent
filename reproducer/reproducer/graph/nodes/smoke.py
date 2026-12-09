@@ -21,8 +21,16 @@ max_fixes). If the re-smoke after a patch keeps the error signature, the patch i
 (Iteration.reverted -> critic_revert evidence) and the critic is asked again with its diff;
 otherwise a repeated signature = no new evidence -> stop. Without a critic: stop. unfixable,
 a repeated fix (loop guard), max_fixes / max_critic reached, an invalid or skipped critic:
-stop with capped=True. Patches are applied to each per-run copy in order (prepare_workdir),
-never to the clone.
+stop with capped=True. A patch rejected because it needs a human while no approver can
+answer (CriticOutcome.needs_human) stops at once: needs_human_unattended, no further critic
+call. A known rule_patch fix (async_kwarg) is made and checked by critic.rule_patch and goes
+on the patch stack without counting as a critic attempt (rule_step). Patches are applied to
+each per-run copy in order (prepare_workdir), never to the clone. A capped iteration keeps
+its stop reason (smoke_result stop_reason; the ledger shows it for claims never planned).
+
+Critic attempt counter: per invocation (graph thread). A new invocation starts at 0 (the
+earlier attempts stay in the store for audit and are logged); a resumed thread keeps its
+count.
 
 The second half (prepare_smoke, make_build, record_iteration, smoke_node) reads the stored
 facts for a smoke run and persists each iteration; the CLI `smoke` command and the setup
@@ -72,6 +80,7 @@ from reproducer.graph.nodes.critic import (
 )
 from reproducer.graph.nodes.data import dataset_roots, latest_repo_evidence, stored_mount_plan
 from reproducer.graph.nodes.env import PlanEnvFn, build_env_image, prepare_env
+from reproducer.graph.nodes.frozen import approved_eval_diffs, ensure_manifest
 from reproducer.graph.nodes.subtasks import candidate_entrypoints
 from reproducer.graph.routing import (
     MAX_KNOWN_FIXES,
@@ -92,6 +101,7 @@ from reproducer.providers.docker_runner import (
 from reproducer.providers.git import list_files, read_text
 from reproducer.providers.store import RunStore, make_ref
 from reproducer.rules.classify import Classification, ClassifyContext, classify
+from reproducer.rules.frozen import FrozenManifest
 from reproducer.rules.known_fixes import (
     FixAction,
     FixState,
@@ -149,10 +159,13 @@ class SmokeInputs:
     prep_dirs: tuple[str, ...] = ()  # known fix: dirs created in each per-run copy
     fix_overrides: tuple[Override, ...] = ()  # known fix: command overrides (after budget)
     patches: tuple[str, ...] = ()  # critic patch stack: unified diffs applied in order
+    frozen: frozenset[str] = frozenset()  # frozen eval files: a patch to one is never applied
+    approved_eval: frozenset[str] = frozenset()  # ... unless a human approved it (patch_approved)
     gpu: bool = True
     timeout_s: float = DEFAULT_TIMEOUT_S
     probe_cmd: tuple[str, ...] = GPU_PROBE_CMD
     mem: str = "12g"
+    tty: bool = False  # known fix no_tty: containers get a pseudo-TTY
 
 
 @dataclass(frozen=True)
@@ -231,6 +244,7 @@ def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResul
                 mem=inp.mem,
                 log_path=logs[stage],
                 name=f"reproducer-{run_dir.name}-{stage}",
+                **({"tty": True} if inp.tty else {}),
                 **kw,
             )
         finally:
@@ -256,7 +270,14 @@ def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResul
 
     # 2. imports: third-party + local modules, never the entrypoint
     modules = list(dict.fromkeys((*inp.third_party, *inp.local_modules)))
-    work = prepare_workdir(inp.clone_dir, inp.patches, run_dir / "imports-work", inp.prep_dirs)
+    work = prepare_workdir(
+        inp.clone_dir,
+        inp.patches,
+        run_dir / "imports-work",
+        inp.prep_dirs,
+        inp.frozen,
+        inp.approved_eval,
+    )
     res = container(
         "imports",
         ["python", "-c", IMPORT_SCRIPT, json.dumps(modules)],
@@ -271,7 +292,8 @@ def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResul
 
     # 3. the repo run (no epoch / step budget argument: time-boxed)
     time_box = min(TIME_BOX_S, inp.timeout_s) if plan.mode == "time_boxed" else None
-    work = prepare_workdir(inp.clone_dir, inp.patches, run_dir / "run-work", inp.prep_dirs)
+    work = prepare_workdir(inp.clone_dir, inp.patches, run_dir / "run-work", inp.prep_dirs,
+                           inp.frozen, inp.approved_eval)  # fmt: skip
     start = time.monotonic()
     res = container(
         "run", plan.argv, work, time_box if time_box is not None else inp.timeout_s,
@@ -333,6 +355,7 @@ class Iteration:
     capped: bool  # set only when the loop stops for good on this run
     critic: CriticOutcome | None = None  # the critic attempt made after this run, if any
     reverted: AppliedPatch | None = None  # patch dropped: this run kept its error signature
+    stop_reason: str | None = None  # why the loop stopped for good (set with capped)
 
 
 @dataclass(frozen=True)
@@ -375,9 +398,12 @@ def smoke_step(
     known_fixes_used: int = 0,
     max_fixes: int = MAX_KNOWN_FIXES,
     max_critic: int = MAX_CRITIC_ATTEMPTS,
+    critic_attempts: int | None = None,
 ) -> SmokeStep:
     """Run, classify (code), judge the pending critic patch (same signature after it -> revert)
-    and decide. A known fix that would be a no-op becomes `unfixable` (loop guard)."""
+    and decide. A known fix that would be a no-op becomes `unfixable` (loop guard).
+    critic_attempts: the attempt counter that bounds the critic (the graph state's; default
+    cstate.attempts)."""
     inp = replace(build(state), patches=tuple(p.diff for p in cstate.stack))
     res = run_smoke(inp, runner=runner)
     digest = smoke_input_digest(
@@ -420,15 +446,16 @@ def smoke_step(
     decision = decide_smoke(
         last,
         known_fixes_used=known_fixes_used,
-        critic_attempts=cstate.attempts,
+        critic_attempts=cstate.attempts if critic_attempts is None else critic_attempts,
         max_fixes=max_fixes,
         max_critic=max_critic,
         auto_fix=auto_fix,
         has_critic=has_critic,
     )
     it = Iteration(
-        res, inp.image, state, digest, c, None, capped=decision.capped, reverted=reverted
-    )
+        res, inp.image, state, digest, c, None, capped=decision.capped, reverted=reverted,
+        stop_reason=decision.stop if decision.capped else None,
+    )  # fmt: skip
     return SmokeStep(it, cstate, action if decision.route == "known" else None, failed, decision,
                      last)  # fmt: skip
 
@@ -439,6 +466,7 @@ class CriticStep:
     critic_state: CriticState
     stop: StopReason | None  # None: patched, re-smoke
     reason: str
+    attempts: int = 0  # critic attempts made in this step (each one counts towards the cap)
 
 
 def critic_step(
@@ -447,33 +475,63 @@ def critic_step(
     critic: CriticFn,
     failed: tuple[AppliedPatch, ...] = (),
     max_critic: int = MAX_CRITIC_ATTEMPTS,
+    used: int | None = None,
 ) -> CriticStep:
     """One critic attempt for a `critic` iteration (cap checked by decide_smoke before).
-    awaiting_approval: the patch waits for a human (not pushed, not capped: stop). A human
-    rejection is a failed attempt (pushed); the critic is asked again with the rejection as
-    new evidence while the cap allows."""
+    awaiting_approval: the patch waits for a human (not pushed, not capped: stop). A rejection
+    (human, in code, fail-closed) is a failed attempt (pushed); the critic is asked again with
+    the rejection as new evidence while the cap allows. used: the attempt counter so far (the
+    graph state's; default cstate.attempts). The cap is checked on used + the attempts made
+    here (CriticStep.attempts), never on stored evidence: identical, deduplicated rejection
+    records still count once per attempt."""
     res, c = it.result, it.classification
     assert res.traceback is not None and c is not None
-    capped = replace(it, capped=True)
+    base = cstate.attempts if used is None else used
+    made = 0
+
+    def stop(out: CriticOutcome, why: StopReason, reason: str) -> CriticStep:
+        capped = replace(it, capped=True, critic=out, stop_reason=why)
+        return CriticStep(capped, cstate, why, reason, made)
+
     out = critic(res.traceback, res.plan.command, cstate.stack, cstate.last_signature, failed)
     while out.status == "rejected":
-        cstate = cstate.push(out)
-        if cstate.attempts >= max_critic:
-            return CriticStep(replace(capped, critic=out), cstate, "max_critic",
-                              f"{max_critic} critic attempts used; {out.reason}")  # fmt: skip
+        cstate, made = cstate.push(out), made + 1
+        if out.needs_human:  # no approver can answer: another critic call cannot help
+            return stop(out, "needs_human_unattended",
+                        f"{out.reason}; needs a human and no approver is configured")  # fmt: skip
+        if base + made >= max_critic:
+            return stop(out, "max_critic", f"{max_critic} critic attempts used; {out.reason}")
         out = critic(res.traceback, res.plan.command, cstate.stack, cstate.last_signature, failed)
     if out.status == "awaiting_approval":
-        return CriticStep(replace(it, critic=out), cstate, "awaiting_approval", out.reason)
+        return CriticStep(replace(it, critic=out), cstate, "awaiting_approval", out.reason, made)
     if out.status == "skipped":
-        return CriticStep(replace(capped, critic=out), cstate, "no_new_evidence", out.reason)
+        return stop(out, "no_new_evidence", out.reason)
     if out.status == "no_target":
-        return CriticStep(
-            replace(capped, critic=out), cstate, "unfixable", f"{c.reason}; {out.reason}"
-        )
-    cstate = cstate.push(out)
+        return stop(out, "unfixable", f"{c.reason}; {out.reason}")
+    cstate, made = cstate.push(out), made + 1
     if out.patch is None:
-        return CriticStep(replace(capped, critic=out), cstate, "critic_failed", out.reason)
-    return CriticStep(replace(it, critic=out), cstate, None, out.reason)
+        return stop(out, "critic_failed", out.reason)
+    return CriticStep(replace(it, critic=out), cstate, None, out.reason, made)
+
+
+RuleFn = Callable[[Iteration, CriticState, FixAction], CriticOutcome]
+
+
+def rule_step(
+    it: Iteration, cstate: CriticState, action: FixAction, out: CriticOutcome
+) -> CriticStep:
+    """The outcome of a rule_patch known fix (critic.rule_patch) for this iteration: patched
+    -> on the stack (count=False: not a critic attempt), the fix recorded with the run;
+    awaiting_approval -> stop (not capped); rejected / no_target -> stop, capped
+    (needs_human_unattended when no approver could answer, else unfixable)."""
+    if out.status == "patched" and out.patch is not None:
+        return CriticStep(replace(it, action=action, critic=out), cstate.push(out, count=False),
+                          None, out.reason)  # fmt: skip
+    if out.status == "awaiting_approval":
+        return CriticStep(replace(it, critic=out), cstate, "awaiting_approval", out.reason)
+    why: StopReason = "needs_human_unattended" if out.needs_human else "unfixable"
+    return CriticStep(replace(it, critic=out, capped=True, stop_reason=why), cstate, why,
+                      f"rule patch: {out.reason}")  # fmt: skip
 
 
 def smoke_loop(
@@ -488,13 +546,17 @@ def smoke_loop(
     critic: CriticFn | None = None,
     critic_state: CriticState | None = None,
     max_critic: int = MAX_CRITIC_ATTEMPTS,
+    rule: RuleFn | None = None,
 ) -> LoopOutcome:
     """Smoke until it passes or a stop condition; record(iteration) persists each run (and its
-    fix or critic patch) before the next one starts. critic_state carries the patch stack,
-    the last critic signature and the attempts made so far (from stored evidence).
-    The setup graph runs the same steps (smoke_step / apply_fix / critic_step) as nodes."""
+    fix or critic patch) before the next one starts. critic_state carries the patch stack and
+    the last critic signature (from stored evidence); the attempt counter is this call's
+    (starts at 0). rule: makes and checks a rule_patch fix (critic.rule_patch; None: such a
+    fix stops the loop, unfixable). The setup graph runs the same steps (smoke_step /
+    apply_fix / rule_step / critic_step) as nodes."""
     state = state or FixState()
     cstate = critic_state or CriticState()
+    used = 0  # this invocation's attempt counter (the cap's authority)
     iterations: list[Iteration] = []
     fixes = 0
 
@@ -507,9 +569,25 @@ def smoke_loop(
         step = smoke_step(
             build, ctx, state, cstate, runner=runner, auto_fix=auto_fix,
             has_critic=critic is not None, known_fixes_used=fixes, max_fixes=max_fixes,
-            max_critic=max_critic,
+            max_critic=max_critic, critic_attempts=used,
         )  # fmt: skip
         cstate, d = step.critic_state, step.decision
+        if d.route == "known" and step.action is not None and step.action.kind == "rule_patch":
+            if rule is None:
+                why = "a rule patch needs its checks (no rule function given)"
+                out = CriticOutcome(status="no_target", signature="", reason=why)
+            else:
+                out = rule(step.iteration, cstate, step.action)
+            rs = rule_step(step.iteration, cstate, step.action, out)
+            cstate = rs.critic_state
+            if rs.stop is None:
+                keep(rs.iteration)
+                state = apply_fix(state, step.action)
+                fixes += 1
+                continue
+            keep(rs.iteration)
+            return LoopOutcome(iterations=tuple(iterations), state=state, stop=rs.stop,
+                               reason=rs.reason, critic_state=cstate)  # fmt: skip
         if d.route == "known":
             assert step.action is not None
             keep(replace(step.iteration, action=step.action))
@@ -519,8 +597,8 @@ def smoke_loop(
         final, stop, reason = step.iteration, d.stop, d.reason
         if d.route == "critic":
             assert critic is not None
-            cs = critic_step(step.iteration, cstate, critic, step.failed, max_critic)
-            cstate = cs.critic_state
+            cs = critic_step(step.iteration, cstate, critic, step.failed, max_critic, used)
+            cstate, used = cs.critic_state, used + cs.attempts
             if cs.stop is None:
                 keep(cs.iteration)
                 continue
@@ -619,6 +697,7 @@ class SmokeSetup:
     # path -> lines computing the printed metric values, across imported repo modules
     # (metric_resolve; a critic patch touching them is flagged)
     feeding_texts: dict[str, list[str]] = field(default_factory=dict)
+    manifest: FrozenManifest | None = None  # frozen eval files / regions (after subtask C)
 
     @property
     def base_mounts(self) -> list[tuple[str, str]]:
@@ -628,6 +707,7 @@ class SmokeSetup:
 def prepare_smoke(out: Path, store: RunStore, entrypoint: str | None = None) -> SmokeSetup:
     """Raises ValueError / OSError when there is nothing to smoke."""
     repo_dir = out / "repo"
+    found = ensure_manifest(out, store)
     source, evidence = latest_repo_evidence(store)
     ep_ev, path, example = smoke_entrypoint(evidence, source, entrypoint)
     repo_paths = frozenset(f.path for f in list_files(repo_dir) if not f.is_symlink)
@@ -675,6 +755,7 @@ def prepare_smoke(out: Path, store: RunStore, entrypoint: str | None = None) -> 
         critic_state0=fold_critic_state(stored),
         metric_lines=metric_lines, metric_texts=metric_texts, ctx=ctx,
         cache=str(data_cache_dir().resolve()), feeding_texts=feeding_texts,
+        manifest=found[1] if found is not None else None,
     )  # fmt: skip
 
 
@@ -720,6 +801,9 @@ def make_build(
             timeout_s=timeout_s,
             prep_dirs=state.prep_dirs,
             fix_overrides=state.overrides,
+            tty=state.tty,
+            frozen=setup.manifest.frozen_paths() if setup.manifest else frozenset(),
+            approved_eval=frozenset(approved_eval_diffs(store.load_evidence(), setup.source)),
         )
 
     return build
@@ -757,9 +841,12 @@ def record_iteration(
         capped=it.capped,
         source=source,
         locator=f"smoke:{res.run_dir.name}",
-        details=res.details(
-            attempt=attempts, log_ref=log_ref, image=it.image, input_digest=it.input_digest
-        ),
+        details={
+            **res.details(
+                attempt=attempts, log_ref=log_ref, image=it.image, input_digest=it.input_digest
+            ),
+            **({"stop_reason": it.stop_reason} if it.capped and it.stop_reason else {}),
+        },
         links=(setup.entry_evidence.evidence_id,),
     )
     store.append_evidence(smoke_ev)
@@ -870,8 +957,21 @@ def smoke_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, A
     # first entry: the stored fix / critic state; afterwards the in-state one
     fix_state = state["fix_state"] if "fix_state" in state else setup.fix_state0
     cstate = state["critic_state"] if "critic_state" in state else setup.critic_state0
-    # like critic_attempts: counted from the store, so the cap holds across invocations
+    # critic_attempts: the graph state's counter is the cap's authority (incremented by the
+    # critic node once per attempt), per invocation: a new invocation (no state) starts at 0,
+    # a resumed thread keeps its count; the earlier attempts stay in the store (audit, logged
+    # here). known fixes: counted from the store, so the cap holds across invocations
     # (apply_known_fix records each fix before the next smoke entry)
+    if "critic_attempts" in state:
+        attempts = min(MAX_CRITIC_ATTEMPTS, int(state["critic_attempts"]))
+    else:
+        attempts = 0
+        if setup.critic_state0.attempts:
+            deps.get("log", _no_log)(
+                f"critic:         {setup.critic_state0.attempts} attempt(s) by earlier "
+                f"invocations in the store (audit); this invocation starts at 0/"
+                f"{MAX_CRITIC_ATTEMPTS}"
+            )
     used = setup.known_fixes0
     deps["unload"]()
     build = make_build(
@@ -886,7 +986,7 @@ def smoke_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, A
     )
     try:
         step = smoke_step(build, setup.ctx, fix_state, cstate, runner=deps["runner"],
-                          known_fixes_used=used)  # fmt: skip
+                          known_fixes_used=used, critic_attempts=attempts)  # fmt: skip
     except ValueError as e:
         return {"setup_status": "smoke_failed", "stop_reason": "smoke_failed",
                 "stop_detail": str(e)}  # fmt: skip
@@ -894,7 +994,7 @@ def smoke_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, A
         "smoke_setup": setup,
         "fix_state": fix_state,
         "critic_state": step.critic_state,
-        "critic_attempts": step.critic_state.attempts,
+        "critic_attempts": attempts,
         "known_fixes_used": used,
         "last_smoke": step.last,
         "smoke_iterations": n,

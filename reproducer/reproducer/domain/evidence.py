@@ -70,6 +70,35 @@ EvidenceKind = Literal[
     "fallback",  # a graph invocation that took the default fallback route (graph/build.py
     # fallback_node; authority rule, derived): content {router_or_node, reason, detail};
     # locator fallback:<invocation stamp>. One per invocation; claims stay open
+    "frozen_manifest",  # eval files / regions frozen after subtask C (rules/frozen.py;
+    # authority rule, derived): content {manifest, unlocated}; links: the workflow evidence.
+    # The first one stored for a source is the one every check uses
+    "patch_rejected",  # a patch refused in code before it was applied (authority rule,
+    # derived): content {file, reason: frozen_eval_file | frozen_eval_region |
+    # shared_file_unsourced | region_unverifiable | region_already_changed, detail, diff,
+    # origin}; links: the manifest (+ request/decision)
+    "patch_approved",  # a human-approved critic patch to a shared train/eval file or eval
+    # code (authority rule, derived): content {file, shared, approver, decision_id, claim_ids,
+    # diff, eval_code?}; links: the request + the decision. Runs using it are marked; their
+    # claims cap at inferred
+    "approval_auto_rejected",  # an action needing a human, rejected because no approver can
+    # answer (domain/approval.py; authority rule, derived): content {action, subject,
+    # input_digest, reason: no_approver | non_human_approver, detail, request_id?}; links:
+    # what the request would link (no_approver: nothing was filed, a later attended run asks
+    # again) or the request + the automated answer (non_human_approver)
+    "approval_automated",  # an automated (not human-relaying) approval handler's answer
+    # (domain/approval.py; authority rule, derived; NEVER an approval_decision): content
+    # {request_id, decision (effective: an approval of a request that requires a human is
+    # rejected), answered, note, approver, reason?}; links: the request. A human decision on
+    # the same request takes precedence
+    "eval_integrity_fail",  # a frozen eval file / region changed before an evaluation run
+    # (authority execution, observed): content {claim_id, run_id, run_digest, mismatches};
+    # the run is invalid: never executed, never scored. content reason: approved_diff_not_
+    # applicable (+ patch_id) | frozen_file_changed | frozen_file_missing | region_changed |
+    # region_unverifiable | approved_region_unverifiable; each mismatch has its own reason.
+    # Also, when the claim manifest is
+    # built (authority rule, derived; no run): content {reason: smoke_patch_in_claim_region,
+    # patch_id, file, lines, detail, claim_ids}; links: the claim manifest
 ]
 Confidence = Literal["observed", "derived", "inferred"]
 # "rule": a deterministic code decision (env plan, known fix). Like "llm", it never resolves

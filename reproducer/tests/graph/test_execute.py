@@ -234,6 +234,29 @@ def test_raw_metric_name_from_the_metric_line() -> None:
     assert raw_metric_name([], PATTERN) == "test_acc"  # fallback: the pattern's literal
 
 
+MIXUP_LINE = (
+    "progress_bar(batch_idx, len(testloader), 'Loss: %.3f | Acc: %.3f%% (%d/%d)' % "
+    "(test_loss/(batch_idx+1), 100.*correct/total, correct, total))"
+)
+
+
+def test_raw_metric_name_is_the_label_of_the_captured_placeholder() -> None:
+    """mixup: the pattern captures Acc (index 1); the key was raw:Loss (first label)."""
+    pattern = parse_metric_line(MIXUP_LINE, 1).pattern
+    assert raw_metric_name([MIXUP_LINE], pattern) == "Acc"
+    assert raw_metric_name([], pattern) == "Acc"  # fallback: the label right before the value
+    assert raw_metric_name([MIXUP_LINE], parse_metric_line(MIXUP_LINE, 0).pattern) == "Loss"
+    log = "Loss: 0.211 | Acc: 95.390% (9539/10000)\n"
+    ms = MetricSpec(claim_metric="test_error", pattern=pattern, which="last",
+                    conversion="accuracy_percent_to_error_percent",
+                    raw_name=raw_metric_name([MIXUP_LINE], pattern))  # fmt: skip
+    res, _ = experiment_result(
+        claim_id="c10", run_id="r", exit_code=0, timed_out=False, log_text=log, ms=ms,
+        log_ref="l", config_digest="D", duration_s=1.0,
+    )  # fmt: skip
+    assert res.metrics["raw:Acc"] == 95.39 and "raw:Loss" not in res.metrics
+
+
 def test_progress_line() -> None:
     tail = "Epoch 0: 100%|##| 391/391 [00:28<00:00]\ntest_acc: 0.4\r\rEpoch 1:  12%| 47/391 ["
     assert progress_line(tail, PATTERN, 200) == "epoch 1/200 done, current 'Epoch 1', bar 47/391"

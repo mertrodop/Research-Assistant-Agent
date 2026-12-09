@@ -31,6 +31,7 @@ from reproducer.domain.approval import decision_for, human_resolution
 from reproducer.domain.contracts import ResultClaim
 from reproducer.domain.evaluate import (
     ClaimEvaluation,
+    display_metrics,
     env_plan_for,
     is_aborted,
     run_plan_for,
@@ -782,7 +783,7 @@ class _Ctx:
             body.append("- Diverged: yes (non-finite metric)")
 
         body += ["", "## Metrics", ""]
-        metrics = c.get("metrics") if isinstance(c.get("metrics"), Mapping) else {}
+        metrics = display_metrics(run, self.evidence)  # plan's raw label for old runs
         if claim is not None:
             body.append(f"- Converted {code(claim.metric)} (claim precision): "
                         f"{self.run_value_text(run)}")  # fmt: skip

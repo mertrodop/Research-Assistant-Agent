@@ -81,26 +81,33 @@ def test_initial_critic_prompt_does_not_leak_the_fix(mode: CriticMode) -> None:
 
 
 def test_ungated_critic_still_holds_a_flagged_patch(tmp_path: Path) -> None:
-    """make_critic_fn(approval=None): the toy fix edits the line that computes test_acc, so
-    it is held as awaiting approval (never applied); an explicit approval applies it."""
-    from reproducer.domain.approval import approval_decision_evidence
+    """make_critic_fn(approval=None) is fail-closed: the toy fix edits the line that computes
+    test_acc, so with no approver it is rejected. Attended (explicitly), it is held as
+    awaiting approval (never applied); an explicit approval applies it."""
+    from reproducer.domain.approval import ApprovalPolicy, approval_decision_evidence
     from reproducer.graph.nodes.critic import make_critic_fn
     from reproducer.providers.llm import Budget, MeteredLLM
     from reproducer.providers.store import RunStore
 
     store = RunStore(tmp_path / "out")
 
-    def make(script: list[str]):  # type: ignore[no-untyped-def]
-        return make_critic_fn(lambda: MeteredLLM(FakeLLM(script), Budget(), "critic"), store,
+    def make(script: list[str], approval: object = None, st: RunStore = store):  # type: ignore[no-untyped-def]
+        return make_critic_fn(lambda: MeteredLLM(FakeLLM(script), Budget(), "critic"), st,
                               clone_dir=REPO, repo_files=_repo_files(),
-                              metric_texts={"train.py": [METRIC]}, approval=None,
+                              metric_texts={"train.py": [METRIC]}, approval=approval,  # type: ignore[arg-type]
                               trigger_ids=("e" * 64,), mode="single")  # fmt: skip
 
-    out = make([json.dumps(_fix())])(_traceback(), COMMAND, (), None, ())
+    closed = RunStore(tmp_path / "closed")
+    shut = make([json.dumps(_fix())], None, closed)(_traceback(), COMMAND, (), None, ())
+    assert shut.status == "rejected" and shut.patch is None
+    assert {e.kind for e in closed.load_evidence().values()} >= {"approval_auto_rejected"}
+
+    attended = ApprovalPolicy(mode="off", unattended=False)
+    out = make([json.dumps(_fix())], attended)(_traceback(), COMMAND, (), None, ())
     assert out.status == "awaiting_approval" and out.patch is None
     (req,) = [e for e in store.load_evidence().values() if e.kind == "approval_request"]
     assert req.content["detail"]["metric_lines_touched"]["lines"] == [_bug_line()[0]]
 
     store.append_evidence(approval_decision_evidence(req, "approved", "matches the helper"))
-    again = make([])(_traceback(), COMMAND, (), None, ())  # stored request: no LLM call
+    again = make([], attended)(_traceback(), COMMAND, (), None, ())  # stored: no LLM call
     assert again.status == "patched" and again.patch is not None and again.patch.flagged

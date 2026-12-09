@@ -484,3 +484,44 @@ def test_default_tolerance_miss_is_open_never_contradicted(
     got = evaluate_claims(claims, store, {})
     assert (got[C10].status, got[C10].status_reason) == ("open", TOLERANCE_DEFAULT_MISS)
     assert got[C100].status == "contradicted"
+
+
+# --- raw metric label of older runs ----------------------------------------------------------
+
+MIXUP_LINE = (
+    "progress_bar(batch_idx, len(testloader), 'Loss: %.3f | Acc: %.3f%% (%d/%d)' % "
+    "(test_loss/(batch_idx+1), 100.*correct/total, correct, total))"
+)
+
+
+def test_old_run_raw_key_renders_with_the_plan_label() -> None:
+    """A stored run_result with raw:Loss (wrong label) renders as raw:Acc, the label of the
+    placeholder its plan's pattern captures; the stored evidence is not rewritten."""
+    from reproducer.domain.evaluate import display_metrics, plan_raw_label
+    from reproducer.domain.run_plan import parse_metric_line
+
+    lines = make_evidence(
+        kind="repo_file", source="repo:x@c", locator="train.py#metric_lines",
+        content={"result": [{"line": MIXUP_LINE, "path": "train.py", "line_no": 193}]},
+        confidence="derived", authority="repo",
+    )  # fmt: skip
+    ms = {"metric_line_evidence_id": lines.evidence_id, "which": "last",
+          "pattern": parse_metric_line(MIXUP_LINE, 1).pattern,
+          "conversion": "accuracy_percent_to_error_percent"}  # fmt: skip
+    plan = make_evidence(
+        kind="run_plan", source="rule", locator="run_plan:c10",
+        content={"claim_id": C10, "plan": {"metric_source": ms}},
+        confidence="derived", authority="rule", links=(lines.evidence_id,),
+    )  # fmt: skip
+    res = ExperimentResult(
+        claim_id=C10, run_id="r1", exit_code=0, metrics={"raw:Loss": 95.39, "test_error": 4.61},
+        log_ref="l", config_digest="D", duration=1.0, gpu_hours=0.1,
+    )  # fmt: skip
+    run = make_run_evidence(res, spec_faithful=False, assumption_evidence_ids=(), source="s",
+                            links=(plan.evidence_id,))  # fmt: skip
+    ev = {e.evidence_id: e for e in (lines, plan, run)}
+    assert plan_raw_label(run, ev) == "Acc"
+    assert display_metrics(run, ev) == {"raw:Acc": 95.39, "test_error": 4.61}
+    assert run.content["metrics"]["raw:Loss"] == 95.39  # stored as is
+    no_plan = {run.evidence_id: run}
+    assert display_metrics(run, no_plan) == {"raw:Loss": 95.39, "test_error": 4.61}

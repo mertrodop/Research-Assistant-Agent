@@ -313,6 +313,73 @@ def test_not_blocked(claims, claim_evidence, passed: bool, capped: bool, with_ru
     assert _ledger(claims, claim_evidence, extra)["c1"].status == "open"
 
 
+def test_blocked_only_by_the_newest_smoke(claims, claim_evidence) -> None:
+    """D216: an older capped failure that a later smoke superseded blocks nothing."""
+    failed = make_smoke_evidence(passed=False, attempts=3, capped=True, source="s", locator="a")
+    passed = make_smoke_evidence(passed=True, attempts=1, capped=False, source="s", locator="b")
+    assert _ledger(claims, claim_evidence, [failed, passed])["c1"].status == "open"
+    assert _ledger(claims, claim_evidence, [passed, failed])["c1"].status == "blocked"
+    retry = make_smoke_evidence(passed=False, attempts=1, capped=False, source="s", locator="c")
+    assert _ledger(claims, claim_evidence, [failed, retry])["c1"].status == "open"  # not capped
+
+
+def test_plan_failed_claim_is_open_with_its_reason_never_blocked(claims, claim_evidence) -> None:
+    smoke = make_smoke_evidence(passed=False, attempts=3, capped=True, source="s", locator="sm")
+    ev = dict(claim_evidence)
+    ev.update({e.evidence_id: e for e in (smoke, _run("r1"))})
+    why = "dataset 'cifar100' (CIFAR100) is not loaded by the repo"
+    ledger = compute_ledger(claims, ev, {}, TOL, plan_failures={"c2": why, "c1": "stale"})
+    assert (ledger["c2"].status, ledger["c2"].status_reason) == ("open", f"plan_failed: {why}")
+    assert ledger["c1"].status == "verified"  # a passing run still verifies
+    assert ledger["c1"].status_reason == ""
+
+
+def _full_run_request(cid: str) -> Evidence:
+    from reproducer.domain.approval import approval_request_evidence
+
+    return approval_request_evidence(
+        action="full_run", subject=cid, cost={"gpu_h": 2.0}, detail={"run_digest": "d"},
+        input_digest=f"digest-{cid}", source="s", links=("p" * 64,),
+    )  # fmt: skip
+
+
+def test_claim_awaiting_run_approval_is_open(claims, claim_evidence) -> None:
+    from reproducer.domain.approval import approval_decision_evidence
+
+    smoke = make_smoke_evidence(passed=False, attempts=3, capped=True, source="s", locator="sm")
+    req = _full_run_request("c2")
+    entry = _ledger(claims, claim_evidence, [smoke, req])["c2"]
+    assert entry.status == "open"
+    assert entry.status_reason.startswith(
+        f"awaiting_approval: full run request {req.evidence_id[:12]}"
+    )
+    decided = approval_decision_evidence(req, "approved", "ok")
+    assert _ledger(claims, claim_evidence, [req, decided])["c2"].status_reason == ""
+    after = _run("r1", 80.0, claim_id="c2")  # a run after the request: no longer awaiting
+    assert _ledger(claims, claim_evidence, [req, after])["c2"].status_reason == ""
+
+
+@pytest.mark.parametrize(
+    ("answered", "gpu_hours"),
+    [("approved", 1.0),  # needs a human: the code-only approval is refused
+     ("approved", 5.0),  # below that threshold: effective approval, still not a human
+     ("rejected", 1.0)],
+)  # fmt: skip
+def test_full_run_with_only_an_automated_answer_stays_pending(
+    claims, claim_evidence, answered: str, gpu_hours: float
+) -> None:
+    from reproducer.domain.approval import automated_answer_evidence
+    from reproducer.domain.ledger import pending_full_run
+
+    req = _full_run_request("c2")
+    ans, auto = automated_answer_evidence(req, answered, "bot says", "bot",  # type: ignore[arg-type]
+                                          gpu_hours=gpu_hours)  # fmt: skip
+    records = [req, ans] + ([auto] if auto is not None else [])
+    assert pending_full_run(records, "c2") == req.evidence_id
+    entry = _ledger(claims, claim_evidence, records)["c2"]
+    assert entry.status == "open" and entry.status_reason.startswith("awaiting_approval")
+
+
 def test_diverged_run_counts_as_attempt_not_completed(claims, claim_evidence) -> None:
     runs = [_run("r1", math.nan), _run("r2", math.nan), _run("r3", math.nan)]
     entry = _ledger(claims, claim_evidence, runs)["c1"]

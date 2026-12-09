@@ -156,6 +156,8 @@ def make_run_evidence(
     artifacts: Sequence[str] | None = None,
     reeval_of: str | None = None,
     artifacts_not_copied: Sequence[Mapping[str, Any]] = (),
+    shared_files_patched: Sequence[str] = (),
+    eval_code_patched: Sequence[str] = (),
 ) -> Evidence:
     """run_result evidence. Non-finite metrics become None and mark the run diverged
     (informational only; the ledger decides completion from the claimed metric). Evidence
@@ -164,7 +166,10 @@ def make_run_evidence(
     None leaves it out (older records have none). `reeval_of` (a run_result evidence id) marks
     a re-evaluation of that run's log under a changed metric source (nothing executed, 0 GPU
     hours); the key is left out otherwise. `artifacts_not_copied` (output files too large to
-    keep: {path, bytes}) adds that key only when non-empty.
+    keep: {path, bytes}) adds that key only when non-empty. `shared_files_patched` (shared
+    train/eval files the run's patch stack edits, rules/frozen.py) adds that key only when
+    non-empty: such a run is never spec-faithful in the ledger. `eval_code_patched` (frozen
+    eval files / eval-region files a human-approved patch on the stack edits) likewise.
 
     Raises ValueError if spec_faithful=True while assumptions were used.
     """
@@ -192,6 +197,10 @@ def make_run_evidence(
             ({"path": str(a["path"]), "bytes": int(a["bytes"])} for a in artifacts_not_copied),
             key=lambda a: a["path"],
         )
+    if shared_files_patched:
+        content["shared_files_patched"] = sorted(shared_files_patched)
+    if eval_code_patched:
+        content["eval_code_patched"] = sorted(eval_code_patched)
     return make_evidence(
         kind="run_result",
         source=source,
@@ -314,7 +323,7 @@ class LedgerEntry(_Frozen):
     evidence_ids: tuple[str, ...] = ()  # claim evidence + its runs
     tolerance: Tolerance | None = None  # the tolerance used for this claim
     tolerance_evidence_id: str | None = None  # None: the ToleranceConfig fallback was used
-    status_reason: str = ""  # why a claim is open where it would otherwise be contradicted
+    status_reason: str = ""  # why open: default-tolerance miss, plan_failed, awaiting_approval
 
     @model_validator(mode="after")
     def _fidelity_only_when_verified(self) -> Self:
@@ -329,11 +338,14 @@ class _RunView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="ignore")
 
     claim_id: str
+    run_id: str | None = None
     exit_code: int | None  # None: aborted run (never completed)
     metrics: dict[str, float | None]
     spec_faithful: bool
     assumptions_used: bool
     diverged: bool
+    shared_files_patched: tuple[str, ...] = ()  # rules/frozen.py: caps the claim at inferred
+    eval_code_patched: tuple[str, ...] = ()  # an approved eval-code patch: the same cap
 
 
 class _Run(_Frozen):
@@ -343,6 +355,17 @@ class _Run(_Frozen):
     @property
     def faithful(self) -> bool:
         return self.view.spec_faithful and not self.view.assumptions_used
+
+    @property
+    def shared_patched(self) -> bool:
+        return bool(self.view.shared_files_patched or self.view.eval_code_patched)
+
+
+def integrity_failed_runs(records: Sequence[Evidence]) -> frozenset[str]:
+    """run ids an eval_integrity_fail marks invalid: a frozen eval file / region had changed,
+    so such a run is never scored (whatever run_result says)."""
+    return frozenset(str(ev.content["run_id"]) for ev in records
+                     if ev.kind == "eval_integrity_fail" and ev.content.get("run_id"))  # fmt: skip
 
 
 def _parse_run(ev: Evidence) -> _Run:
@@ -369,6 +392,77 @@ def _metric_value(run: _Run, metric: str) -> float | None:
 
 def _is_failed_capped_smoke(ev: Evidence) -> bool:
     return ev.content.get("capped") is True and ev.content.get("passed") is False
+
+
+def smoke_blocked(records: Sequence[Evidence]) -> bool:
+    """The paper's NEWEST smoke_result (file order) failed and hit its cap. An older capped
+    failure that a later smoke superseded (e.g. after a critic patch) blocks nothing."""
+    last = next((ev for ev in reversed(records) if ev.kind == "smoke_result"), None)
+    return last is not None and _is_failed_capped_smoke(last)
+
+
+AWAITING_APPROVAL = "awaiting_approval"
+PLAN_FAILED = "plan_failed"
+NOT_PLANNED = "not_planned"
+
+
+def not_planned_reason(records: Sequence[Evidence]) -> str:
+    """Why the claims of a store that never planned (no tolerance evidence) have no plan:
+    "not_planned: <stop>" from the paper's newest smoke_result (file order): a failed, capped
+    smoke -> its stop_reason (needs_human_unattended, or smoke_cap (<stop_reason>)); a
+    pending critic-patch request -> awaiting_approval; a passed smoke -> plan not run."""
+    last = next((ev for ev in reversed(records) if ev.kind == "smoke_result"), None)
+    if last is None:
+        return f"{NOT_PLANNED}: no smoke run"
+    if _is_failed_capped_smoke(last):
+        stop = last.content.get("stop_reason")
+        if stop == "needs_human_unattended":
+            return f"{NOT_PLANNED}: needs_human_unattended"
+        return f"{NOT_PLANNED}: smoke_cap" + (f" ({stop})" if stop else "")
+    if last.content.get("passed"):
+        return f"{NOT_PLANNED}: smoke passed, plan not run"
+    decided = {str(ev.content.get("request_id")) for ev in records
+               if ev.kind == "approval_decision" and ev.authority == "human"}  # fmt: skip
+    if any(ev.kind == "approval_request" and ev.evidence_id not in decided for ev in records):
+        return f"{NOT_PLANNED}: {AWAITING_APPROVAL}"
+    return f"{NOT_PLANNED}: smoke not finished"
+
+
+def unplanned_ledger(
+    claims: Sequence[ResultClaim],
+    records: Sequence[Evidence],
+    unknowns: Mapping[str, UnknownState],
+) -> dict[str, LedgerEntry]:
+    """The ledger of a store whose claims were never planned (no pre-registered tolerance):
+    every claim open, status_reason not_planned_reason (no run can exist without a plan)."""
+    why = not_planned_reason(records)
+    out: dict[str, LedgerEntry] = {}
+    for c in claims:
+        opened = tuple(sorted(uid for uid, st in unknowns.items() if st.status == "open"
+                              and (not st.claim_ids or c.claim_id in st.claim_ids)))  # fmt: skip
+        ids = tuple(ev.evidence_id for ev in records if ev.kind == "paper_claim"
+                    and ev.content.get("claim_id") == c.claim_id)  # fmt: skip
+        out[c.claim_id] = LedgerEntry(claim_id=c.claim_id, status="open", attempts=0,
+                                      open_unknowns=opened, evidence_ids=ids,
+                                      status_reason=why)  # fmt: skip
+    return out
+
+
+def pending_full_run(records: Sequence[Evidence], claim_id: str) -> str | None:
+    """The id of the claim's full_run approval_request that no human decided yet and no
+    run_result of the claim followed (file order); None otherwise. Only a human decision
+    decides it: an automated answer (approval_automated) leaves it pending."""
+    decided = {str(ev.content.get("request_id")) for ev in records
+               if ev.kind == "approval_decision" and ev.authority == "human"}  # fmt: skip
+    pending: str | None = None
+    for ev in records:
+        c = ev.content
+        if (ev.kind == "approval_request" and c.get("action") == "full_run"
+                and c.get("subject") == claim_id):  # fmt: skip
+            pending = None if ev.evidence_id in decided else ev.evidence_id
+        elif ev.kind == "run_result" and c.get("claim_id") == claim_id:
+            pending = None
+    return pending
 
 
 def stored_tolerance_evidence(
@@ -413,15 +507,28 @@ def compute_ledger(
     tolerance: ToleranceConfig,
     max_tries: int = 3,
     confirmed_runs: AbstractSet[str] = frozenset(),
+    plan_failures: Mapping[str, str] | None = None,
 ) -> dict[str, LedgerEntry]:
-    """Per-claim status. Precedence: verified > contradicted > blocked > open.
+    """Per-claim status. Precedence: verified > contradicted > open (not planned / awaiting
+    approval) > blocked > open.
+
+    plan_failures (claim_id -> why it has no current plan): such a claim is open with
+    status_reason "plan_failed: <why>", never blocked. A claim whose full run waits for a
+    human decision (pending full_run approval_request, no run after it) is open with
+    status_reason "awaiting_approval: ...". Blocked: no run and the paper's newest smoke
+    failed at its cap (smoke_blocked).
 
     A run counts as spec-faithful only if its evidence says so (spec_faithful, no assumptions)
     AND the claim has at least the paper's num_runs completed runs (protocol_faithful). This
     holds for the verified fidelity and for the all-faithful condition of contradicted.
     confirmed_runs: run_result ids whose only cause of infidelity was assumed values that were
     later resolved to exactly those values (evaluate.confirmed_run_ids); they count as
-    spec-faithful.
+    spec-faithful. A run whose patch stack edited a shared train/eval file
+    (shared_files_patched) or ran a human-approved eval-code patch (eval_code_patched) never
+    does: its claim is verified at most as inferred.
+
+    Frozen eval code: a run_result whose run_id an eval_integrity_fail names is ignored (not
+    scored, not an attempt).
 
     Tolerance: the claim's pre-registered tolerance evidence; `tolerance` (the config) is only
     the fallback for a claim without one. The entry records which was used. A pre-registered
@@ -434,8 +541,11 @@ def compute_ledger(
     supported.
     """
     records = list(evidence.values())
-    runs_all = [_parse_run(ev) for ev in records if ev.kind == "run_result"]
-    smoke_blocked = any(ev.kind == "smoke_result" and _is_failed_capped_smoke(ev) for ev in records)
+    invalid = integrity_failed_runs(records)
+    runs_all = [_parse_run(ev) for ev in records if ev.kind == "run_result"
+                and str(ev.content.get("run_id")) not in invalid]  # fmt: skip
+    blocked_by_smoke = smoke_blocked(records)
+    unplanned = plan_failures or {}
     num_runs = paper_num_runs(evidence)
 
     ledger: dict[str, LedgerEntry] = {}
@@ -467,8 +577,8 @@ def compute_ledger(
                     (r, abs(ours - claim.value), within_tolerance(ours, claim.value, tol))
                 )
 
-        def faithful(r: _Run) -> bool:
-            return r.faithful or r.evidence_id in confirmed_runs
+        def faithful(r: _Run) -> bool:  # a shared-file / eval-code patch: at most inferred
+            return (r.faithful or r.evidence_id in confirmed_runs) and not r.shared_patched
 
         best = min(completed, key=lambda c: (c[1], c[0].evidence_id), default=None)
         passing = [c for c in completed if c[2]]
@@ -494,7 +604,12 @@ def compute_ledger(
                 status, status_reason = "open", TOLERANCE_DEFAULT_MISS
             else:
                 status = "contradicted"
-        elif not runs and smoke_blocked:
+        elif cid in unplanned:
+            status, status_reason = "open", f"{PLAN_FAILED}: {unplanned[cid]}"
+        elif (req := pending_full_run(records, cid)) is not None:
+            status = "open"
+            status_reason = f"{AWAITING_APPROVAL}: full run request {req[:12]} (see `queue`)"
+        elif not runs and blocked_by_smoke:
             status = "blocked"
         else:
             status = "open"

@@ -128,6 +128,7 @@ from reproducer.domain.approval import (
     ApprovalPolicy,
     answer_unknown,
     approval_decision_evidence,
+    automated_answers,
     cost_text,
     decision_for,
     decisions_for,
@@ -149,10 +150,16 @@ from reproducer.domain.eval_report import (
     render_markdown,
     report_json,
 )
-from reproducer.domain.evaluate import ClaimEvaluation
+from reproducer.domain.evaluate import ClaimEvaluation, display_metrics
 from reproducer.domain.evidence import Evidence
 from reproducer.domain.inventory import RepoInventory
-from reproducer.domain.ledger import Tolerance, ToleranceConfig, compute_ledger
+from reproducer.domain.ledger import (
+    Tolerance,
+    ToleranceConfig,
+    compute_ledger,
+    stored_tolerance_evidence,
+    unplanned_ledger,
+)
 from reproducer.domain.metric_format import (
     RAW_PREFIX,
     format_metric,
@@ -204,6 +211,7 @@ from reproducer.graph.nodes.execute import (
     run_claims,
     spent_gpu_hours,
 )
+from reproducer.graph.nodes.fixes import make_rule_fn
 from reproducer.graph.nodes.orchestrator import (
     DEFAULT_MAX_TOKENS as ORCH_MAX_TOKENS,
 )
@@ -552,7 +560,8 @@ def _print_ledger(spec: ReproSpec, store: RunStore, tolerance: ToleranceConfig) 
     evidence = store.load_evidence()
     events = store.load_events()
     unknowns = fold_unknowns(events, evidence)
-    ledger = compute_ledger(spec.claims, evidence, unknowns, tolerance)
+    ledger = compute_ledger(spec.claims, evidence, unknowns, tolerance,
+                            plan_failures=stored_plan_failures(store, store.root))  # fmt: skip
     tol = tolerance.default
     print(f"ledger:         fallback tolerance abs={tol.abs} rel={tol.rel} "
           "(used only without tolerance evidence)")  # fmt: skip
@@ -1045,6 +1054,7 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
             critic=critic_fn if args.auto_fix else None,
             critic_state=critic0,
             max_critic=args.max_critic,
+            rule=make_rule_fn(store, setup, policy) if args.auto_fix else None,
         )
     except (ValueError, LLMError, BudgetExceeded) as e:
         print(f"error: {e}", file=sys.stderr)
@@ -1339,10 +1349,12 @@ def print_reflexion(final: Mapping[str, Any], out_dir: Path, store: RunStore) ->
 
 
 def pipeline_failed(final: Mapping[str, Any]) -> bool:
-    """A claim that did not plan, a worker error, a skipped claim or a run that did not
-    complete; or evaluate / vault errors. A full run a human rejected is not a failure."""
+    """A worker error, a skipped claim or a run that did not complete; or evaluate / vault
+    errors; or the --claim claim did not plan. A claim that does not plan while others do is
+    an outcome, not a failure (it stays open with its reason; no claim planning at all ends
+    the graph with plan_failed). A full run a human rejected is not a failure."""
     only = final.get("only_claim")
-    if any(only in (None, cid) for cid in final.get("plan_failures") or {}):
+    if only is not None and only in (final.get("plan_failures") or {}):
         return True
     for w in final.get("worker_results") or ():
         if w.error is not None:
@@ -1614,10 +1626,12 @@ def print_claim_run(r: ClaimRun, out_dir: Path) -> None:
     if r.spec_faithful is not None:
         print(f"  spec_faithful: {r.spec_faithful}")
     if r.status == "already_completed" and r.existing is not None:
-        c = r.existing.content
+        try:  # the plan's raw label for an older run (stored evidence is never rewritten)
+            shown = display_metrics(r.existing, RunStore(out_dir, create=False).load_evidence())
+        except NotARunStore:
+            shown = dict(r.existing.content.get("metrics") or {})
         print(f"  status:       already completed (run_result {r.existing.evidence_id[:12]}, "
-              f"metrics {format_metrics(c.get('metrics') or {}, r.decimals)}); "
-              "skipped")  # fmt: skip
+              f"metrics {format_metrics(shown, r.decimals)}); skipped")  # fmt: skip
     elif r.status == "preflight_only":
         print("  status:       pre-flight only (no full run started)")
     elif r.status == "skipped":
@@ -1630,7 +1644,7 @@ def print_claim_run(r: ClaimRun, out_dir: Path) -> None:
         else:
             print("  status:       awaiting_approval (a pre-flight critic patch); see `queue`")
     elif r.status == "rejected" and r.approval is not None:
-        print(f"  status:       rejected by human: {r.approval.note or '(no note)'} (request "
+        print(f"  status:       {r.approval.rejection_text} (request "
               f"{(r.approval.request.evidence_id if r.approval.request else '-')[:12]}); "
               "nothing executed, the claim stays open")  # fmt: skip
     elif r.report is not None:
@@ -1812,6 +1826,29 @@ def print_ledger_report(
           f"calls={len(records)}")  # fmt: skip
 
 
+def print_unplanned_ledger(out_dir: Path, store: RunStore, claims: Sequence[ResultClaim]) -> None:
+    """The `ledger` printout of a store that never planned (no tolerance evidence): every
+    claim open with reason not_planned (and the smoke's stop reason)."""
+    evidence = store.load_evidence()
+    unknowns = fold_unknowns(store.load_events(), evidence)
+    ledger = unplanned_ledger(claims, list(evidence.values()), unknowns)
+    print(f"=== ledger: {out_dir} (read-only, recomputed from evidence) ===")
+    for c in claims:
+        e = ledger[c.claim_id]
+        names = [unknowns[u].name for u in e.open_unknowns]
+        print(f"\nclaim {c.claim_id}  ({c.metric})")
+        print(f"  paper:        {format_metric(c.value, metric_decimals(c))}"
+              + (f" {c.unit}" if c.unit else ""))  # fmt: skip
+        print(f"  status:       {e.status}  ({e.status_reason})")
+        print("  runs:         none (no plan)")
+        print(f"  unknowns:     {len(names)} open" + (f": {', '.join(names)}" if names else ""))
+    records = store.load_call_records()
+    tokens = token_totals(records)
+    print("\ntotals:")
+    print(f"  claims:       {len(claims)} (open {len(claims)}, not planned)")
+    print(f"  tokens:       api={tokens['api']} local={tokens['local']} calls={len(records)}")
+
+
 def _cmd_ledger(args: argparse.Namespace) -> int:
     """Read-only: nothing is written to the store."""
     out_dir = Path(args.out)
@@ -1820,6 +1857,11 @@ def _cmd_ledger(args: argparse.Namespace) -> int:
     except NotARunStore as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    evidence = store.load_evidence()
+    claims0 = tuple(c for c, _ in paper_claims(evidence).values())
+    if claims0 and all(stored_tolerance_evidence(evidence, c) is None for c in claims0):
+        print_unplanned_ledger(out_dir, store, claims0)  # never planned: every claim open
+        return 0
     try:
         claims, evals = evaluate_store(store)
     except ValueError as e:
@@ -2066,7 +2108,7 @@ def _cmd_vault(args: argparse.Namespace) -> int:
                 print_queue(out_dir, store)
                 return EXIT_AWAITING_APPROVAL
             if g.status == "rejected":
-                print(f"vault:          rejected by human: {g.note or '(no note)'} "
+                print(f"vault:          {g.rejection_text} "
                       f"(request {rid}); nothing written to {root}")  # fmt: skip
                 return 0
         paper_note, counts = write_store_vault(store, out_dir, root, notes=notes)
@@ -2110,10 +2152,21 @@ def print_queue(out_dir: Path, store: RunStore) -> int:
     opened = {e.unknown_id: e for e in events if isinstance(e, UnknownOpened)}
     out = shlex.quote(str(out_dir))
     print(f"=== escalation queue: {out_dir} ===")
-    print(f"approval requests: {len(q.requests)} pending")
+    print(f"approval requests: {len(q.requests)} awaiting human")
     for r in q.requests:
         c, rid = r.content, r.evidence_id[:12]
-        print(f"\n  [{rid}] {c.get('action')}  subject={c.get('subject')}  cost={cost_text(c)}")
+        print(f"\n  [{rid}] {c.get('action')}  subject={c.get('subject')}  cost={cost_text(c)}  "
+              "(awaiting human)")  # fmt: skip
+        autos = automated_answers(evidence, r.evidence_id)
+        if autos:  # for information only: a code answer never stands
+            a = autos[-1].content
+            shown = a.get("decision")
+            if a.get("answered") != shown:
+                shown = f"{shown} (answered {a.get('answered')}: {a.get('reason')})"
+            print(
+                f"      code answer (newest of {len(autos)}, not standing): {shown} by "
+                f"{a.get('approver')}: {' '.join(str(a.get('note', '')).split())[:160]}"
+            )
         print(f"      detail:  {detail_summary(c)}")
         for w in request_warnings(c):
             print(f"      {w}")
@@ -2251,6 +2304,7 @@ def case_report(case: Mapping[str, str], env: Mapping[str, str]) -> PaperReport:
             case, claims, evidence, unknowns, calls,
             gpu_h_cap=caps_from_env(env, 0.0).paper_h,
             token_budget=token_budget_from_env(env), max_trials=max_trials_from_env(env),
+            plan_failures=stored_plan_failures(store, Path(case["out"])),
         )  # fmt: skip
     except ValueError as e:
         return PaperReport(**{k: case.get(k, "") for k in ("name", "spec", "out", "note")},

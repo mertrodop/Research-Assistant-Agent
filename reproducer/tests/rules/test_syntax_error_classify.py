@@ -43,14 +43,21 @@ def test_random_erasing_log_parses_to_the_repo_line() -> None:
     assert tb.raw == RE_LOG.rstrip()  # File line .. error line, caret included
 
 
-def test_random_erasing_log_goes_to_the_critic_with_that_location() -> None:
+def test_random_erasing_log_is_the_async_kwarg_known_fix_at_that_location() -> None:
     c = classify(_content(RE_LOG), CTX)
-    assert c.cls == "critic"
-    assert c.params["repo_frame"]["file"] == "cifar.py"
-    assert c.params["repo_frame"]["line"] == 225
-    assert c.reason == "SyntaxError: invalid syntax at cifar.py:225"
+    assert (c.cls, c.pattern) == ("known", "async_kwarg")  # zero tokens, never the critic
+    assert (c.params["file"], c.params["line"]) == ("cifar.py", 225)
+    assert "targets.cuda(async=True)" in c.params["source"]
     tb = parse_last_traceback(RE_LOG, 1)
     assert _failing_file(tb, FILES) == ("cifar.py", 225)  # type: ignore[arg-type]
+
+
+def test_another_repo_syntax_error_still_goes_to_the_critic() -> None:
+    log = RE_LOG.replace("targets.cuda(async=True)", "print targets")
+    c = classify(_content(log), CTX)
+    assert c.cls == "critic"
+    assert (c.params["repo_frame"]["file"], c.params["repo_frame"]["line"]) == ("cifar.py", 225)
+    assert c.reason == "SyntaxError: invalid syntax at cifar.py:225"
 
 
 def test_python310_shape_indentation_and_absolute_work_path() -> None:
@@ -120,7 +127,11 @@ def test_import_time_syntax_error_with_a_header_still_works() -> None:
     tb = parse_last_traceback(log, 1)
     assert tb is not None and tb.repo_frame is not None
     assert (tb.repo_frame.file, tb.repo_frame.line) == ("/work/models/cifar/resnet.py", 41)
-    assert classify(_content(log), CTX).cls == "critic"
+    c = classify(_content(log), CTX)
+    where = ("known", "async_kwarg", "models/cifar/resnet.py")
+    assert (c.cls, c.pattern, c.params["file"]) == where
+    other = classify(_content(log.replace("x.cuda(async=True)", "print x")), CTX)
+    assert other.cls == "critic"
 
 
 def test_other_headerless_exits_are_unchanged() -> None:

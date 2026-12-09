@@ -229,3 +229,37 @@ def test_no_traceback_is_unfixable() -> None:
 def test_passed_is_rejected() -> None:
     with pytest.raises(ValueError):
         classify({"passed": True}, CTX)
+
+
+# the "stty size" no-terminal crash class (e.g. a progress-bar helper sizing itself)
+STTY_LOG = """\
+Traceback (most recent call last):
+  File "train.py", line 3, in <module>
+    from util.misc import progress_bar
+  File "/work/util/misc.py", line 4, in <module>
+    _, term_width = os.popen('stty size', 'r').read().split()
+ValueError: not enough values to unpack (expected 2, got 0)
+"""
+IOCTL_LOG = """\
+Traceback (most recent call last):
+  File "train.py", line 9, in <module>
+    cols = os.get_terminal_size().columns
+OSError: [Errno 25] Inappropriate ioctl for device
+"""
+
+
+@pytest.mark.parametrize("log", [STTY_LOG, IOCTL_LOG])
+def test_no_terminal_crash_is_the_no_tty_known_fix(log: str) -> None:
+    from reproducer.rules.known_fixes import FixState, apply_fix, fix_for
+
+    c = classify(_content(log), CTX)
+    assert (c.cls, c.pattern) == ("known", "no_tty"), c
+    action = fix_for(c, FixState())
+    assert action is not None and action.kind == "tty" and action.deviation is None
+    state = apply_fix(FixState(), action)
+    assert state.tty and fix_for(c, state) is None  # applied once: loop guard -> unfixable
+
+
+def test_other_value_error_is_not_no_tty() -> None:
+    log = STTY_LOG.replace("os.popen('stty size', 'r')", "line")
+    assert classify(_content(log), CTX).pattern != "no_tty"

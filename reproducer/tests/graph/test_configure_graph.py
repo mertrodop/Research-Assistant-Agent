@@ -122,9 +122,11 @@ def test_all_ok_configured_and_persisted_once(tmp_path: Path) -> None:
     assert all(o.tokens > 0 for o in final["outcomes"])
 
     lines = _lines(out / EVIDENCE_FILE)
-    ids = [json.loads(line)["evidence_id"] for line in lines]
-    assert len(ids) == len(set(ids)) == len(final["evidence"]) == final["evidence_written"]
     kinds = [json.loads(line)["kind"] for line in lines]
+    assert kinds.count("frozen_manifest") == 1  # built by persist after subtask C
+    ids = [json.loads(line)["evidence_id"] for line in lines
+           if json.loads(line)["kind"] != "frozen_manifest"]  # fmt: skip
+    assert len(ids) == len(set(ids)) == len(final["evidence"]) == final["evidence_written"]
     assert {"env_spec", "entrypoints", "workflow", "readme"} <= set(kinds)
 
     store = RunStore(out)

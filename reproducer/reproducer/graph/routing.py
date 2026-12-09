@@ -38,6 +38,7 @@ StopReason = Literal[
     "no_new_evidence",  # same error signature as the last critic input
     "critic_failed",  # the critic gave no valid patch
     "awaiting_approval",  # a validated critic patch waits for a human (approval_request)
+    "needs_human_unattended",  # a patch needs a human and no approver can answer: no retry
 ]
 SmokeRoute = Literal["ready", "infra", "known", "critic", "capped", "stop"]
 ClassName = Literal["infra", "known", "critic", "unfixable"]
@@ -254,7 +255,10 @@ def route_smoke(state: Mapping[str, Any]) -> str | Send:
 
 def route_fix(state: Mapping[str, Any]) -> str | Send:
     """add_package changes the env plan -> env (rebuild); every other fix kind -> smoke; an
-    unknown (or missing) fix kind -> fallback."""
+    unknown (or missing) fix kind -> fallback; a rule patch that stopped the loop (setup_status
+    capped / awaiting_approval) -> END."""
+    if state.get("setup_status") in ("capped", "awaiting_approval"):  # a rule patch stopped
+        return END
     kind = state.get("last_fix_kind")
     if kind not in FIX_KINDS:
         return fallback("route_fix", "last_fix_kind", kind)

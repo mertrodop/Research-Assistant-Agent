@@ -50,8 +50,15 @@ Per current plan (orchestrator.load_current_plans; mapping order):
      - after the container was started (the runner was called): a run_result with status
        "aborted" (exit_code None, never completed) and the duration / gpu_hours so far. It
        is a run attempt and counts toward the paper cap.
-     - before that (workdir copy, patches, image check): a `setup_failed` note naming the
-       stage. Not a run_result: no attempt, 0 GPU hours.
+     - before that (workdir copy, patches, integrity check, image check): a `setup_failed`
+       note naming the stage. Not a run_result: no attempt, 0 GPU hours.
+  6. frozen eval code (rules/frozen.py, graph/nodes/frozen.py): the working copy never gets
+     a patch to a frozen file without a patch_approved record (prepare_workdir); after the
+     patches are applied, the frozen files and eval regions are re-hashed against the
+     expected state: the manifest + ONLY the human-approved eval diffs. A mismatch writes
+     eval_integrity_fail and the run never starts (nothing to score). A patch stack touching
+     a shared train/eval file marks the run_result (shared_files_patched), as does an
+     approved eval-code patch (eval_code_patched): the ledger caps its claim at inferred.
 """
 
 from __future__ import annotations
@@ -72,9 +79,11 @@ from reproducer.domain.approval import (
     ApprovalPolicy,
     GateResult,
     approval_request_evidence,
+    file_request,
     gate,
     policy_from_env,
     request_digest,
+    unattended_rejection_evidence,
 )
 from reproducer.domain.contracts import ArgOption, ExperimentResult, find_option
 from reproducer.domain.env_rules import env_plan_to_evidence
@@ -86,11 +95,20 @@ from reproducer.domain.run_plan import (
     convert,
     extract_metric,
     metric_direction,
-    parse_metric_line,
+    raw_metric_name,
 )
 from reproducer.domain.smoke_plan import epoch_args, plan_smoke
 from reproducer.domain.unknowns import Assumption, UnknownState, fold_unknowns
 from reproducer.graph.nodes.diagnose import CurveSpec, record_run_curve, wants_curve
+from reproducer.graph.nodes.fixes import make_rule_fn
+from reproducer.graph.nodes.frozen import (
+    ClaimMetric,
+    approved_eval_diffs,
+    ensure_claim_manifest,
+    eval_integrity_fail_evidence,
+    stored_manifest,
+    workdir_mismatches,
+)
 from reproducer.graph.nodes.orchestrator import PlannedClaim, load_current_plans
 from reproducer.graph.nodes.smoke import (
     Iteration,
@@ -103,6 +121,7 @@ from reproducer.graph.nodes.smoke import (
 from reproducer.graph.routing import MAX_KNOWN_FIXES
 from reproducer.providers.docker_runner import RunResult, new_run_dir, prepare_workdir
 from reproducer.providers.store import RunStore, make_ref
+from reproducer.rules.frozen import FrozenManifest, shared_touched
 from reproducer.rules.known_fixes import FixState, smoke_input_digest
 
 RUN_CAP_ENV = "REPRODUCER_RUN_GPU_HOURS"
@@ -116,11 +135,15 @@ CHECKPOINT_PATTERNS = ("*.pt", "*.pth", "*.pth.tar", "*.ckpt")
 MAX_ARTIFACT_BYTES = 50 * 1024 * 1024  # larger files are listed, not copied
 
 Decision = Literal["run", "skip_cap", "skip_smoke_failed"]
-SetupStage = Literal["prepare_workdir", "image_check"]
+SetupStage = Literal["prepare_workdir", "integrity_check", "image_check"]
 
 
 class RunSetupError(RuntimeError):
     """The full run could not be started (e.g. its image is missing)."""
+
+
+class EvalIntegrityError(RunSetupError):
+    """A frozen eval file / region differs from the manifest: the run is invalid."""
 
 
 Runner = Callable[..., RunResult]
@@ -341,18 +364,6 @@ def source_direction(conversion: str, claim_metric: str) -> Literal["max", "min"
         return "max"
 
 
-def raw_metric_name(metric_lines: Iterable[str], pattern: str) -> str:
-    for line in metric_lines:
-        try:
-            mp = parse_metric_line(line)
-        except ValueError:
-            continue
-        if mp.pattern == pattern:
-            return mp.name
-    m = re.search(r"([A-Za-z_]\w*)", pattern.replace(r"(?<!\w)", ""))
-    return m.group(1) if m else "metric"
-
-
 @dataclass(frozen=True)
 class MetricSpec:
     claim_metric: str
@@ -566,10 +577,18 @@ class RunJob:
     assumption_evidence_ids: tuple[str, ...]
     gpu: bool = True
     mem: str = "12g"
+    tty: bool = False  # known fix no_tty: the container gets a pseudo-TTY
     links: tuple[str, ...] = ()  # run_result links besides the assumptions (plan, preflight)
     # output dirs the entrypoint declares (argparse; domain/run_outputs.py), copied with the
     # prep dirs after the run
     output_dirs: tuple[str, ...] = ()
+    manifest: FrozenManifest | None = None  # frozen eval code, re-hashed before the run
+    manifest_evidence_id: str | None = None
+    shared_files_patched: tuple[str, ...] = ()  # shared train/eval files the patches edit
+    # the patches a human approved that edit eval code (patch_approved): the only eval-code
+    # changes prepare_workdir and the integrity check accept; they mark the run (inferred)
+    approved_eval_diffs: tuple[str, ...] = ()
+    eval_code_patched: tuple[str, ...] = ()  # the eval files those approved patches edit
 
 
 @dataclass(frozen=True)
@@ -619,7 +638,12 @@ def execute_job(
     start = 0.0  # set when the container starts
     try:
         try:
-            prepare_workdir(job.clone_dir, job.patches, work, job.prep_dirs)
+            prepare_workdir(job.clone_dir, job.patches, work, job.prep_dirs,
+                            job.manifest.frozen_paths() if job.manifest else (),
+                            job.approved_eval_diffs)  # fmt: skip
+            stage = "integrity_check"
+            if job.manifest is not None:
+                _check_integrity(job, store, work, run_dir.name, progress)
             stage = "image_check"
             if image_exists is not None and not image_exists(job.image):
                 raise RunSetupError(f"image {job.image} not found")
@@ -639,6 +663,7 @@ def execute_job(
                     mem=job.mem,
                     log_path=log_path,
                     name=f"reproducer-{run_dir.name}",
+                    **({"tty": True} if job.tty else {}),
                 )
             artifacts = copy_artifacts(
                 work, run_dir / "artifacts", (*job.prep_dirs, *job.output_dirs),
@@ -669,6 +694,8 @@ def execute_job(
             links=job.links,
             artifacts=[make_ref(out, run_dir / "artifacts" / a) for a in artifacts],
             artifacts_not_copied=not_copied,
+            shared_files_patched=job.shared_files_patched,
+            eval_code_patched=job.eval_code_patched,
         )
         store.append_evidence(ev)
         written = True
@@ -686,6 +713,31 @@ def execute_job(
         result=result, reading=reading, evidence=ev, run_dir=run_dir,
         artifacts=tuple(artifacts), timed_out=res.timed_out, oom_killed=res.oom_killed,
     )  # fmt: skip
+
+
+def _check_integrity(
+    job: RunJob, store: RunStore, work: Path, run_id: str, progress: Callable[[str], None]
+) -> None:
+    """Re-hash the frozen files / regions of the working copy against the expected state (the
+    manifest + only the approved eval diffs, applied to the clone); a mismatch ->
+    eval_integrity_fail evidence and EvalIntegrityError (the run never starts)."""
+    assert job.manifest is not None
+    mism = workdir_mismatches(job.manifest, work, approved=job.approved_eval_diffs,
+                              clone_dir=job.clone_dir)  # fmt: skip
+    if not mism:
+        return
+    ev = eval_integrity_fail_evidence(
+        source=job.source, claim_id=job.claim_id, run_id=run_id, run_digest=job.run_digest,
+        mismatches=mism,
+        links=(*((job.manifest_evidence_id,) if job.manifest_evidence_id else ()), *job.links),
+    )  # fmt: skip
+    store.append_evidence(ev)
+    where = ", ".join(f"{m.path} ({m.kind})" for m in mism)
+    progress(
+        f"[{job.claim_id}] eval integrity check failed: {where}; recorded "
+        f"eval_integrity_fail {ev.evidence_id[:12]}: the run is invalid, not started"
+    )
+    raise EvalIntegrityError(f"frozen eval code changed: {where}")
 
 
 def _record_curve(
@@ -890,12 +942,15 @@ def full_run_request(
 def full_run_gate(
     store: RunStore, request: Evidence, policy: ApprovalPolicy, estimate_h: float
 ) -> GateResult:
-    """gate() + file the request when it is new (same digest -> the stored request)."""
+    """gate() + file the request when it is new (same digest -> the stored request; a
+    registered handler answers at once; a stored request no human decided is asked again).
+    Unattended: rejected, approval_auto_rejected logged."""
     g = gate(store.load_evidence(), request, policy, estimate_h)
-    if g.new_request and g.request is not None:
-        filed = replace_reason(request, g.reason)
-        store.append_evidence(filed)
-        g = replace(g, request=filed)
+    if g.unattended:
+        store.append_evidence(unattended_rejection_evidence(g))
+        return g
+    if g.status == "pending" and g.request is not None:
+        g = file_request(store.append_evidence, g, replace_reason(request, g.reason), policy)
     return g
 
 
@@ -926,6 +981,13 @@ def run_claims(
     plan from or the claim is unknown. partial_plans: claims that do not plan are left out
     instead of failing every claim (load_current_plans(partial=True))."""
     current = load_current_plans(store, repo_dir=out / "repo", partial=partial_plans)
+    # every claim's metric lines seed the frozen eval regions (all plans, not only claim_id)
+    ensure_claim_manifest(out, store, [
+        ClaimMetric(claim_id=p.claim.claim_id, entrypoint=p.plan.entrypoint,
+                    metric_line_evidence_id=p.plan.metric_source.metric_line_evidence_id,
+                    pattern=p.plan.metric_source.pattern)
+        for p in current.plans
+    ], progress)  # fmt: skip
     plans = [p for p in current.plans if claim_id is None or p.claim.claim_id == claim_id]
     if not plans:
         known = [p.claim.claim_id for p in current.plans]
@@ -995,6 +1057,7 @@ def run_claims(
                 runner=deps["runner"],
                 critic=deps["make_critic"](setup),
                 critic_state=cstate,
+                rule=make_rule_fn(store, setup, policy),
             )
             last = outcome.iterations[-1]
             passed, stop = last.result.passed, outcome.stop
@@ -1100,6 +1163,12 @@ def run_claims(
 
         # 3. execute
         assert timeout is not None and sec is not None
+        found = stored_manifest(evidence, setup.source)
+        manifest = found[1] if found is not None else None
+        shared = shared_touched(manifest, patches) if manifest is not None else ()
+        approved = approved_eval_diffs(evidence, setup.source)
+        eval_diffs = tuple(d for d in patches if d in approved)
+        eval_files = tuple(sorted({f for d in eval_diffs for f in approved[d]}))
         ms = p.plan.metric_source
         metric_lines = [
             str(r.get("line"))
@@ -1114,6 +1183,7 @@ def run_claims(
             argv=argv,
             patches=patches,
             prep_dirs=state.prep_dirs,
+            tty=state.tty,
             data_mounts=tuple(
                 (*setup.base_mounts, *((setup.cache, m.container) for m in state.mounts))
             ),
@@ -1133,6 +1203,11 @@ def run_claims(
             output_dirs=declared_output_dirs(
                 parsed_arguments(evidence, setup.source, p.plan.entrypoint), argv
             ),
+            manifest=manifest,
+            manifest_evidence_id=found[0].evidence_id if found is not None else None,
+            shared_files_patched=shared,
+            approved_eval_diffs=eval_diffs,
+            eval_code_patched=eval_files,
         )
         deps["unload"]()
         log(f"  running:      {command} (timeout {timeout / 3600:.2f} h)")

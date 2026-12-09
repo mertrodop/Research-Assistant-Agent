@@ -248,9 +248,11 @@ def build_configure_graph(deps: ConfigureDeps) -> Any:
 SETUP_RECURSION_LIMIT = 200
 
 
-def build_setup_graph(deps: SetupDeps) -> Any:
+def build_setup_graph(deps: SetupDeps, checkpointer: Any = None) -> Any:
     """Compiled setup graph; .invoke(inputs, config={"recursion_limit":
-    SETUP_RECURSION_LIMIT}) with the ConfigureState inputs (+ until, timeouts)."""
+    SETUP_RECURSION_LIMIT}) with the ConfigureState inputs (+ until, timeouts).
+    checkpointer: optional LangGraph checkpointer (state, e.g. critic_attempts, kept per
+    thread_id across invocations)."""
     graph = StateGraph(SetupState)
     _add_configure(graph, deps, resume=True)
     for name, fn in {
@@ -281,4 +283,4 @@ def build_setup_graph(deps: SetupDeps) -> Any:
     _route(graph, REFLECT_NODE_NAME, route_after_reflect, [APPLY_NODE, "evaluate"])
     _route(graph, APPLY_NODE, route_apply, [WORKER_NODE, "evaluate"])
     _route(graph, "vault", route_end, [END])
-    return graph.compile()
+    return graph.compile(checkpointer=checkpointer)

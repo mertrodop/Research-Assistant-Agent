@@ -20,7 +20,6 @@ Only run_curve evidence is ever written here (append-only).
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,7 +45,8 @@ from reproducer.domain.run_plan import (
     metric_candidates,
     metric_direction,
     metric_kind,
-    parse_metric_line,
+    metric_label,
+    pattern_label,
 )
 from reproducer.domain.telemetry import token_totals
 from reproducer.providers.store import RunStore, make_ref, resolve_ref
@@ -94,20 +94,18 @@ def _plan_of(run: Evidence, evidence: Mapping[str, Evidence]) -> Evidence | None
 
 
 def _raw_name(run: Evidence, pattern: str, metric_lines: Sequence[str]) -> str:
+    """The plan's label of the captured placeholder (metric_label), else the run's stored
+    raw key (older runs may carry a wrong one: 'Loss' for the Acc of 'Loss: .. | Acc: ..'),
+    else the pattern's own label."""
+    label = metric_label(metric_lines, pattern)
+    if label is not None:
+        return label
     metrics = run.content.get("metrics")
     if isinstance(metrics, Mapping):
         names = [k[len(RAW_PREFIX) :] for k in metrics if k.startswith(RAW_PREFIX)]
         if names:
             return names[0]
-    for line in metric_lines:
-        try:
-            mp = parse_metric_line(line)
-        except ValueError:
-            continue
-        if mp.pattern == pattern:
-            return mp.name
-    m = re.search(r"([A-Za-z_]\w*)", pattern.replace(r"(?<!\w)", ""))
-    return m.group(1) if m else "metric"
+    return pattern_label(pattern)
 
 
 def curve_spec_for(run: Evidence, evidence: Mapping[str, Evidence]) -> CurveSpec | None:

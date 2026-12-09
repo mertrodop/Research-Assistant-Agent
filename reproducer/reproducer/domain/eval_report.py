@@ -463,13 +463,16 @@ def paper_report(
     gpu_h_cap: float,
     token_budget: int,
     max_trials: int,
+    plan_failures: Mapping[str, str] | None = None,
 ) -> PaperReport:
-    """One store's report. No claims -> "not run"; no pre-registered tolerance -> "error"."""
+    """One store's report. No claims -> "not run"; no pre-registered tolerance -> "error".
+    plan_failures: claim_id -> why it did not plan (open with that reason)."""
     base = {k: str(case.get(k, "")) for k in ("name", "spec", "out", "note")}
     if not claims:
         return PaperReport(**base, status="not run", reason="no paper_claim evidence")
     try:
-        evals = evaluate_claims(claims, evidence, unknowns, max_tries=max_trials)
+        evals = evaluate_claims(claims, evidence, unknowns, max_tries=max_trials,
+                                plan_failures=plan_failures)  # fmt: skip
     except ValueError as e:
         return PaperReport(**base, status="error", reason=str(e))
     return PaperReport(

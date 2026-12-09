@@ -32,7 +32,14 @@ from reproducer.graph.nodes.critic import (
 )
 from reproducer.graph.nodes.smoke import PROBE_OK, SmokeInputs, smoke_loop
 from reproducer.providers.docker_runner import RunResult
-from reproducer.providers.llm import Budget, ContextTooLong, FakeLLM, MeteredLLM, llm_for_node
+from reproducer.providers.llm import (
+    Budget,
+    ContextTooLong,
+    FakeLLM,
+    LLMError,
+    MeteredLLM,
+    llm_for_node,
+)
 from reproducer.rules.classify import ClassifyContext
 
 PROGRESS = (
@@ -389,8 +396,12 @@ def test_revert_folds_out_of_the_stack(tmp_path: Path) -> None:
 
 def test_loop_resumes_from_stored_state_and_cap_blocks_claims(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
+    # stored attempts are audit only: the counter is per call, so 3 stored attempts do not
+    # cap a new call (the critic is asked: the scripted LLM has nothing left -> LLMError)
     full = CriticState(attempts=3, last_signature="x")
-    out = _loop(tmp_path, repo, FakeLLM([]), PatchAwareRunner(), critic_state=full)
+    with pytest.raises(LLMError):
+        _loop(tmp_path, repo, FakeLLM([]), PatchAwareRunner(), critic_state=full)
+    out = _loop(tmp_path, repo, FakeLLM([]), PatchAwareRunner(), critic_state=full, max_critic=0)
     assert out.stop == "max_critic" and out.iterations[-1].capped
     it = out.iterations[-1]
     ev = make_smoke_evidence(

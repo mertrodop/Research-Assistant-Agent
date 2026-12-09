@@ -378,17 +378,18 @@ def test_configure_runs_graph_and_reruns_idempotently(
     for line in ("A env           ok=True attempts=1", "B entrypoints   ok=True attempts=1"):
         assert line in text
     assert "C workflow      ok=True attempts=1" in text
-    n = _evidence_lines(out)
+    n = _evidence_lines(out) - 1  # + the frozen eval manifest persist builds after subtask C
     assert f"evidence:       {n} written ({n} in state)" in text
     assert "events:         2 written" in text and "wall time:" in text
     kinds = [ev.kind for ev in RunStore(out).load_evidence().values()]
     assert kinds.count("env_spec") == kinds.count("entrypoints") == kinds.count("workflow") == 1
+    assert kinds.count("frozen_manifest") == 1
 
     assert main(["configure", URL, "--out", str(out)]) == 0
     text = capsys.readouterr().out
     assert f"evidence:       0 written ({n} in state)" in text
     assert "events:         0 written" in text
-    assert _evidence_lines(out) == n
+    assert _evidence_lines(out) == n + 1
 
 
 def test_configure_failed_subtask_exit_code(
@@ -617,7 +618,7 @@ def test_ledger_cli_is_read_only_and_prints_verdicts(
     assert "  tokens:       api=0 local=0 calls=0" in text
 
 
-def test_ledger_cli_without_tolerance_evidence_errors(
+def test_ledger_cli_without_tolerance_evidence_shows_claims_not_planned(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from reproducer.domain.contracts import ReproSpec
@@ -627,8 +628,33 @@ def test_ledger_cli_without_tolerance_evidence_errors(
     records, _ = spec_to_evidence(ReproSpec.model_validate_json(CUTOUT_SPEC.read_text()), "p")
     for ev in records:
         store.append_evidence(ev)
-    assert main(["ledger", "--out", str(tmp_path / "out")]) == 1
-    assert "no pre-registered tolerance evidence" in capsys.readouterr().err
+    assert main(["ledger", "--out", str(tmp_path / "out")]) == 0
+    out = capsys.readouterr()
+    assert out.err == "" and out.out.count("status:       open  (not_planned: no smoke run)") == 2
+
+
+@pytest.mark.parametrize(
+    ("stop", "shown"),
+    [("max_critic", "smoke_cap (max_critic)"),
+     ("needs_human_unattended", "needs_human_unattended")],
+)  # fmt: skip
+def test_ledger_cli_on_a_smoke_capped_store_shows_claims_open_not_planned(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], stop: str, shown: str
+) -> None:
+    from reproducer.domain.contracts import ReproSpec
+    from reproducer.domain.ledger import make_smoke_evidence
+    from reproducer.domain.unknowns import spec_to_evidence
+
+    store = RunStore(tmp_path / "out")
+    records, _ = spec_to_evidence(ReproSpec.model_validate_json(CUTOUT_SPEC.read_text()), "p")
+    for ev in records:
+        store.append_evidence(ev)
+    smoke = make_smoke_evidence(passed=False, attempts=3, capped=True, source="p",
+                                locator="smoke", details={"stop_reason": stop})  # fmt: skip
+    store.append_evidence(smoke)
+    assert main(["ledger", "--out", str(tmp_path / "out")]) == 0  # no tolerance: no error
+    out = capsys.readouterr()
+    assert out.err == "" and out.out.count(f"status:       open  (not_planned: {shown})") == 2
 
 
 def test_run_exits_immediately_when_another_run_holds_the_lock(

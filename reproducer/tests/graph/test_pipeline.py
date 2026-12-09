@@ -587,7 +587,9 @@ def test_claim_that_does_not_plan_stays_open_others_run(
     assert [w.claim_id for w in final["worker_results"]] == ["c2"] and pf.full_runs == ["c2"]
     evals = final["evaluations"]
     assert (evals["c1"].status, evals["c2"].status) == ("open", "verified")
-    assert nodes[-1] == "vault" and cli.pipeline_failed(final)
+    assert nodes[-1] == "vault" and not cli.pipeline_failed(final)  # an outcome: exit 0
+    assert cli.pipeline_failed({**final, "only_claim": "c1"})  # the asked-for claim did not plan
+    assert not cli.pipeline_failed({**final, "only_claim": "c2"})
     note = (out / "vault_out" / "Claims" / "proj__c1.md").read_text()
     assert "- Plan: plan_failed: metric line not found (no current run plan)" in note
     assert "plan_failed" not in (out / "vault_out" / "Claims" / "proj__c2.md").read_text()

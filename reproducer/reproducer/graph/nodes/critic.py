@@ -37,6 +37,30 @@ prints (domain/metric_deps.py) is NOT rejected but flagged: metric_lines_touched
 replaces_source} goes on the request detail and the critic_patch content, the queue warns,
 and the approval policy gates it in every mode (also REPRODUCER_APPROVAL=off).
 
+Frozen eval code (rules/frozen.py, the manifest built after subtask C): a validated patch to
+a frozen eval file or into a train script's eval region, or to a shared train/eval file,
+always goes to a human (request detail eval_code {files, reason, label "touches evaluation
+code", region, traceback} / shared_files {files, role, traceback}; the diff is in the detail
+too). Approved -> applied + patch_approved evidence (with the diff, the region / file and the
+claim ids; the runs using it cap at inferred, and the integrity check accepts exactly this
+diff). Rejected by the human, or no approver (unattended / CI run) -> patch_rejected (reason
+frozen_eval_file | frozen_eval_region | shared_file_unsourced) + a failed attempt recorded
+like a human rejection, so the next critic call sees why with the diff (same cap). A region
+patch that cannot be verified is rejected in code (region_unverifiable: the region is not
+located before / after it; region_already_changed: it already differs before it).
+
+No approver (unattended): a patch that needs a human and cannot get one (the approval gate,
+the frozen-eval / shared-file check, a stored request without a human decision) is rejected
+fail-closed with approval_auto_rejected (reason no_approver) next to the gate's own record
+(patch_rejected frozen_eval_region, shared_file_unsourced, ...), and the outcome carries
+needs_human: the smoke loop stops at once (needs_human_unattended), no further critic call.
+
+Rule patches (known fix async_kwarg, rules/known_fixes.py): rule_patch makes the patch in
+code (zero tokens) and sends it through the same frozen-eval / shared-file check and, when it
+then needs a human, the same approval request; the optional critic-patch gate does not apply
+(it is a rule, not an LLM guess). Its critic_patch record has authority rule and origin rule
+and it is not a critic attempt (fold_critic_state does not count it).
+
 Mode (REPRODUCER_CRITIC_MODE=react|single, default react): react runs the bounded ReAct loop
 (critic_react.py) with read-only tools on a virtual repo view (critic_tools.py: clone +
 patch stack, never written) and the same grounded first message; its submit_patch is
@@ -56,13 +80,21 @@ from pathlib import Path
 from typing import Any, Literal
 
 from reproducer.domain.approval import (
+    AUTOMATED_KIND,
+    EVAL_KEY,
+    SHARED_KEY,
     ApprovalPolicy,
+    GateResult,
     approval_request_evidence,
-    decision_for,
+    automated_answers,
+    file_request,
     find_request,
     gate,
+    human_decision_for,
     policy_from_env,
     request_digest,
+    requires_human,
+    unattended_rejection_evidence,
 )
 from reproducer.domain.contracts import CRITIC_MAX_CHANGED_LINES, CriticPatch, LineEdit
 from reproducer.domain.evidence import Evidence, make_evidence
@@ -86,10 +118,24 @@ from reproducer.graph.nodes.critic_react import (
     with_fallback,
 )
 from reproducer.graph.nodes.critic_tools import view_for
+from reproducer.graph.nodes.frozen import (
+    approved_eval_diffs,
+    clone_reader,
+    patch_approved_evidence,
+    patch_rejected_evidence,
+    stored_manifest,
+)
 from reproducer.graph.nodes.subtasks import ContextSection
 from reproducer.providers.git import UnsafePathError, read_text
 from reproducer.providers.llm import LLM, BudgetExceeded, LLMError, MeteredLLM
 from reproducer.providers.store import RunStore
+from reproducer.rules.frozen import (
+    SHARED_ROLE_TEXT,
+    PatchCheck,
+    PatchSource,
+    check_file_patch,
+    expected_manifest,
+)
 
 CRITIC_NODE = "critic"
 WINDOW = 40
@@ -160,6 +206,11 @@ class AppliedPatch:
     error_signature: str
     # metric_deps.metric_touch of the edits against the file before the patch ({}: none)
     metric_touch: Mapping[str, list[int]] = field(default_factory=dict)
+    # shared train/eval files the patch edits (frozen manifest): needs a human, caps claims
+    shared: Mapping[str, Any] = field(default_factory=dict)
+    # frozen eval file / eval region the patch edits: needs a human, caps claims at inferred
+    eval_code: Mapping[str, Any] = field(default_factory=dict)
+    origin: str = "llm"  # llm (the critic) | rule (a known-fix rule patch: not an attempt)
 
     @property
     def flagged(self) -> bool:
@@ -183,6 +234,8 @@ class CriticOutcome:
     request_id: str | None = None  # the approval_request (awaiting_approval / rejected)
     evicted: tuple[str, ...] = ()  # prompt sections dropped by context eviction
     trace: CriticTrace | None = None  # the ReAct trajectory (react mode only)
+    # rejected because it needs a human and no approver can answer: the loop stops
+    needs_human: bool = False
 
     @property
     def counts_as_attempt(self) -> bool:
@@ -295,12 +348,17 @@ def _failed_section(failed: Sequence[AppliedPatch]) -> str:
 
 
 def _rejected_section(rejected: Sequence[tuple[str, str]]) -> str:
-    """(diff, note) of patches a human rejected; they were never applied."""
+    """(diff, note) of patches a human (or the frozen-eval check in code) rejected; they were
+    never applied."""
     if not rejected:
         return ""
     parts = [
         f"Proposed patch {i} (NOT applied; the file above is WITHOUT it):\n{diff.rstrip()}\n"
-        f"human rejected this patch: {note or '(no note)'}\n"
+        + (
+            f"{note}\n"
+            if note.startswith(CODE_REJECTED)
+            else f"human rejected this patch: {note or '(no note)'}\n"
+        )
         for i, (diff, note) in enumerate(rejected, start=1)
     ]
     return "".join(parts) + "Do not propose these changes again; respect the human's note.\n\n"
@@ -514,13 +572,20 @@ def critic_patch_evidence(
         content["evicted"] = list(outcome.evicted)
     if p is not None and p.flagged:
         content[TOUCH_KEY] = dict(p.metric_touch)
+    if p is not None and p.shared:
+        content[SHARED_KEY] = dict(p.shared)
+    if p is not None and p.eval_code:
+        content[EVAL_KEY] = dict(p.eval_code)
+    rule = p is not None and p.origin == "rule"
+    if rule:
+        content["origin"] = "rule"
     return make_evidence(
         kind="critic_patch",
         source=source,
         locator=f"critic_patch:{smoke_evidence_id[:12]}",
         content=content,
-        confidence="inferred",
-        authority="llm",
+        confidence="derived" if rule else "inferred",
+        authority="rule" if rule else "llm",
         links=(smoke_evidence_id,),
     )
 
@@ -605,6 +670,12 @@ def critic_request_evidence(
     }
     if patch.flagged:
         detail[TOUCH_KEY] = dict(patch.metric_touch)
+    if patch.shared:
+        detail[SHARED_KEY] = dict(patch.shared)
+    if patch.eval_code:
+        detail[EVAL_KEY] = dict(patch.eval_code)
+    if patch.origin != "llm":
+        detail["origin"] = patch.origin
     return approval_request_evidence(
         action="critic_patch",
         subject=patch.file,
@@ -626,14 +697,23 @@ def patch_from_request(request: Evidence) -> AppliedPatch:
         rationale=str(d["rationale"]),
         error_signature=str(d["error_signature"]),
         metric_touch=dict(d.get(TOUCH_KEY) or {}),
+        shared=dict(d.get(SHARED_KEY) or {}),
+        eval_code=dict(d.get(EVAL_KEY) or {}),
+        origin=str(d.get("origin", "llm")),
     )
 
 
 def critic_rejection_evidence(request: Evidence, decision: Evidence) -> Evidence:
     """A human-rejected patch as a FAILED critic attempt (critic_patch ok=False, so the
     attempt cap counts it); a code record of the human decision (authority rule, derived),
-    linked to the request and the decision."""
+    linked to the request and the decision. An automated approver's answer (approval_automated:
+    a refused approval, or its own rejection) is recorded as a code rejection instead."""
     d = request.content["detail"]
+    by: dict[str, Any] = {"rejected_by_human": True, "note": decision.content.get("note", "")}
+    if decision.kind == AUTOMATED_KIND:
+        why = str(decision.content.get("reason") or "automated_approver")
+        by = {"rejected_by_code": why,
+              "note": f"{CODE_REJECTED} {why}: {decision.content.get('note', '')}"}  # fmt: skip
     return make_evidence(
         kind="critic_patch",
         source=request.source,
@@ -648,10 +728,9 @@ def critic_rejection_evidence(request: Evidence, decision: Evidence) -> Evidence
             "diff": None,
             "patch_id": None,
             "edits": [],
-            "rejected_by_human": True,
             "request_id": request.evidence_id,
             "rejected_diff": d.get("diff"),
-            "note": decision.content.get("note", ""),
+            **by,
         },
         confidence="derived",
         authority="rule",
@@ -660,9 +739,47 @@ def critic_rejection_evidence(request: Evidence, decision: Evidence) -> Evidence
 
 
 def recorded_rejections(evidence: Mapping[str, Evidence], signature: str) -> list[Evidence]:
+    """Human and code (frozen eval) rejections of patches for this signature."""
     return [ev for ev in evidence.values() if ev.kind == "critic_patch"
-            and ev.content.get("rejected_by_human")
+            and (ev.content.get("rejected_by_human") or ev.content.get("rejected_by_code"))
             and ev.content.get("error_signature") == signature]  # fmt: skip
+
+
+CODE_REJECTED = "rejected in code (fail-closed):"
+
+
+def code_rejection_evidence(patch: AppliedPatch, rejected: Evidence, digest: str = "") -> Evidence:
+    """A patch the frozen-eval check refused, as a FAILED critic attempt (critic_patch
+    ok=False; the cap counts it and the next critic call sees why), linked to the
+    patch_rejected evidence."""
+    c = rejected.content
+    return make_evidence(
+        kind="critic_patch",
+        source=rejected.source,
+        # digest: the critic's input digest (it includes earlier rejections), so the same
+        # patch proposed again is a NEW failed attempt, not a deduplicated record
+        locator=f"critic_patch:code_rejected:{rejected.evidence_id[:12]}:{digest[:12]}",
+        content={
+            "ok": False,
+            "file": patch.file,
+            "error_signature": patch.error_signature,
+            "gate_attempts": 0,
+            "gate_errors": [],
+            "rationale": patch.rationale,
+            "diff": None,
+            "patch_id": None,
+            "edits": [],
+            "rejected_by_code": c["reason"],
+            "input_digest": digest,
+            "request_id": rejected.evidence_id,
+            "rejected_diff": patch.diff,
+            "note": f"{CODE_REJECTED} {c['reason']}: {c['detail']}",
+            **({"origin": patch.origin} if patch.origin != "llm" else {}),
+        },
+        confidence="derived",
+        authority="rule",
+        links=(rejected.evidence_id,),
+    )
 
 
 def rejection_is_newest(evidence: Mapping[str, Evidence], signature: str) -> bool:
@@ -670,7 +787,9 @@ def rejection_is_newest(evidence: Mapping[str, Evidence], signature: str) -> boo
     the critic (signature gating must not skip it)."""
     last = next((ev for ev in reversed(list(evidence.values())) if ev.kind == "critic_patch"
                  and ev.content.get("error_signature") == signature), None)  # fmt: skip
-    return last is not None and bool(last.content.get("rejected_by_human"))
+    return last is not None and bool(
+        last.content.get("rejected_by_human") or last.content.get("rejected_by_code")
+    )
 
 
 @dataclass(frozen=True)
@@ -685,14 +804,19 @@ class CriticState:
     pending: AppliedPatch | None = None
     failed: tuple[AppliedPatch, ...] = ()
 
-    def push(self, outcome: CriticOutcome) -> CriticState:
-        """State after a critic attempt (patched or invalid)."""
+    def __post_init__(self) -> None:  # a checkpointer may give the sequences back as lists
+        object.__setattr__(self, "stack", tuple(self.stack))
+        object.__setattr__(self, "failed", tuple(self.failed))
+
+    def push(self, outcome: CriticOutcome, count: bool = True) -> CriticState:
+        """State after a critic attempt (patched or invalid). count False: a rule patch (not
+        a critic attempt; it does not change the critic's last signature either)."""
         p = outcome.patch
         return replace(
             self,
             stack=self.stack + ((p,) if p is not None else ()),
-            last_signature=outcome.signature,
-            attempts=self.attempts + 1,
+            last_signature=outcome.signature if count else self.last_signature,
+            attempts=self.attempts + (1 if count else 0),
             pending=p,
         )
 
@@ -727,12 +851,15 @@ def fold_critic_state(evidence: Iterable[Evidence]) -> CriticState:
                     rationale=str(c["rationale"]),
                     error_signature=sig,
                     metric_touch=dict(c.get(TOUCH_KEY) or {}),
+                    shared=dict(c.get(SHARED_KEY) or {}),
+                    eval_code=dict(c.get(EVAL_KEY) or {}),
+                    origin=str(c.get("origin", "llm")),
                 )
             state = state.push(
                 CriticOutcome(
                     status="patched" if patch else "invalid", signature=sig, reason="",
                     patch=patch,
-                )
+                ), count=c.get("origin", "llm") != "rule",
             )  # fmt: skip
     return state
 
@@ -780,7 +907,7 @@ def make_critic_fn(
         digest = critic_request_digest(sig, command, stack, failed, rejections)
         stored = find_request(evidence, digest)
         if stored is not None:  # same inputs as an earlier call: no LLM call
-            return _stored_outcome(store, evidence, stored, sig)
+            return _stored_outcome(store, evidence, stored, sig, policy)
         if rejection_is_newest(evidence, sig):
             last = None  # the rejection is new evidence
         rejected = [(str(r.content.get("rejected_diff") or ""), str(r.content.get("note", "")))
@@ -809,44 +936,264 @@ def make_critic_fn(
             on_calls(calls)
         if out.status != "patched" or out.patch is None:
             return out
-        request = critic_request_evidence(
-            out.patch, digest=digest, source=source, links=trigger_ids, reason=""
-        )
-        g = gate(evidence, request, policy, diff_changed_lines(out.patch.diff))
-        if g.status is None:  # the policy does not gate it: applied as before
-            return out
-        request = critic_request_evidence(
-            out.patch, digest=digest, source=source, links=trigger_ids, reason=g.reason
-        )
-        store.append_evidence(request)
-        return replace(out, status="awaiting_approval", patch=None, request_id=request.evidence_id,
-                       reason=f"patch to {out.patch.file} awaits approval "
-                              f"(request {request.evidence_id[:12]}: {g.reason})")  # fmt: skip
+        return _check_and_gate(store, evidence, out, tb, stack, policy, digest=digest,
+                               source=source, trigger_ids=trigger_ids, clone_dir=clone_dir,
+                               repo_files=repo_files)  # fmt: skip
 
     return critic_fn
 
 
-def _stored_outcome(
-    store: RunStore, evidence: Mapping[str, Evidence], request: Evidence, sig: str
+def _check_and_gate(
+    store: RunStore,
+    evidence: Mapping[str, Evidence],
+    out: CriticOutcome,
+    tb: ParsedTraceback,
+    stack: Sequence[AppliedPatch],
+    policy: ApprovalPolicy,
+    *,
+    digest: str,
+    source: str,
+    trigger_ids: Sequence[str],
+    clone_dir: Path,
+    repo_files: Set[str],
 ) -> CriticOutcome:
-    """The outcome for a stored request: pending -> awaiting_approval; approved -> the stored
-    patch (applied as today); rejected -> record the failed attempt, outcome rejected."""
+    """A made patch (critic or rule): the frozen-eval check, then the approval gate. A rule
+    patch skips the optional gate: only a patch that requires a human is gated."""
+    assert out.patch is not None
+    sig = out.signature
+    found = stored_manifest(evidence, source)
+    if found is not None:  # frozen eval code: checked in code before anything else
+        out = frozen_gate(store, found, out, tb, stack, policy, source=source,
+                          clone_dir=clone_dir, repo_files=repo_files, digest=digest,
+                          trigger_ids=trigger_ids)  # fmt: skip
+        if out.patch is None:
+            return out
+    request = critic_request_evidence(
+        out.patch, digest=digest, source=source, links=trigger_ids, reason=""
+    )
+    if out.patch.origin == "rule" and requires_human(request.content) is None:
+        return out  # a rule patch is not an LLM guess: no optional gate
+    g = gate(evidence, request, policy, diff_changed_lines(out.patch.diff))
+    if g.status is None:  # the policy does not gate it: applied as before
+        return out
+    if g.unattended:  # no approver: rejected in code, a failed attempt (fail-closed)
+        auto = unattended_rejection_evidence(g)
+        store.append_evidence(auto)
+        store.append_evidence(code_rejection_evidence(out.patch, auto, digest))
+        return replace(out, status="rejected", patch=None, needs_human=True,
+                       reason=f"patch to {out.patch.file}: {g.reason}")  # fmt: skip
+    request = critic_request_evidence(
+        out.patch, digest=digest, source=source, links=trigger_ids, reason=g.reason
+    )
+    g = file_request(store.append_evidence, g, request, policy)
+    if g.decision is not None:  # a registered handler answered at once
+        return _stored_outcome(store, store.load_evidence(), request, sig, policy,
+                               answer=g.decision)  # fmt: skip
+    return replace(out, status="awaiting_approval", patch=None, request_id=request.evidence_id,
+                   reason=f"patch to {out.patch.file} awaits approval "
+                          f"(request {request.evidence_id[:12]}: {g.reason})")  # fmt: skip
+
+
+def rule_patch(
+    store: RunStore,
+    action: Mapping[str, Any],
+    tb: ParsedTraceback,
+    command: str,
+    stack: Sequence[AppliedPatch],
+    policy: ApprovalPolicy,
+    *,
+    source: str,
+    trigger_ids: Sequence[str],
+    clone_dir: Path,
+    repo_files: Set[str],
+    metric_texts: Mapping[str, Sequence[str]] | None = None,
+    feeding_texts: Mapping[str, Sequence[str]] | None = None,
+) -> CriticOutcome:
+    """A known-fix rule patch (FixAction rule_patch params: rule, file, line, old, new): the
+    line edit made in code (zero tokens) on the file as it runs (clone + stack), then the same
+    checks and gate as a critic patch (_check_and_gate). Outcome patched (push it with
+    count=False), rejected (needs_human when no approver can answer), awaiting_approval, or
+    no_target (the line is not what the traceback showed)."""
+    sig = error_signature(tb.model_dump(mode="json"))
+    file, line = str(action["file"]), int(action["line"])
+    evidence = store.load_evidence()
+    digest = request_digest("critic_patch", {
+        "rule": str(action["rule"]), "signature": sig, "command": command,
+        "stack": [p.patch_id for p in stack], "file": file, "line": line,
+    })  # fmt: skip
+    stored = find_request(evidence, digest)
+    if stored is not None:  # the same rule patch was filed before: its decision counts
+        return _stored_outcome(store, evidence, stored, sig, policy)
+    try:
+        clone_text, truncated = read_text(clone_dir, file, max_bytes=MAX_FILE_BYTES)
+    except (OSError, UnsafePathError) as e:
+        return CriticOutcome(status="no_target", signature=sig, reason=f"cannot read {file}: {e}")
+    text = "" if truncated else fold_text(clone_text, file, stack)
+    lines = split_lines(text)
+    have = lines[line - 1].rstrip("\r\n") if 0 < line <= len(lines) else None
+    if have is None or have.strip() != str(action["old"]).strip():
+        return CriticOutcome(
+            status="no_target", signature=sig, file=file,
+            reason=f"{file}:{line} is not the line the traceback shows",
+        )  # fmt: skip
+    new = have[: len(have) - len(have.lstrip())] + str(action["new"]).strip()
+    edits = (LineEdit(start_line=line, end_line=line, original=have, replacement=new),)
+    marked = protected_lines(text, (metric_texts or {}).get(file, ()))
+    feeding = protected_lines(text, (feeding_texts or {}).get(file, ())) - marked
+    why = f"known fix {action['rule']}: {action['old'].strip()} -> {action['new'].strip()}"
+    patch = AppliedPatch(
+        file=file, diff=unified_diff(file, text, apply_line_edits(text, edits)), edits=edits,
+        rationale=why, error_signature=sig,
+        metric_touch=metric_touch(text, edits, marked, feeding), origin="rule",
+    )  # fmt: skip
+    out = CriticOutcome(status="patched", signature=sig, reason=why, patch=patch, file=file)
+    return _check_and_gate(store, evidence, out, tb, stack, policy, digest=digest, source=source,
+                           trigger_ids=trigger_ids, clone_dir=clone_dir,
+                           repo_files=repo_files)  # fmt: skip
+
+
+def _stored_outcome(
+    store: RunStore,
+    evidence: Mapping[str, Evidence],
+    request: Evidence,
+    sig: str,
+    policy: ApprovalPolicy | None = None,
+    answer: Evidence | None = None,
+) -> CriticOutcome:
+    """The outcome for a stored request: pending -> awaiting_approval (unattended: rejected
+    fail-closed, a failed attempt); approved -> the stored patch (applied as today);
+    rejected -> record the failed attempt, outcome rejected. answer: the approver's answer
+    given in this call; else only a human decision counts (an automated answer never stands)
+    and a registered handler is asked again."""
     patch = patch_from_request(request)
     rid = request.evidence_id
-    dec = decision_for(evidence, rid)
+    dec = answer if answer is not None else human_decision_for(evidence, rid)
+    if dec is None and policy is not None and not policy.unattended and policy.handler:
+        g = file_request(store.append_evidence, GateResult(
+            "pending", "awaiting a human decision", request, None,
+            asks=len(automated_answers(evidence, rid))), request, policy)  # fmt: skip
+        dec = g.decision
+    if dec is None and policy is not None and policy.unattended:
+        why = policy.unattended_reason or "unattended run"
+        g = GateResult("rejected", f"awaiting a human decision; {why}: rejected (fail-closed)",
+                       request, None, unattended=True)  # fmt: skip
+        auto = unattended_rejection_evidence(g)
+        store.append_evidence(auto)
+        digest = str(request.content["input_digest"])
+        store.append_evidence(code_rejection_evidence(patch, auto, digest))
+        return CriticOutcome(status="rejected", signature=sig, file=patch.file, request_id=rid,
+                             reason=f"patch to {patch.file}: {g.reason}",
+                             needs_human=True)  # fmt: skip
     if dec is None:
         return CriticOutcome(status="awaiting_approval", signature=sig, file=patch.file,
                              request_id=rid,
                              reason=f"patch to {patch.file} awaits approval (request "
                                     f"{rid[:12]})")  # fmt: skip
     if dec.content["decision"] == "approved":
+        if patch.shared or patch.eval_code:
+            # every claim of the run: all of them are scored by this repo's eval code
+            claim_ids = [str(ev.content.get("claim_id")) for ev in evidence.values()
+                         if ev.kind == "paper_claim"]  # fmt: skip
+            store.append_evidence(patch_approved_evidence(
+                request=request, decision=dec, shared=patch.shared.get("files") or (),
+                claim_ids=list(dict.fromkeys(claim_ids)), eval_code=patch.eval_code,
+            ))  # fmt: skip
         return CriticOutcome(status="patched", signature=sig, reason=patch.rationale,
                              patch=patch, file=patch.file, request_id=rid)  # fmt: skip
+    who = "human" if dec.kind != AUTOMATED_KIND else str(dec.content.get("approver", "code"))
+    if patch.shared or patch.eval_code:
+        what = "eval-code" if patch.eval_code else "shared-file"
+        store.append_evidence(patch_rejected_evidence(
+            source=request.source, file=patch.file,
+            reason=patch.eval_code.get("reason") or "shared_file_unsourced",
+            detail=f"{who} rejected the {what} patch: {dec.content.get('note', '')}",
+            diff=patch.diff, origin="approval", links=(rid, dec.evidence_id),
+        ))  # fmt: skip
     store.append_evidence(critic_rejection_evidence(request, dec))
     note = str(dec.content.get("note", "")) or "(no note)"
     return CriticOutcome(status="rejected", signature=sig, file=patch.file, request_id=rid,
-                         reason=f"human rejected patch {patch.patch_id[:12]} to {patch.file}: "
+                         reason=f"{who} rejected patch {patch.patch_id[:12]} to {patch.file}: "
                                 f"{note}")  # fmt: skip
+
+
+def frozen_gate(
+    store: RunStore,
+    found: tuple[Evidence, Any],
+    out: CriticOutcome,
+    tb: ParsedTraceback,
+    stack: Sequence[AppliedPatch],
+    policy: ApprovalPolicy,
+    *,
+    source: str,
+    clone_dir: Path,
+    repo_files: Set[str],
+    digest: str = "",
+    trigger_ids: Sequence[str] = (),
+) -> CriticOutcome:
+    """The frozen-eval check of a validated critic patch (module docstring). Rejected ->
+    patch_rejected + a failed attempt recorded, outcome `rejected` (patch None, nothing
+    applied); eval code / a shared file -> the patch carries `eval_code` / `shared` (the
+    approval gate always asks a human), or is rejected when no approver is available; else
+    unchanged. Regions are compared with the expected state: the manifest + the approved eval
+    diffs already on the stack."""
+    manifest_ev, manifest = found
+    p = out.patch
+    assert p is not None
+    origin: PatchSource = "rule" if p.origin == "rule" else "llm"
+    read = clone_reader(clone_dir)
+    clone_text = read(p.file)
+    approved = approved_eval_diffs(store.load_evidence(), source)
+    expected, _ = expected_manifest(manifest, [q.diff for q in stack if q.diff in approved],
+                                    read, repo_files)  # fmt: skip
+    if clone_text is None:
+        chk = (
+            PatchCheck("rejected", "region_unverifiable", f"{p.file}: unreadable")
+            if manifest.region(p.file) is not None
+            else check_file_patch(manifest, p.file, "", "", (), origin, read, repo_files)
+        )
+    else:
+        before = fold_text(clone_text, p.file, stack)
+        chk = check_file_patch(manifest, p.file, before, apply_line_edits(before, p.edits),
+                               [(e.start_line, e.end_line) for e in p.edits], origin, read,
+                               repo_files, expected)  # fmt: skip
+    no_approver = chk.verdict == "needs_approval" and policy.unattended
+    if no_approver:
+        why = policy.unattended_reason or "unattended run"
+        chk = replace(chk, verdict="rejected",
+                      detail=f"{chk.detail}; no approver available ({why})")  # fmt: skip
+        # the uniform no-approver record, next to the check's own patch_rejected
+        request = critic_request_evidence(p, digest=digest, source=source,
+                                          links=trigger_ids or (manifest_ev.evidence_id,),
+                                          reason=chk.detail)  # fmt: skip
+        store.append_evidence(unattended_rejection_evidence(GateResult(
+            "rejected", f"{chk.detail}: rejected (fail-closed)", request,
+            unattended=True)))  # fmt: skip
+    if chk.rejected:
+        assert chk.reason is not None
+        rej = patch_rejected_evidence(source=source, file=p.file, reason=chk.reason,
+                                      detail=chk.detail, diff=p.diff, origin="critic",
+                                      links=(manifest_ev.evidence_id,))  # fmt: skip
+        store.append_evidence(rej)
+        store.append_evidence(code_rejection_evidence(p, rej, digest))
+        return replace(
+            out,
+            status="rejected",
+            patch=None,
+            needs_human=no_approver,
+            reason=f"patch to {p.file} rejected in code: {chk.reason}: {chk.detail}",
+        )
+    tb_json = tb.model_dump(mode="json")
+    if chk.shared:
+        p = replace(p, shared={"files": list(chk.shared), "role": SHARED_ROLE_TEXT,
+                               "traceback": tb_json})  # fmt: skip
+    if chk.eval_files:
+        r = expected.region(p.file)
+        region = ({"path": r.path, "functions": list(r.functions),
+                   "ranges": [list(x) for x in r.ranges]} if r is not None else None)  # fmt: skip
+        p = replace(p, eval_code={"files": list(chk.eval_files), "reason": chk.reason,
+                                  "label": chk.detail, "region": region,
+                                  "traceback": tb_json})  # fmt: skip
+    return replace(out, patch=p)
 
 
 def _critic_stop(
@@ -904,7 +1251,7 @@ def critic_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, 
         mode=critic_mode_from_env(deps.get("env", os.environ)),
     )
     try:
-        cs = critic_step(step.iteration, state["critic_state"], fn, step.failed)
+        cs = critic_step(step.iteration, state["critic_state"], fn, step.failed, used=attempts)
     except BudgetExceeded as e:  # a cap: the claims are blocked
         return _critic_stop(state, deps, capped=True, status="capped", reason="budget", e=e)
     except (LLMError, ValueError) as e:  # backend down / not configured: retryable, stays open
@@ -917,7 +1264,8 @@ def critic_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, 
     update: dict[str, Any] = {
         "pending": None,
         "critic_state": cs.critic_state,
-        "critic_attempts": cs.critic_state.attempts,
+        # the cap's authority: +1 per attempt made (bounded), whatever the store kept
+        "critic_attempts": min(MAX_CRITIC_ATTEMPTS, attempts + cs.attempts),
         "last_critic_status": "patched"
         if cs.stop is None
         else (outcome.status if outcome is not None else "error"),

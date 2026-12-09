@@ -157,9 +157,11 @@ class Fakes:
         critic_budget: Budget | None = None,
         critic_configured: bool = True,
         approval: str = "off",  # REPRODUCER_APPROVAL; the approval gate tests set it
+        approver: str | None = "cli",  # REPRODUCER_APPROVER (None: unattended, fail-closed)
     ) -> None:
         self.scenario = scenario
         self.approval = approval
+        self.approver = approver
         self.critic = critic
         self.critic_budget = critic_budget
         self.critic_configured = critic_configured
@@ -252,7 +254,8 @@ class Fakes:
             "image_size": lambda tag: 1, "image_exists": self.image_exists,
             "runner": self.runner, "ensure_datasets": self.ensure_datasets,
             "data_cache_dir": lambda: Path("/tmp/reproducer-test-cache"), "unload": self.unload,
-            "env": {"REPRODUCER_APPROVAL": self.approval},
+            "env": {"REPRODUCER_APPROVAL": self.approval,
+                    **({"REPRODUCER_APPROVER": self.approver} if self.approver else {})},
         }  # fmt: skip
 
 

@@ -19,6 +19,10 @@ Safety (every container started here):
   - on timeout the container is killed; it is always removed at the end (docker rm -f);
   - a build timeout kills the docker CLI, which cancels the BuildKit build (see build_image).
 Logs are streamed to a file and capped (head + tail kept).
+Pseudo-TTY (tty=True, the known fix no_tty decided in rules/known_fixes.py): `-t` plus
+TERM / COLUMNS / LINES (TTY_ENV), for repo code that asks the terminal its size (`stty size`,
+os.get_terminal_size). The pty turns "\n" into "\r\n": the log gets "\n" back (a lone "\r",
+e.g. a progress bar redraw, is kept).
 """
 
 from __future__ import annotations
@@ -33,13 +37,14 @@ import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
 from reproducer.domain.data_plan import CONTAINER_HOME
 from reproducer.domain.env_rules import EnvPlan, render_dockerfile
+from reproducer.rules.frozen import patch_paths
 
 DEFAULT_LOG_CAP_BYTES = 20 * 1024 * 1024
 WORK_MOUNT = "/work"
@@ -47,6 +52,7 @@ OUT_MOUNT = "/out"
 TMPFS_SIZE = "2g"
 SHM_SIZE = "2g"  # PyTorch DataLoader workers share tensors via /dev/shm (64 MB default)
 DOCKER_CMD_TIMEOUT_S = 60.0
+TTY_ENV = (("TERM", "xterm"), ("COLUMNS", "80"), ("LINES", "24"))  # with -t (known fix no_tty)
 
 _PAPER_RE = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)*$")
 _NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
@@ -128,8 +134,10 @@ def run_args(
     mem: str = "12g",
     cpus: float = 4.0,
     pids: int = 512,
+    tty: bool = False,
 ) -> list[str]:
-    """The full `docker run` argument list (see module docstring for the policy)."""
+    """The full `docker run` argument list (see module docstring for the policy). tty: a
+    pseudo-TTY with TTY_ENV (known fix no_tty)."""
     if not _NAME_RE.match(name):
         raise ValueError(f"invalid container name {name!r}")
     if not cmd:
@@ -184,6 +192,10 @@ def run_args(
     ]
     if gpu:
         args += ["--gpus", "all"]
+    if tty:
+        args.append("-t")
+        for k, v in TTY_ENV:
+            args += ["-e", f"{k}={v}"]
     args += ["-v", f"{workdir}:{WORK_MOUNT}:rw", "-v", f"{out_dir}:{OUT_MOUNT}:rw"]
     for host, container in sorted(pairs, key=lambda hc: (hc[1], hc[0])):
         args += ["-v", f"{host}:{container}:ro"]
@@ -273,11 +285,35 @@ def image_size_bytes(tag: str) -> int | None:
     return int(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip().isdigit() else None
 
 
+class CrlfToLf:
+    """Turns "\r\n" into "\n" across chunk boundaries (a pty's output); a lone "\r" stays."""
+
+    def __init__(self) -> None:
+        self._cr = False  # the previous chunk ended with "\r"
+
+    def __call__(self, chunk: bytes) -> bytes:
+        if self._cr:
+            chunk = b"\r" + chunk
+        self._cr = chunk.endswith(b"\r")
+        if self._cr:
+            chunk = chunk[:-1]
+        return chunk.replace(b"\r\n", b"\n")
+
+    def flush(self) -> bytes:
+        out, self._cr = (b"\r" if self._cr else b""), False
+        return out
+
+
 def _stream(
-    args: Sequence[str], log: CappedLog, timeout_s: float, stdin_data: bytes | None = None
+    args: Sequence[str],
+    log: CappedLog,
+    timeout_s: float,
+    stdin_data: bytes | None = None,
+    crlf: bool = False,
 ) -> tuple[int | None, bool, subprocess.Popen[bytes], threading.Thread]:
     """Run args, stream stdout+stderr into log. Returns (returncode, timed_out, proc, reader);
-    on timeout the process is still running: the caller stops it, then joins reader."""
+    on timeout the process is still running: the caller stops it, then joins reader.
+    crlf: the output comes from a pty ("\r\n" is written as "\n")."""
     proc = subprocess.Popen(
         list(args),
         stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
@@ -285,10 +321,14 @@ def _stream(
         stderr=subprocess.STDOUT,
     )
 
+    fix = CrlfToLf() if crlf else None
+
     def pump() -> None:
         assert proc.stdout is not None
         for chunk in iter(lambda: proc.stdout.read1(65536), b""):  # type: ignore[union-attr]
-            log.write(chunk)
+            log.write(fix(chunk) if fix is not None else chunk)
+        if fix is not None:
+            log.write(fix.flush())
 
     reader = threading.Thread(target=pump, daemon=True)
     reader.start()
@@ -338,13 +378,26 @@ def build_image(dockerfile_text: str, tag: str, *, timeout_s: float, log_path: P
 
 
 def prepare_workdir(
-    clone_dir: Path, patches: Sequence[str], dest: Path, prep_dirs: Sequence[str] = ()
+    clone_dir: Path,
+    patches: Sequence[str],
+    dest: Path,
+    prep_dirs: Sequence[str] = (),
+    frozen: Collection[str] = (),
+    approved: Collection[str] = (),
 ) -> Path:
     """Fresh copy of clone_dir (without .git) at dest, then apply each patch in order with
     `git apply` inside dest, then create prep_dirs (known fixes) inside dest. dest must not
     exist. The clone is never modified. Symlinks are copied as links (never followed). Raises
-    PatchError naming the failing patch."""
+    PatchError naming the failing patch. frozen: the manifest's frozen eval files; a patch
+    touching one is applied only when it is one of `approved` (the diffs of patch_approved
+    records), else PatchError before anything is copied."""
     clone_dir, dest = Path(clone_dir), Path(dest)
+    allowed = set(approved)
+    for i, patch in enumerate(patches, start=1):
+        hit = sorted(set(patch_paths(patch)) & set(frozen))
+        if hit and patch not in allowed:
+            raise PatchError(f"patch {i}/{len(patches)} touches frozen eval file(s) {hit} "
+                             "without a patch_approved record")  # fmt: skip
     if not clone_dir.is_dir():
         raise FileNotFoundError(f"clone dir {clone_dir} does not exist")
     if dest.exists():
@@ -440,9 +493,11 @@ def run_container(
     pids: int = 512,
     log_path: Path,
     name: str,
+    tty: bool = False,
 ) -> RunResult:
     """Run cmd in a locked-down container (run_args). On timeout: docker kill. OOM state is
-    read with docker inspect before the container is removed; it is always removed."""
+    read with docker inspect before the container is removed; it is always removed.
+    tty: a pseudo-TTY (known fix no_tty; the log gets "\n" line ends back)."""
     workdir, out_dir = Path(workdir).resolve(), Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     if cpus is None:
@@ -460,6 +515,7 @@ def run_container(
         mem=mem,
         cpus=cpus,
         pids=pids,
+        tty=tty,
     )
     # HOME first (created by us, writable), then the data mountpoints (may sit below HOME)
     _make_mountpoints(workdir, [CONTAINER_HOME, *(c for _, c in mount_pairs(data_mounts))])
@@ -467,7 +523,7 @@ def run_container(
     timed_out = False
     try:
         with CappedLog(log_path) as log:
-            _, timed_out, proc, reader = _stream(args, log, timeout_s)
+            _, timed_out, proc, reader = _stream(args, log, timeout_s, crlf=tty)
             if timed_out:
                 _docker(["docker", "kill", name])
                 try:

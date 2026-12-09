@@ -43,6 +43,7 @@ from reproducer.domain.ledger import (
     Tolerance,
     ToleranceConfig,
     compute_ledger,
+    integrity_failed_runs,
     is_default_tolerance,
     paper_num_runs,
     protocol_faithful,
@@ -50,6 +51,8 @@ from reproducer.domain.ledger import (
     stored_tolerance_evidence,
     within_tolerance,
 )
+from reproducer.domain.metric_format import RAW_PREFIX
+from reproducer.domain.run_plan import metric_candidates, metric_label
 from reproducer.domain.unknowns import UnknownState
 
 ReasonKind = Literal[
@@ -63,6 +66,8 @@ ReasonKind = Literal[
     "unexplained",
     "unpinned_packages",  # info only
     "tolerance_default",  # the pre-registered tolerance is the default (paper states no std)
+    "shared_file_patch",  # the run's patch stack edited a shared train/eval file (frozen.py)
+    "eval_code_patched",  # ... or ran a human-approved patch to evaluation code (frozen.py)
 ]
 Verdict = Literal["within_tolerance", "outside_tolerance", "no_completed_run"]
 UNPINNED_PREFIX = "unpinned:"
@@ -102,7 +107,7 @@ class ClaimEvaluation(_Frozen):
     gpu_hours: float  # all run_results of the claim
     inferred_reasons: tuple[InferredReason, ...]
     info: tuple[InferredReason, ...] = ()  # informational; never affects fidelity
-    status_reason: str = ""  # compute_ledger's: why open where it would be contradicted
+    status_reason: str = ""  # compute_ledger's: why open (tolerance_default, plan_failed, ...)
 
 
 # --- helpers ---------------------------------------------------------------------------------
@@ -152,6 +157,37 @@ def run_plan_for(
             if plan is not None and plan.kind == "run_plan":
                 return plan
     return None
+
+
+def plan_raw_label(run: Evidence, evidence: Mapping[str, Evidence]) -> str | None:
+    """The raw metric label of the run's plan: the name of the placeholder its metric_source
+    pattern captures (run_plan.metric_label); None when the plan or its metric line is
+    missing or does not build that pattern."""
+    plan = run_plan_for(run, evidence, _before(list(evidence.values()), run))
+    body = plan.content.get("plan") if plan is not None else None
+    ms = body.get("metric_source") if isinstance(body, Mapping) else None
+    if not isinstance(ms, Mapping) or not isinstance(ms.get("pattern"), str):
+        return None
+    line_ev = evidence.get(str(ms.get("metric_line_evidence_id")))
+    results = [
+        r for r in (line_ev.content.get("result", []) if line_ev is not None else [])
+        if isinstance(r, Mapping) and isinstance(r.get("line"), str)
+    ]  # fmt: skip
+    return metric_label([key for key, _, _ in metric_candidates(results)], ms["pattern"])
+
+
+def display_metrics(run: Evidence, evidence: Mapping[str, Evidence]) -> dict[str, Any]:
+    """The run's stored metrics for rendering: a single raw key is shown under its plan's
+    label (plan_raw_label) when that differs (older runs stored e.g. raw:Loss for the Acc of
+    'Loss: %.3f | Acc: %.3f%%'). The stored evidence is never rewritten."""
+    metrics = run.content.get("metrics")
+    if not isinstance(metrics, Mapping):
+        return {}
+    raw = [k for k in metrics if k.startswith(RAW_PREFIX)]
+    label = plan_raw_label(run, evidence) if len(raw) == 1 else None
+    if label is None or raw[0] == RAW_PREFIX + label:
+        return dict(metrics)
+    return {(RAW_PREFIX + label if k == raw[0] else k): v for k, v in metrics.items()}
 
 
 def env_plan_for(
@@ -332,6 +368,22 @@ def _recorded_reasons(
             evidence_ids=(ev.evidence_id,),
         ))  # fmt: skip
 
+    shared = run.content.get("shared_files_patched") or ()
+    if shared:
+        out.append(InferredReason(
+            kind="shared_file_patch",
+            text=f"patched shared train/eval file(s) {', '.join(shared)}: at most inferred",
+            evidence_ids=(run.evidence_id,),
+        ))  # fmt: skip
+    eval_code = run.content.get("eval_code_patched") or ()
+    if eval_code:
+        out.append(InferredReason(
+            kind="eval_code_patched",
+            text=f"human-approved patch to evaluation code ({', '.join(eval_code)}): at most "
+                 "inferred, never verified",
+            evidence_ids=(run.evidence_id,),
+        ))  # fmt: skip
+
     # open unknowns the plan depends on, with the value the plan assumed
     plan_body = pc.get("plan", {})
     deps = plan_body.get("depends_on_unknowns", ()) if isinstance(plan_body, Mapping) else ()
@@ -405,9 +457,11 @@ def evaluate_claims(
     unknowns: Mapping[str, UnknownState],
     *,
     max_tries: int = 3,
+    plan_failures: Mapping[str, str] | None = None,
 ) -> dict[str, ClaimEvaluation]:
     """Per claim (in order). Raises ValueError if a claim has no pre-registered tolerance
-    evidence: the evaluator never falls back to a tolerance chosen after the runs."""
+    evidence: the evaluator never falls back to a tolerance chosen after the runs.
+    plan_failures (claim_id -> why it has no current plan) -> compute_ledger."""
     tols: dict[str, tuple[Tolerance, str]] = {}
     missing: list[str] = []
     for c in claims:
@@ -423,16 +477,24 @@ def evaluate_claims(
     )
     confirmed = confirmed_run_ids(evidence, unknowns)
     ledger = compute_ledger(
-        tuple(claims), evidence, unknowns, config, max_tries=max_tries, confirmed_runs=confirmed
+        tuple(claims),
+        evidence,
+        unknowns,
+        config,
+        max_tries=max_tries,
+        confirmed_runs=confirmed,
+        plan_failures=plan_failures,
     )
 
     out: dict[str, ClaimEvaluation] = {}
+    invalid = integrity_failed_runs(list(evidence.values()))  # never scored
     for claim in claims:
         cid = claim.claim_id
         entry = ledger[cid]
         tol, tol_id = tols[cid]
         runs = [ev for ev in evidence.values() if ev.kind == "run_result"
-                and ev.content.get("claim_id") == cid]  # fmt: skip
+                and ev.content.get("claim_id") == cid
+                and str(ev.content.get("run_id")) not in invalid]  # fmt: skip
         completed = [ev for ev in runs if run_value(ev.content, claim.metric) is not None]
         gpu = sum(_finite(ev.content.get("gpu_hours")) or 0.0 for ev in runs)
         best = evidence.get(entry.best_run_evidence_id) if entry.best_run_evidence_id else None
@@ -443,14 +505,17 @@ def evaluate_claims(
         info: tuple[InferredReason, ...] = ()
         run_fidelity: Fidelity | None = None
         if best is not None:
-            m = best.content.get("metrics") or {}
-            raw = {k: _finite(v) for k, v in m.items() if k.startswith("raw:")}
+            m = display_metrics(best, evidence)
+            raw = {k: _finite(v) for k, v in m.items() if k.startswith(RAW_PREFIX)}
             reasons = inferred_reasons(claim, best, evidence, unknowns, len(completed))
             info = info_notes(best, evidence)
             faithful = (
                 _run_faithful(best.content) or best.evidence_id in confirmed
             ) and protocol_faithful(len(completed), paper_num_runs(evidence))
             faithful = faithful and not is_default_tolerance(evidence[tol_id])
+            faithful = faithful and not (
+                best.content.get("shared_files_patched") or best.content.get("eval_code_patched")
+            )
             run_fidelity = "spec_faithful" if faithful else "inferred"
         within = within_tolerance(ours, claim.value, tol) if ours is not None else None
         verdict: Verdict = (

@@ -1,4 +1,5 @@
-"""Known fixes for recognized failure patterns (zero tokens, never a repo code patch).
+"""Known fixes for recognized failure patterns (zero tokens; a repo code patch only for
+async_kwarg, and that one is checked like any patch).
 
 fix_for(classification, FixState) -> FixAction | None:
   missing_output_dir -> prep_dir   create the dir in the per-run copy (no deviation)
@@ -9,6 +10,13 @@ fix_for(classification, FixState) -> FixAction | None:
                                    else unpinned + assumption: env_rules.plan_environment);
                                    changes the env plan -> new image tag -> rebuild
   missing_data_path  -> add_mount  mount the dataset cache read-only at the scanned root
+  no_tty             -> tty        run the containers with a pseudo-TTY + TERM / COLUMNS /
+                                   LINES (docker_runner TTY_ENV); no code patch
+  async_kwarg        -> rule_patch `async=` -> `non_blocking=` on the failing line (authority
+                                   rule, zero tokens). The diff is made and checked like any
+                                   patch (frozen eval file / region, shared train/eval file,
+                                   metric lines -> a human; graph/nodes/critic.py rule_patch)
+                                   and goes on the patch stack; FixState keeps file:line
 None = the action would not change FixState (already applied, or batch already 1): the loop
 guard then treats the failure as unfixable.
 A FixState is folded from known_fix evidence in the order it was written (fold_fix_state).
@@ -25,9 +33,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from reproducer.domain.env_rules import Deviation
 from reproducer.domain.evidence import Evidence, canonical_json, make_evidence
 from reproducer.domain.smoke_plan import Override
-from reproducer.rules.classify import Classification
+from reproducer.rules.classify import ASYNC_KWARG_RE, Classification
 
-FixKind = Literal["prep_dir", "override", "add_package", "add_mount"]
+FixKind = Literal["prep_dir", "override", "add_package", "add_mount", "tty", "rule_patch"]
 RULE_SOURCE = ("CLAUDE.md error rulebook: exit!=0 + known pattern -> code fix, zero tokens",)
 
 
@@ -45,6 +53,8 @@ class FixState(_Frozen):
     overrides: tuple[Override, ...] = ()  # applied to the smoke command (in place / appended)
     packages: tuple[str, ...] = ()  # extra pip packages for the env plan
     mounts: tuple[DataMountFix, ...] = ()  # extra read-only data mounts
+    tty: bool = False  # containers get a pseudo-TTY (no_tty)
+    rule_patches: tuple[str, ...] = ()  # file:line of the rule patches made (async_kwarg)
 
 
 class FixAction(_Frozen):
@@ -66,6 +76,11 @@ def apply_fix(state: FixState, action: FixAction) -> FixState:
         return state.model_copy(update={"overrides": overrides})
     if action.kind == "add_package":
         return state.model_copy(update={"packages": (*state.packages, str(p["package"]))})
+    if action.kind == "tty":
+        return state.model_copy(update={"tty": True})
+    if action.kind == "rule_patch":
+        key = f"{p['file']}:{p['line']}"
+        return state.model_copy(update={"rule_patches": (*state.rule_patches, key)})
     mount = DataMountFix(name=str(p["name"]), container=str(p["container"]))
     return state.model_copy(update={"mounts": (*state.mounts, mount)})
 
@@ -133,11 +148,32 @@ def fix_for(c: Classification, state: FixState) -> FixAction | None:
             kind="add_mount", params=mount.model_dump(mode="json"),
             reason=f"mount the {mount.name} cache read-only at {mount.container}",
         )  # fmt: skip
+    elif c.pattern == "no_tty":
+        action = FixAction(kind="tty", reason="run with a pseudo-TTY and TERM/COLUMNS/LINES "
+                           f"({c.reason})")  # fmt: skip
+    elif c.pattern == "async_kwarg":
+        if f"{p['file']}:{p['line']}" in state.rule_patches:
+            return None
+        src = str(p["source"])
+        action = FixAction(
+            kind="rule_patch",
+            params={"rule": "async_kwarg", "file": str(p["file"]), "line": int(p["line"]),
+                    "old": src, "new": async_to_non_blocking(src)},
+            reason=f"async= -> non_blocking= at {p['file']}:{p['line']} (torch's name)",
+        )  # fmt: skip
     else:
         raise ValueError(f"no known fix for pattern {c.pattern!r}")
     if apply_fix(state, action) == state:
         return None
     return action
+
+
+def async_to_non_blocking(line: str) -> str:
+    """The line with every `async=` keyword of a .cuda() / .to() call renamed non_blocking=."""
+    out = line
+    while (m := ASYNC_KWARG_RE.search(out)) is not None:
+        out = out[: m.end() - len("async")] + "non_blocking" + out[m.end() :]
+    return out
 
 
 # --- evidence / fold / digest --------------------------------------------------------------

@@ -365,6 +365,36 @@ def metric_pattern_from_line(line: str, index: int | None = None) -> str:
     return parse_metric_line(line, index).pattern
 
 
+def metric_label(metric_lines: Iterable[str], pattern: str) -> str | None:
+    """The name of the placeholder whose pattern is `pattern`: parse_metric_line of each
+    line at every placeholder index ('Loss: %.3f | Acc: %.3f%%' at index 1 -> Acc); None
+    when no line builds exactly this pattern."""
+    for line in metric_lines:
+        holes = line.count("%") + line.count("{") + 1  # upper bound on the placeholders
+        for index in (None, *range(holes)):
+            try:
+                mp = parse_metric_line(line, index)
+            except ValueError:
+                continue
+            if mp.pattern == pattern:
+                return mp.name
+    return None
+
+
+def pattern_label(pattern: str) -> str:
+    """Fallback raw-metric name from the regex alone: the last literal name in front of the
+    value group (never a label of another placeholder after it); "metric" when none."""
+    lead = pattern.split("(?P<value>", 1)[0]
+    names = _NAME_RE.findall(re.sub(r"\\.|\(\?<?[!=]", " ", lead))
+    return names[-1] if names else "metric"
+
+
+def raw_metric_name(metric_lines: Iterable[str], pattern: str) -> str:
+    """The raw metric key name (run_result metrics "raw:<name>"): metric_label, else
+    pattern_label."""
+    return metric_label(metric_lines, pattern) or pattern_label(pattern)
+
+
 def extract_metric(
     log_text: str, pattern: str, which: Literal["last", "best"], direction: Direction
 ) -> float | None:
