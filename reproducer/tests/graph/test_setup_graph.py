@@ -419,36 +419,58 @@ def test_critic_patch_then_pass(fixture: tuple[Path, Path]) -> None:
     assert [r.node for r in records].count("critic") == 1
 
 
-def test_ineffective_patch_ends_the_loop_with_repeated_failure(fixture: tuple[Path, Path]) -> None:
-    """A critic patch that leaves its failure unchanged ends the loop at once: the remaining
-    attempts are not spent, the critic is not called again, loop_detected is written."""
+def test_ineffective_patch_reverted_then_second_patch_passes(fixture: tuple[Path, Path]) -> None:
+    out, spec = fixture
+    fakes = Fakes(
+        _index_scenario, critic=lambda p, n: (_noop_patch if n == 1 else _item_patch)(p, n)
+    )
+    final = run_setup(out, spec, fakes)
+    assert final_setup_status(final) == "ready"
+    log = final["smoke_log"]
+    assert [s.signal for s in log] == ["traceback", "traceback", "passed_exit0"]
+    assert log[0].reverted is None and log[1].reverted is not None
+    assert "Previous patch 1" in fakes.critic_prompts[1]
+    assert "did not change the error" in fakes.critic_prompts[1]
+    assert final["critic_attempts"] == 2 and len(final["critic_state"].stack) == 1
+    kinds = _kinds(out)
+    assert kinds.count("critic_patch") == 2 and kinds.count("critic_revert") == 1
+    assert "loop_detected" not in kinds
+
+
+def test_two_ineffective_patches_in_a_row_end_with_repeated_failure(
+    fixture: tuple[Path, Path],
+) -> None:
+    """The 1st ineffective patch is new evidence (reverted, the critic sees its diff); the 2nd
+    in a row ends the loop: repeated_failure, loop_detected, the critic called exactly twice."""
     out, spec = fixture
 
     def critic(p: str, n: int) -> str:
-        assert n == 1, "the critic must not be called again after a repeated failure"
+        assert n <= 2, "the critic must not be called after a repeated failure"
         return _noop_patch(p, n)
 
     fakes = Fakes(_index_scenario, critic=critic)
     final = run_setup(out, spec, fakes)
     assert final_setup_status(final) == "capped" and final["stop_reason"] == "repeated_failure"
     log = final["smoke_log"]
-    assert [s.signal for s in log] == ["traceback", "traceback"]
-    assert log[0].reverted is None and log[1].reverted is not None and log[1].capped
-    assert len(fakes.critic_prompts) == 1 and final["critic_attempts"] == 1
-    sig0, sig1 = final["smoke_signatures"]
-    assert sig0 == sig1 and sig0.startswith("IndexError|train.py:")
+    assert [s.signal for s in log] == ["traceback"] * 3
+    assert [s.reverted is not None for s in log] == [False, True, True] and log[-1].capped
+    assert len(fakes.critic_prompts) == 2 and final["critic_attempts"] == 2
+    assert "did not change the error" in fakes.critic_prompts[1]
+    sigs = final["smoke_signatures"]
+    assert len(set(sigs)) == 1 and sigs[0].startswith("IndexError|train.py:")
     ev = list(RunStore(out).load_evidence().values())
     smokes = [e for e in ev if e.kind == "smoke_result"]
-    assert [s.content["signature"] for s in smokes] == [sig0, sig1]
+    assert [s.content["signature"] for s in smokes] == sigs
     assert smokes[-1].content["stop_reason"] == "repeated_failure"
     (loop,) = [e for e in ev if e.kind == "loop_detected"]
-    (patch,) = [e for e in ev if e.kind == "critic_patch"]
+    patches = [e for e in ev if e.kind == "critic_patch"]
     assert (loop.authority, loop.confidence) == ("rule", "derived")
-    assert loop.content["previous_signature"] == loop.content["signature"] == sig0
-    assert loop.content["patch_id"] == patch.content["patch_id"]
-    assert loop.links == (patch.evidence_id, smokes[-1].evidence_id)
-    assert [e.kind for e in ev].count("critic_revert") == 1
+    assert loop.content["previous_signature"] == loop.content["signature"] == sigs[0]
+    assert loop.content["patch_id"] == patches[-1].content["patch_id"]
+    assert loop.links == (patches[-1].evidence_id, smokes[-1].evidence_id)
+    assert [e.kind for e in ev].count("critic_revert") == 2
     assert final["critic_state"].stack == ()
+    assert _ledger_status(out, spec) == "open"  # a smoke stop is not blocked
 
 
 def test_infra_stops_and_never_calls_the_critic(fixture: tuple[Path, Path]) -> None:
@@ -489,7 +511,71 @@ def test_critic_cap_is_capped_and_blocks_claims(fixture: tuple[Path, Path]) -> N
     assert not any(s.reverted for s in log)  # every patch changed the failure
     assert len(set(final["smoke_signatures"])) == MAX_CRITIC_ATTEMPTS + 1
     assert "loop_detected" not in _kinds(out)
-    assert _ledger_status(out, spec) == "blocked"
+    assert _ledger_status(out, spec) == "open"  # a smoke stop is not blocked
+
+
+def _ledger_entries(out: Path, spec: Path) -> list[Any]:
+    """c1's entry from both ledgers: compute_ledger and unplanned_ledger (the CLI's path for a
+    store that never planned)."""
+    from reproducer.domain.contracts import ReproSpec
+    from reproducer.domain.ledger import unplanned_ledger
+
+    store = RunStore(out)
+    evidence = store.load_evidence()
+    claims = ReproSpec.model_validate_json(spec.read_text()).claims
+    unknowns = fold_unknowns(store.load_events(), evidence)
+    full = compute_ledger(claims, evidence, unknowns, ToleranceConfig(default=Tolerance(abs=0.5)))
+    return [full["c1"], unplanned_ledger(claims, list(evidence.values()), unknowns)["c1"]]
+
+
+class _DataFakes(Fakes):
+    def __init__(self, ensure: Callable[..., Any]) -> None:
+        super().__init__(_index_scenario)
+        self._ensure = ensure
+
+    def ensure_datasets(self, names, image, *, log_dir, timeout_s):  # type: ignore[no-untyped-def]
+        self.ensure_calls.append(list(names))
+        return self._ensure()
+
+
+def test_data_stage_missing_dataset_is_recorded_and_blocks_its_claims(
+    fixture: tuple[Path, Path],
+) -> None:
+    from reproducer.providers.datasets import DatasetStatus
+
+    out, spec = fixture
+    missing = DatasetStatus("cifar10", "failed", False, error="not in the cache (network none)")
+    fakes = _DataFakes(lambda: {"cifar10": missing})
+    final = run_setup(out, spec, fakes)
+    assert final["stop_reason"] == "data_failed" and not final.get("smoke_log")
+    (ev,) = [e for e in RunStore(out).load_evidence().values() if e.kind == "data_stage_failed"]
+    c = ev.content
+    assert (c["check"], c["datasets"], c["failure_pattern"]) == (
+        "verify",
+        ["cifar10"],
+        "missing_data_path",
+    )
+    assert "not in the cache" in c["detail"] and ev.authority == "execution"
+    for entry in _ledger_entries(out, spec):
+        assert entry.status == "blocked"
+        assert entry.status_reason.startswith("missing_external_resource: dataset cifar10 (verify")
+
+
+def test_data_stage_other_failure_is_open_not_planned(fixture: tuple[Path, Path]) -> None:
+    out, spec = fixture
+
+    def tool_error() -> Any:
+        raise ValueError("sha256sum: checksum tool error")
+
+    final = run_setup(out, spec, _DataFakes(tool_error))
+    assert final["stop_reason"] == "data_failed"
+    (ev,) = [e for e in RunStore(out).load_evidence().values() if e.kind == "data_stage_failed"]
+    assert ev.content["check"] == "provision" and "failure_pattern" not in ev.content
+    for entry in _ledger_entries(out, spec):
+        assert entry.status == "open"
+        assert entry.status_reason == (
+            "not_planned: data_failed (provision: sha256sum: checksum tool error)"
+        )
 
 
 def test_known_fix_cap_is_capped(fixture: tuple[Path, Path]) -> None:
@@ -508,7 +594,7 @@ def test_known_fix_cap_is_capped(fixture: tuple[Path, Path]) -> None:
     assert final["known_fixes_used"] == MAX_KNOWN_FIXES
     assert len(final["smoke_log"]) == MAX_KNOWN_FIXES + 1 and final["smoke_log"][-1].capped
     assert _kinds(out).count("known_fix") == MAX_KNOWN_FIXES
-    assert _ledger_status(out, spec) == "blocked"
+    assert _ledger_status(out, spec) == "open"  # a smoke stop is not blocked
 
 
 def test_until_env_stops_before_data(fixture: tuple[Path, Path]) -> None:
@@ -604,7 +690,8 @@ def test_critic_budget_exceeded_is_a_cap(fixture: tuple[Path, Path]) -> None:
     assert "BudgetExceeded" in final["stop_detail"]
     assert final["smoke_log"][-1].capped is True
     assert fakes.critic_prompts == []  # refused before any call
-    assert _ledger_status(out, spec) == "blocked"
+    for entry in _ledger_entries(out, spec):  # a token-budget stop: open, not blocked
+        assert (entry.status, entry.status_reason) == ("open", "not_planned: budget_exhausted")
     assert issubclass(BudgetExceeded, RuntimeError)
 
 

@@ -394,30 +394,76 @@ def _is_failed_capped_smoke(ev: Evidence) -> bool:
     return ev.content.get("capped") is True and ev.content.get("passed") is False
 
 
-def smoke_blocked(records: Sequence[Evidence]) -> bool:
-    """The paper's NEWEST smoke_result (file order) failed and hit its cap. An older capped
-    failure that a later smoke superseded (e.g. after a critic patch) blocks nothing."""
-    last = next((ev for ev in reversed(records) if ev.kind == "smoke_result"), None)
-    return last is not None and _is_failed_capped_smoke(last)
+# failure patterns (rules/classify.py; data stage: data_stage_failed) that mean a missing
+# external resource (data, weights, licences): the only stage stops that block a claim. Today
+# only data has one.
+EXTERNAL_RESOURCE_PATTERNS = frozenset({"missing_data_path"})
+STAGE_KINDS = ("smoke_result", "data_stage_failed")
+
+
+def stage_stop(records: Sequence[Evidence]) -> Evidence | None:
+    """The newest stage outcome (smoke_result or data_stage_failed, file order) when it
+    stopped the repo before planning: a data_stage_failed, or a smoke_result that failed at its
+    cap. An older stop that a later smoke superseded (e.g. after a critic patch) stops nothing."""
+    last = next((ev for ev in reversed(records) if ev.kind in STAGE_KINDS), None)
+    if last is None:
+        return None
+    return last if last.kind == "data_stage_failed" or _is_failed_capped_smoke(last) else None
+
+
+def _norm(name: str) -> str:
+    return "".join(ch for ch in name.lower() if ch.isalnum())
+
+
+def blocked_reason(stop: Evidence, claims: Sequence[ResultClaim], claim: ResultClaim) -> str | None:
+    """Why `claim` is blocked by this stage stop, or None (the stop leaves it open). Only a
+    missing external resource blocks (failure_pattern in EXTERNAL_RESOURCE_PATTERNS). A data
+    stage failure blocks the claims on its datasets (all claims when none of them names one:
+    the data stage stops the whole repo); a smoke stop blocks every claim (reason "")."""
+    c = stop.content
+    if c.get("failure_pattern") not in EXTERNAL_RESOURCE_PATTERNS:
+        return None
+    if stop.kind != "data_stage_failed":
+        return ""
+    names = [str(n) for n in c.get("datasets") or []]
+    wanted = {_norm(n) for n in names}
+    if wanted and any(_norm(x.dataset) in wanted for x in claims):
+        if _norm(claim.dataset) not in wanted:
+            return None
+    return (f"missing_external_resource: dataset {', '.join(names) or '?'} "
+            f"({c.get('check')}: {str(c.get('detail', ''))[:160]})")  # fmt: skip
 
 
 AWAITING_APPROVAL = "awaiting_approval"
 PLAN_FAILED = "plan_failed"
 NOT_PLANNED = "not_planned"
+BUDGET_EXHAUSTED = "budget_exhausted"
+
+
+def plan_failure_reason(why: str) -> str:
+    """How a plan failure is shown: "plan_failed: <why>", except a reason that already says
+    not_planned (the rules-only baseline's, e.g. "not_planned: baseline_no_command"), kept."""
+    return why if why.startswith(f"{NOT_PLANNED}: ") else f"{PLAN_FAILED}: {why}"
 
 
 def not_planned_reason(records: Sequence[Evidence]) -> str:
     """Why the claims of a store that never planned (no tolerance evidence) have no plan:
-    "not_planned: <stop>" from the paper's newest smoke_result (file order): a failed, capped
-    smoke -> its stop_reason (needs_human_unattended, or smoke_cap (<stop_reason>)); a
-    pending critic-patch request -> awaiting_approval; a passed smoke -> plan not run."""
-    last = next((ev for ev in reversed(records) if ev.kind == "smoke_result"), None)
+    "not_planned: <stop>" from the newest stage outcome (file order): a data stage failure ->
+    data_failed (<check>); a failed, capped smoke -> its stop_reason (needs_human_unattended,
+    budget_exhausted for a token-budget stop, or smoke_cap (<stop_reason>)); a pending
+    critic-patch request -> awaiting_approval; a passed smoke -> plan not run."""
+    last = next((ev for ev in reversed(records) if ev.kind in STAGE_KINDS), None)
     if last is None:
         return f"{NOT_PLANNED}: no smoke run"
+    if last.kind == "data_stage_failed":
+        c = last.content
+        return f"{NOT_PLANNED}: data_failed ({c.get('check')}: {str(c.get('detail', ''))[:160]})"
     if _is_failed_capped_smoke(last):
         stop = last.content.get("stop_reason")
         if stop == "needs_human_unattended":
             return f"{NOT_PLANNED}: needs_human_unattended"
+        if stop == "budget":
+            return f"{NOT_PLANNED}: {BUDGET_EXHAUSTED}"
         return f"{NOT_PLANNED}: smoke_cap" + (f" ({stop})" if stop else "")
     if last.content.get("passed"):
         return f"{NOT_PLANNED}: smoke passed, plan not run"
@@ -434,17 +480,22 @@ def unplanned_ledger(
     unknowns: Mapping[str, UnknownState],
 ) -> dict[str, LedgerEntry]:
     """The ledger of a store whose claims were never planned (no pre-registered tolerance):
-    every claim open, status_reason not_planned_reason (no run can exist without a plan)."""
+    every claim open, status_reason not_planned_reason (no run can exist without a plan);
+    blocked instead when the data stage or the smoke stopped on a missing external resource
+    (blocked_reason)."""
     why = not_planned_reason(records)
+    stop = stage_stop(records)
     out: dict[str, LedgerEntry] = {}
     for c in claims:
+        blocked = None if stop is None else blocked_reason(stop, claims, c)
+        status: ClaimStatus = "open" if blocked is None else "blocked"
         opened = tuple(sorted(uid for uid, st in unknowns.items() if st.status == "open"
                               and (not st.claim_ids or c.claim_id in st.claim_ids)))  # fmt: skip
         ids = tuple(ev.evidence_id for ev in records if ev.kind == "paper_claim"
                     and ev.content.get("claim_id") == c.claim_id)  # fmt: skip
-        out[c.claim_id] = LedgerEntry(claim_id=c.claim_id, status="open", attempts=0,
+        out[c.claim_id] = LedgerEntry(claim_id=c.claim_id, status=status, attempts=0,
                                       open_unknowns=opened, evidence_ids=ids,
-                                      status_reason=why)  # fmt: skip
+                                      status_reason=blocked or why)  # fmt: skip
     return out
 
 
@@ -515,8 +566,10 @@ def compute_ledger(
     plan_failures (claim_id -> why it has no current plan): such a claim is open with
     status_reason "plan_failed: <why>", never blocked. A claim whose full run waits for a
     human decision (pending full_run approval_request, no run after it) is open with
-    status_reason "awaiting_approval: ...". Blocked: no run and the paper's newest smoke
-    failed at its cap (smoke_blocked).
+    status_reason "awaiting_approval: ...". No run and the newest stage outcome stopped the
+    repo (stage_stop: a data stage failure, or a smoke failed at its cap): blocked if it
+    stopped on a missing external resource (blocked_reason: data, weights, licences), else
+    open with status_reason not_planned_reason (e.g. "not_planned: smoke_cap (max_critic)").
 
     A run counts as spec-faithful only if its evidence says so (spec_faithful, no assumptions)
     AND the claim has at least the paper's num_runs completed runs (protocol_faithful). This
@@ -544,7 +597,7 @@ def compute_ledger(
     invalid = integrity_failed_runs(records)
     runs_all = [_parse_run(ev) for ev in records if ev.kind == "run_result"
                 and str(ev.content.get("run_id")) not in invalid]  # fmt: skip
-    blocked_by_smoke = smoke_blocked(records)
+    stop = stage_stop(records)
     unplanned = plan_failures or {}
     num_runs = paper_num_runs(evidence)
 
@@ -604,13 +657,16 @@ def compute_ledger(
                 status, status_reason = "open", TOLERANCE_DEFAULT_MISS
             else:
                 status = "contradicted"
-        elif cid in unplanned:
-            status, status_reason = "open", f"{PLAN_FAILED}: {unplanned[cid]}"
+        elif cid in unplanned:  # a reason that already says not_planned (the rules-only
+            # baseline's, e.g. "not_planned: baseline_no_command") is kept as it is
+            status, status_reason = "open", plan_failure_reason(unplanned[cid])
         elif (req := pending_full_run(records, cid)) is not None:
             status = "open"
             status_reason = f"{AWAITING_APPROVAL}: full run request {req[:12]} (see `queue`)"
-        elif not runs and blocked_by_smoke:
-            status = "blocked"
+        elif not runs and stop is not None:
+            blocked = blocked_reason(stop, claims, claim)
+            status = "open" if blocked is None else "blocked"
+            status_reason = not_planned_reason(records) if blocked is None else blocked
         else:
             status = "open"
 

@@ -200,6 +200,7 @@ class SetupState(ConfigureState, total=False):
     vault_approval: Any  # domain.approval.GateResult of a gated shared vault write, if any
     # Reflexion loop (evaluate -> reflect -> apply_lesson -> rerun | reeval -> evaluate)
     reflect: bool  # input: run the loop (CLI default on; absent = off)
+    baseline: str  # input: "rules" = reproduce --baseline rules (no LLM node; absent = agent)
     reflect_info: dict[str, Any]  # claim_id -> newest trial, outcome, breaker (evaluate node)
     reflect_pending: list[dict[str, Any]]  # lessons to apply: claim_id, lesson_id, input_digest
     reflect_failures: dict[str, Any]  # claim_id -> {trial, reason}: no lesson for that trial

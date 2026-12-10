@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -30,6 +31,10 @@ EvidenceKind = Literal[
     "human_input",
     "llm_proposal",
     "dataset_cache",  # a dataset verified in the shared cache (authority execution, observed)
+    "data_stage_failed",  # the data stage stopped the repo before smoke (authority execution,
+    # observed): content {check: scan|image|provision|verify|sandbox_proof, datasets, detail,
+    # at, failure_pattern: missing_data_path iff a dataset is missing / unverified}. The
+    # ledger blocks the claims on a missing dataset; any other check leaves them open
     "known_fix",  # a zero-token rule fix (authority rule, derived; links: the smoke evidence)
     "critic_revert",  # a critic patch that left the error signature unchanged, dropped from
     # the patch stack (authority rule, derived; links: the critic_patch + the new smoke)
@@ -43,6 +48,12 @@ EvidenceKind = Literal[
     # derived; links: every evidence it cites)
     "run_plan",  # a RunPlan built by code from the claim mapping (authority rule, derived;
     # content: plan + rendered command + notes; links: claim_mapping, paper_claim, tolerance)
+    "baseline_mapping",  # the rules-only baseline's claim -> repo mapping (reproduce --baseline
+    # rules, graph/nodes/baseline.py; authority rule, derived; never an LLM): content
+    # {input_digest, mapping (a validated ClaimMapping over the planned claims; null when the
+    # rules map no claim), unplanned: claim_id -> reason, setup_rules: setup name -> {flag,
+    # rule: exact | separator | alias:<name>}}; links: every evidence it cites (null mapping:
+    # the tolerances). Baseline run_plans link it in place of a claim_mapping
     "preflight",  # the go / no-go before a full run (authority execution, observed): plan
     # digest, smoke timing, GPU-hour estimate, caps, decision; links: run_plan + smoke_result
     "setup_failed",  # a full run that failed before its container started (workdir copy,
@@ -174,7 +185,8 @@ class Evidence(_Frozen):
 
     @model_validator(mode="after")
     def _check_plan_kinds(self) -> Self:
-        required = {"claim_mapping": "llm", "run_plan": "rule", "lesson": "llm"}.get(self.kind)
+        required = {"claim_mapping": "llm", "run_plan": "rule", "lesson": "llm",
+                    "baseline_mapping": "rule"}.get(self.kind)  # fmt: skip
         if required is not None and (
             self.authority != required or self.confidence != "derived" or not self.links
         ):
@@ -256,7 +268,7 @@ class Evidence(_Frozen):
         if self.kind == "fallback" and (
             self.authority != "rule"
             or self.confidence != "derived"
-            or set(self.content) != {"router_or_node", "reason", "detail"}
+            or set(self.content) - {SYSTEM_KEY} != {"router_or_node", "reason", "detail"}
         ):
             raise ValueError(
                 "fallback evidence requires authority='rule', confidence='derived' and content "
@@ -264,6 +276,40 @@ class Evidence(_Frozen):
                 f"confidence={self.confidence!r}, keys={sorted(self.content)}"
             )
         return self
+
+
+# --- system tag (reproduce --baseline rules) ---------------------------------------------------
+# While a tag is set, make_evidence adds content["system"] = tag to every record it builds
+# (before hashing: ids and links stay consistent). Readers that validate a whole content dict
+# against a model drop the key first (without_system). Process-wide: the CLI sets it for the
+# whole invocation on a baseline store; tests use the system_tag context manager.
+SYSTEM_KEY = "system"
+BASELINE_SYSTEM = "baseline_rules"
+_system_tag: str | None = None
+
+
+def current_system_tag() -> str | None:
+    return _system_tag
+
+
+def set_system_tag(tag: str | None) -> None:
+    global _system_tag
+    _system_tag = tag
+
+
+@contextmanager
+def system_tag(tag: str | None) -> Iterator[None]:
+    prev = _system_tag
+    set_system_tag(tag)
+    try:
+        yield
+    finally:
+        set_system_tag(prev)
+
+
+def without_system(content: Mapping[str, Any]) -> dict[str, Any]:
+    """content without the system tag (for whole-content model validation)."""
+    return {k: v for k, v in content.items() if k != SYSTEM_KEY}
 
 
 def make_evidence(
@@ -277,6 +323,8 @@ def make_evidence(
     links: Iterable[str] = (),
 ) -> Evidence:
     """Build Evidence with a computed id. Content is stored as a detached, normalized copy."""
+    if _system_tag is not None and SYSTEM_KEY not in content:
+        content = {**content, SYSTEM_KEY: _system_tag}
     try:
         normalized = json.loads(canonical_json(content))
     except (TypeError, ValueError) as e:

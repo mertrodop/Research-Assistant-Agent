@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +37,7 @@ from reproducer.domain.data_scan import (
     find_dataset_calls,
     load_dataset_calls,
 )
-from reproducer.domain.evidence import Evidence
+from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.unknowns import UnknownOpened, fold_unknowns, resolve, unknown_id_for
 from reproducer.graph.nodes.env import cleanup_workdir
 from reproducer.providers.datasets import DatasetStatus, data_cache_dir, ensure_datasets
@@ -194,6 +195,42 @@ def scan_data(
     return DataScan(source, scan, origin, tuple(datasets), select_datasets(datasets, scan.calls))
 
 
+DataCheck = str  # scan | image | provision | verify | sandbox_proof
+
+
+def data_stage_failed_evidence(
+    *,
+    source: str,
+    check: DataCheck,
+    detail: str,
+    datasets: Sequence[str] = (),
+    missing: bool = False,
+) -> Evidence:
+    """data_stage_failed (authority execution, observed): the check that failed, the datasets
+    it concerns and, when a dataset is missing or unverified (missing), failure_pattern
+    missing_data_path (a missing external resource: the ledger blocks its claims). `at` makes
+    each failure its own record (file order decides the newest stage outcome)."""
+    content: dict[str, Any] = {
+        "check": check, "datasets": list(datasets), "detail": detail[:500],
+        "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }  # fmt: skip
+    if missing:
+        content["failure_pattern"] = "missing_data_path"
+    return make_evidence(kind="data_stage_failed", source=source,
+                         locator=f"data_stage_failed:{check}", content=content,
+                         confidence="observed", authority="execution")  # fmt: skip
+
+
+def unverified(prov: Sequence[Provisioned]) -> tuple[list[str], str]:
+    """(names, detail) of the provisioned datasets that are missing / not verified."""
+    bad = [p for p in prov if not p.status.verified]
+    return [p.name for p in bad], "; ".join(
+        f"{p.name} {p.status.state} verified=False" + (f" error={p.status.error}"
+                                                        if p.status.error else "")
+        for p in bad
+    )  # fmt: skip
+
+
 @dataclass(frozen=True)
 class Provisioned:
     name: str
@@ -343,8 +380,19 @@ def data_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
     out = Path(state["out_dir"])
     store = deps["store"]
     image = state["image_tag"]
+    datasets: list[str] = []
+    try:
+        source = latest_repo_evidence(store)[0]
+    except ValueError:
+        source = "data"
 
-    def failed(msg: str) -> dict[str, Any]:
+    def failed(msg: str, check: DataCheck, names: Sequence[str] = (),
+               missing: bool = False) -> dict[str, Any]:  # fmt: skip
+        store.append_evidence(
+            data_stage_failed_evidence(
+                source=source, check=check, detail=msg, datasets=names or datasets, missing=missing
+            )
+        )
         return {"data_ok": False, "setup_status": "data_failed", "stop_reason": "data_failed",
                 "stop_detail": msg}  # fmt: skip
 
@@ -352,9 +400,9 @@ def data_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
         datasets = list(state["spec"].datasets) if "spec" in state else spec_datasets(store, None)
         ds = scan_data(out, store, datasets, deps.get("warn", _no_warn))
     except (ValueError, OSError) as e:
-        return failed(str(e))
+        return failed(str(e), "scan")
     if not deps["image_exists"](image):
-        return failed(f"image {image} not built")
+        return failed(f"image {image} not built", "image")
     cache = Path(deps["data_cache_dir"]()).resolve()
     deps["unload"]()
     timeout = float(state.get("data_timeout_s", 3600))
@@ -364,7 +412,7 @@ def data_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
             ensure=deps["ensure_datasets"],
         )  # fmt: skip
     except ValueError as e:
-        return failed(str(e))
+        return failed(str(e), "provision", ds.selection.selected)
     plan, source_status = resolve_mounts(store, ds, prov, cache)
     all_verified = all(p.status.verified for p in prov)
     proof = "skipped"
@@ -395,6 +443,12 @@ def data_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
     )
     update: dict[str, Any] = {"data": summary, "data_ok": ok, "mount_plan": plan}
     if not ok:
-        detail = "dataset not verified" if not all_verified else "sandbox proof failed"
-        update.update(failed(detail), data=summary, mount_plan=plan)
+        if not all_verified:
+            names, why = unverified(prov)
+            stop = failed(f"dataset not verified: {why}", "verify", names, missing=True)
+            update.update(stop, stop_detail="dataset not verified")
+        else:
+            stop = failed("sandbox proof failed", "sandbox_proof", ds.selection.selected)
+            update.update(stop)
+        update.update(data=summary, mount_plan=plan)
     return update

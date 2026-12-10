@@ -331,28 +331,35 @@ def test_loop_caps_critic_at_3(tmp_path: Path) -> None:
 USELESS = _patch_json(2, "import sys", "import sys  # noqa")  # valid, but fixes nothing
 
 
-def test_loop_ineffective_patch_ends_the_loop_with_repeated_failure(tmp_path: Path) -> None:
+def test_loop_ineffective_patch_is_reverted_and_critic_sees_its_diff(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
-    llm = FakeLLM([USELESS, VALID])  # VALID is never asked for
+    llm = FakeLLM([USELESS, VALID])
     runner = PatchAwareRunner()
     out = _loop(tmp_path, repo, llm, runner)
-    assert out.stop == "repeated_failure" and len(llm.prompts) == 1
-    first, second = out.iterations
+    assert out.stop == "passed" and len(llm.prompts) == 2
+    first, second, third = out.iterations
     useless = first.critic.patch  # type: ignore[union-attr]
-    assert useless is not None and first.reverted is None and not first.capped
-    assert second.reverted == useless and second.capped  # same signature -> revert, stop
-    assert second.stop_reason == "repeated_failure" and second.critic is None
-    assert second.signature == first.signature == second.previous_signature
-    assert out.critic_state.stack == () and out.critic_attempts == 1
+    assert useless is not None and first.reverted is None
+    assert second.reverted == useless and not second.capped  # same signature -> revert
+    assert second.signature == first.signature
+    prompt2 = llm.prompts[1][1]
+    assert "did not change the error" in prompt2 and useless.diff.rstrip() in prompt2
+    assert "import sys  # noqa" not in runner.run_texts[2]  # dropped from the stack
+    assert third.result.patches_applied == (second.critic.patch.patch_id,)  # type: ignore[union-attr]
+    assert out.critic_attempts == 2 and out.critic_state.failed == (useless,)
 
 
-def test_loop_ineffective_patches_never_spend_the_remaining_attempts(tmp_path: Path) -> None:
+def test_two_consecutive_ineffective_patches_end_with_repeated_failure(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     llm = FakeLLM([USELESS] * 3)
     out = _loop(tmp_path, repo, llm, PatchAwareRunner())
-    assert out.stop == "repeated_failure" and len(llm.prompts) == 1  # not max_critic after 3
-    assert out.critic_attempts == 1 < MAX_CRITIC_ATTEMPTS
-    assert [it.reverted is not None for it in out.iterations] == [False, True]
+    assert out.stop == "repeated_failure" and len(llm.prompts) == 2  # the critic, exactly twice
+    assert out.critic_attempts == 2 < MAX_CRITIC_ATTEMPTS
+    assert [it.reverted is not None for it in out.iterations] == [False, True, True]
+    last = out.iterations[-1]
+    assert last.capped and last.stop_reason == "repeated_failure" and last.critic is None
+    assert last.signature == last.previous_signature == out.iterations[0].signature
+    assert out.critic_state.stack == ()
 
 
 def test_same_signature_without_revert_is_still_skipped(tmp_path: Path) -> None:
@@ -409,7 +416,8 @@ def test_loop_resumes_from_stored_state_and_cap_blocks_claims(tmp_path: Path) ->
     ledger = compute_ledger(
         (claim,), {ev.evidence_id: ev}, {}, ToleranceConfig(default=Tolerance(abs=0.5))
     )
-    assert ledger["c1"].status == "blocked"
+    assert ledger["c1"].status == "open"  # a smoke stop is not blocked: not planned
+    assert ledger["c1"].status_reason.startswith("not_planned: smoke_cap")
 
 
 # --- docker: Cutout image (torch 1.12) -------------------------------------------------------

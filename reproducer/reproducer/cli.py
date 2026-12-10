@@ -151,12 +151,13 @@ from reproducer.domain.eval_report import (
     report_json,
 )
 from reproducer.domain.evaluate import ClaimEvaluation, display_metrics
-from reproducer.domain.evidence import Evidence
+from reproducer.domain.evidence import BASELINE_SYSTEM, Evidence, system_tag, without_system
 from reproducer.domain.inventory import RepoInventory
 from reproducer.domain.ledger import (
     Tolerance,
     ToleranceConfig,
     compute_ledger,
+    plan_failure_reason,
     stored_tolerance_evidence,
     unplanned_ledger,
 )
@@ -176,6 +177,12 @@ from reproducer.graph.build import (
     build_setup_graph,
 )
 from reproducer.graph.nodes.apply_lesson import trial_causes
+from reproducer.graph.nodes.baseline import (
+    comparison_json,
+    dry_report,
+    format_dry_report,
+    newest_plans,
+)
 from reproducer.graph.nodes.configure import (
     classify_files,
     inventory_to_evidence,
@@ -185,6 +192,7 @@ from reproducer.graph.nodes.configure import (
 from reproducer.graph.nodes.critic import CRITIC_NODE, MAX_CRITIC_ATTEMPTS, make_critic_fn
 from reproducer.graph.nodes.data import (
     DataScan,
+    data_stage_failed_evidence,
     disk_usage,
     latest_repo_evidence,
     provision,
@@ -193,6 +201,7 @@ from reproducer.graph.nodes.data import (
     sandbox_proof_code,
     scan_dataset_calls,
     spec_datasets,
+    unverified,
     update_dataset_source,
 )
 from reproducer.graph.nodes.diagnose import ClaimDiagnosis, backfill_curves, diagnose
@@ -261,6 +270,7 @@ from reproducer.graph.nodes.subtasks import (
     version_evidence,
 )
 from reproducer.graph.routing import (
+    BASELINE_RULES,
     MAX_KNOWN_FIXES,
     PIPELINE_STAGES,
     UNTIL_STAGES,
@@ -448,7 +458,7 @@ def _cmd_subtasks(args: argparse.Namespace) -> int:
             if not repo_dir.is_dir():
                 raise ValueError(f"no stored repo facts and no clone at {repo_dir}")
             inv_ev = next(ev for ev in evidence.values() if ev.locator == "inventory")
-            inv = RepoInventory.model_validate(inv_ev.content)
+            inv = RepoInventory.model_validate(without_system(inv_ev.content))
             print("no stored facts: re-running extractors on the clone", file=sys.stderr)
             for ev in extract_repo_facts(inv, collect_texts(repo_dir, inv), source):
                 store.append_evidence(ev)
@@ -881,6 +891,11 @@ def _cmd_data(args: argparse.Namespace) -> int:
                 f"({'written' if p.written else 'exists'})"
             )
     ok = all(p.status.verified for p in prov)
+    if not ok:  # a missing / unverified dataset: the ledger blocks its claims
+        names, why = unverified(prov)
+        store.append_evidence(data_stage_failed_evidence(
+            source=source, check="verify", detail=f"dataset not verified: {why}",
+            datasets=names, missing=True))  # fmt: skip
     plan, status = resolve_mounts(store, ds, prov, cache)
     print("mount plan:")
     for m in plan.mounts:
@@ -1265,7 +1280,7 @@ def print_pipeline(final: Mapping[str, Any], out_dir: Path, store: RunStore) -> 
             print(f"  {p.claim.claim_id}: {p.command}  [{p.fidelity}, "
                   f"run_plan {p.evidence.evidence_id[:12]}]")  # fmt: skip
     for cid, why in (final.get("plan_failures") or {}).items():
-        print(f"  {cid}: not planned (stays open): plan_failed: {why}")
+        print(f"  {cid}: not planned (stays open): {plan_failure_reason(why)}")
     if final.get("setup_status") == "plan_failed":
         print(f"plan failed:    {final.get('stop_detail')}")
         return
@@ -1391,19 +1406,28 @@ def _cmd_reproduce(args: argparse.Namespace) -> int:
             return 2
     if _approval_policy() is None:
         return 2
+    if args.baseline_dry:
+        args.baseline = BASELINE_RULES
+        args.until = "plan"  # up to the smoke test and the (rule) plan: no full run
+    out_dir = Path(args.out)
+    if (why := _baseline_store_error(args, out_dir)) is not None:
+        print(f"error: {why}", file=sys.stderr)
+        return 2
     full = args.until in PIPELINE_STAGES
     budget = Budget(max_tokens_total=args.budget_tokens)
     critic_budget = Budget(max_tokens_total=args.critic_budget_tokens)
     # fail on missing LLM config before any clone or call (critic and orchestrator: lazily,
-    # only when a call is needed; a reused mapping needs no orchestrator config)
+    # only when a call is needed; a reused mapping needs no orchestrator config). The
+    # rules-only baseline needs none: it makes no LLM call
     try:
-        for kind in SUBTASK_KINDS:
+        for kind in SUBTASK_KINDS if args.baseline is None else ():
             llm_for_node(f"subtask_{kind.lower()}", budget)
             fallback_llm_for_node(f"subtask_{kind.lower()}", budget)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    out_dir = Path(args.out)
+    if args.baseline is not None:
+        mark_baseline_store(out_dir)
     try:
         with run_lock(out_dir):
             return _reproduce_locked(args, out_dir, full, budget, critic_budget, tolerance)
@@ -1431,6 +1455,9 @@ def _reproduce_locked(
         make_critic=_run_critic_factory(store, critic_budget, policy), env=os.environ, log=print,
         progress=lambda msg: print(msg, file=sys.stderr, flush=True),
     )  # fmt: skip
+    if args.baseline is not None:  # rules only: no LLM can be made, no critic anywhere
+        deps.update(llm_for=_no_llm, llm_fallback_for=lambda node: None,
+                    make_critic=lambda setup: None)  # fmt: skip
     graph = build_setup_graph(deps)
     inputs: dict[str, Any] = {
         "out_dir": args.out,
@@ -1443,7 +1470,8 @@ def _reproduce_locked(
         "until": args.until,
         "no_vault": args.no_vault,
         "only_claim": args.claim,
-        "reflect": not args.no_reflect,
+        "reflect": not args.no_reflect and args.baseline is None,  # baseline: one attempt
+        **({"baseline": args.baseline} if args.baseline is not None else {}),
         "vault_dir": str(vault_root(out_dir, None)),
         "no_checkpoints": args.no_checkpoints,
         "cpu_only": False,
@@ -1501,9 +1529,72 @@ def _reproduce_locked(
         print_queue(out_dir, store)
         print("\nre-run the same `reproduce` command after answering: it resumes from the store")
         return EXIT_AWAITING_APPROVAL
+    if args.baseline_dry:
+        _print_baseline_dry(args, final, store)
     if full and status == "ready":
         return 1 if pipeline_failed(final) else 0
     return 0 if status in ("ready", "stopped") else 1
+
+
+BASELINE_MARKER = "baseline_rules.json"  # <out>/: the store belongs to the rules-only baseline
+
+
+def is_baseline_store(out: Path) -> bool:
+    return (out / BASELINE_MARKER).is_file()
+
+
+def mark_baseline_store(out: Path) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / BASELINE_MARKER
+    if not path.is_file():
+        path.write_text(json.dumps({"system": BASELINE_SYSTEM}) + "\n")
+
+
+def _baseline_store_error(args: argparse.Namespace, out: Path) -> str | None:
+    """Baseline and agent evidence never share a store; --baseline-dry needs --agent-out."""
+    if args.baseline is None:
+        if is_baseline_store(out):
+            return f"{out} is a rules-only baseline store: run the agent with another --out"
+        return None
+    if not is_baseline_store(out) and RunStore(out).load_evidence():
+        return (f"{out} holds agent evidence: give the baseline its own --out "
+                f"(e.g. {out}_baseline)")  # fmt: skip
+    if args.baseline_dry:
+        if args.agent_out is None:
+            return "--baseline-dry needs --agent-out (the agent store to compare with)"
+        agent = Path(args.agent_out)
+        if agent.resolve() == out.resolve() or is_baseline_store(agent):
+            return f"--agent-out {agent} must be the agent's store, not a baseline store"
+        agent_ev = RunStore(agent).load_evidence()
+        if not agent_ev:
+            return f"--agent-out {agent}: no evidence (not an agent store)"
+        if not newest_plans(agent_ev) and not args.allow_unplanned_agent:
+            return (f"--agent-out {agent}: the agent store has no run_plan (its run stopped "
+                    "before planning), so there is no plan to compare with; pass "
+                    "--allow-unplanned-agent to list its claims as agent_not_planned")  # fmt: skip
+    return None
+
+
+def _no_llm(node: str) -> Any:
+    raise ValueError(f"baseline_rules: no LLM call is allowed (node {node})")
+
+
+def _print_baseline_dry(
+    args: argparse.Namespace, final: Mapping[str, Any], store: RunStore
+) -> None:
+    """Baseline vs agent RunPlan per claim (also written to <out>/baseline_dry.json)."""
+    spec = final.get("spec")
+    if spec is None:
+        print("\n=== baseline-dry: no spec ingested, nothing to compare ===")
+        return
+    rows = dry_report(store, RunStore(Path(args.agent_out)), [c.claim_id for c in spec.claims],
+                      final.get("plan_failures"))  # fmt: skip
+    print(f"\n=== baseline-dry: baseline RunPlan vs agent RunPlan ({args.agent_out}) ===")
+    for line in format_dry_report(rows):
+        print(line)
+    (store.root / "baseline_dry.json").write_text(json.dumps(
+        {"agent_out": args.agent_out, "claims": [comparison_json(r) for r in rows]},
+        indent=2) + "\n")  # fmt: skip
 
 
 # --- plan (orchestrator) --------------------------------------------------------------------
@@ -1817,7 +1908,7 @@ def print_ledger_report(
     print(f"=== ledger: {out_dir} (read-only, recomputed from evidence) ===")
     for c in claims:
         cid = c.claim_id
-        skip = f"plan_failed: {unplanned[cid]}" if cid in unplanned else None
+        skip = plan_failure_reason(unplanned[cid]) if cid in unplanned else None
         print_evaluation(evals[cid], metric_decimals(c), skip or skip_reason(evidence, cid))
     runs = [ev for ev in evidence.values() if ev.kind == "run_result"]
     tokens = token_totals(records)
@@ -1833,7 +1924,8 @@ def print_ledger_report(
 
 def print_unplanned_ledger(out_dir: Path, store: RunStore, claims: Sequence[ResultClaim]) -> None:
     """The `ledger` printout of a store that never planned (no tolerance evidence): every
-    claim open with reason not_planned (and the smoke's stop reason)."""
+    claim open with reason not_planned (and the stop reason), or blocked on a missing
+    dataset (data_stage_failed / smoke missing_data_path)."""
     evidence = store.load_evidence()
     unknowns = fold_unknowns(store.load_events(), evidence)
     ledger = unplanned_ledger(claims, list(evidence.values()), unknowns)
@@ -1850,7 +1942,9 @@ def print_unplanned_ledger(out_dir: Path, store: RunStore, claims: Sequence[Resu
     records = store.load_call_records()
     tokens = token_totals(records)
     print("\ntotals:")
-    print(f"  claims:       {len(claims)} (open {len(claims)}, not planned)")
+    blocked = sum(1 for e in ledger.values() if e.status == "blocked")
+    print(f"  claims:       {len(claims)} (open {len(claims) - blocked}, blocked {blocked}, "
+          "not planned)")  # fmt: skip
     print(f"  tokens:       api={tokens['api']} local={tokens['local']} calls={len(records)}")
 
 
@@ -2487,6 +2581,30 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help="smoke timeout (s)")
     rp.add_argument("--build-timeout", type=float, default=3600, help="image build timeout (s)")
     rp.add_argument("--data-timeout", type=float, default=3600, help="dataset download timeout (s)")
+    rp.add_argument(
+        "--baseline",
+        choices=(BASELINE_RULES,),
+        default=None,
+        help="rules-only baseline: every LLM node replaced by rules (README / script commands, "
+        "requirements, metric scanner), known fixes only, no critic, no Reflexion; code nodes, "
+        "evaluator, ledger, gates and budgets shared. Use its own --out (runs/<repo>_baseline): "
+        "every evidence record is tagged system=baseline_rules",
+    )
+    rp.add_argument(
+        "--baseline-dry",
+        action="store_true",
+        help="with the rules-only baseline (implied): stop after the smoke test and the plan (no "
+        "full run), then compare each baseline RunPlan with --agent-out's stored RunPlan",
+    )
+    rp.add_argument(
+        "--agent-out", default=None, help="--baseline-dry: the agent's store, e.g. runs/cutout"
+    )
+    rp.add_argument(
+        "--allow-unplanned-agent",
+        action="store_true",
+        help="--baseline-dry: accept an --agent-out store without any run_plan (its claims are "
+        "listed as agent_not_planned with the agent's ledger reason)",
+    )
     rp.set_defaults(func=_cmd_reproduce)
 
     pl = sub.add_parser("plan", help="map claims onto the repo and build one RunPlan per claim")
@@ -2596,7 +2714,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return int(args.func(args))
+    # every evidence record written to (or recomputed from) a baseline store carries
+    # system=baseline_rules: same ids on re-read (domain/evidence.py system tag)
+    baseline = bool(getattr(args, "baseline", None) or getattr(args, "baseline_dry", False))
+    out = getattr(args, "out", None)
+    tagged = baseline or (isinstance(out, str) and is_baseline_store(Path(out)))
+    with system_tag(BASELINE_SYSTEM if tagged else None):
+        return int(args.func(args))
 
 
 if __name__ == "__main__":

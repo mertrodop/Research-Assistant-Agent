@@ -37,7 +37,8 @@ from reproducer.domain.evaluate import (
     run_plan_for,
     run_value,
 )
-from reproducer.domain.evidence import Evidence
+from reproducer.domain.evidence import Evidence, without_system
+from reproducer.domain.ledger import plan_failure_reason
 from reproducer.domain.metric_format import (
     RAW_PREFIX,
     format_metric,
@@ -199,7 +200,7 @@ def _claims_from_evidence(evidence: Mapping[str, Evidence]) -> dict[str, ResultC
     out: dict[str, ResultClaim] = {}
     for ev in evidence.values():
         if ev.kind == "paper_claim":
-            c = ResultClaim.model_validate({**ev.content, "location": ev.locator})
+            c = ResultClaim.model_validate({**without_system(ev.content), "location": ev.locator})
             out.setdefault(c.claim_id, c)
     return out
 
@@ -549,7 +550,7 @@ class _Ctx:
         body.append(f"- Status: {e.status}")
         plan_failed = self.plan_failures.get(cid)
         if plan_failed is not None:
-            body.append(f"- Plan: plan_failed: {text(plan_failed)} (no current run plan)")
+            body.append(f"- Plan: {text(plan_failure_reason(plan_failed))} (no current run plan)")
         fidelity = e.fidelity or f"- (best run: {e.run_fidelity or 'no completed run'})"
         body.append(f"- Fidelity: {fidelity}")
 

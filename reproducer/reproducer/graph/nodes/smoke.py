@@ -20,9 +20,11 @@ attempt, pushed on the patch stack and re-smoked (max_critic LLM attempts, separ
 max_fixes). Every failed attempt gets a traceback signature (rules/signature.py; stored in
 the smoke_result and in the graph state's smoke_signatures). If the failure after a critic
 patch has the signature of the failure that patch was meant to fix, the patch is reverted
-(Iteration.reverted -> critic_revert evidence) and the loop ends at once: repeated_failure
-(loop_detected evidence with both signatures and the patch id), the remaining attempts are
-not spent. Known-fix reruns (incl. a rule patch) are excluded: the known-fix loop guard
+(Iteration.reverted -> critic_revert evidence) and the critic is asked once more with the
+failed diff ("did not change the error": a failed patch is new evidence). When the next
+patch leaves that signature too (two consecutive ineffective patches), the loop ends:
+repeated_failure (loop_detected evidence with both signatures and the patch id). The cap
+still applies. Known-fix reruns (incl. a rule patch) are excluded: the known-fix loop guard
 handles them. A critic input equal to the last one = no new evidence -> stop. Without a
 critic: stop. unfixable,
 a repeated fix (loop guard), max_fixes / max_critic reached, an invalid or skipped critic:
@@ -57,7 +59,7 @@ from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.import_scan import local_import_modules
 from reproducer.domain.ledger import make_smoke_evidence
 from reproducer.domain.metric_resolve import feeding_line_texts
-from reproducer.domain.patching import diff_sha256
+from reproducer.domain.patching import diff_sha256, error_signature
 from reproducer.domain.smoke_plan import (
     PASSING_SIGNALS,
     TIME_BOX_S,
@@ -93,6 +95,7 @@ from reproducer.graph.routing import (
     SmokeDecision,
     StopReason,
     decide_smoke,
+    is_baseline,
 )
 from reproducer.providers.datasets import data_cache_dir
 from reproducer.providers.docker_runner import (
@@ -409,13 +412,17 @@ def smoke_step(
     max_critic: int = MAX_CRITIC_ATTEMPTS,
     critic_attempts: int | None = None,
     prev_signature: str | None = None,
+    prev_reverted: bool = False,
+    rules_only: bool = False,
 ) -> SmokeStep:
     """Run, classify (code), judge the pending critic patch (the failure it was meant to fix,
-    prev_signature, unchanged -> revert it and stop repeated_failure) and decide. A known fix
+    prev_signature, unchanged -> revert it; the critic sees its diff, or, when the previous
+    run had already reverted a patch for it, stop repeated_failure) and decide. A known fix
     that would be a no-op becomes `unfixable` (loop guard). critic_attempts: the attempt
     counter that bounds the critic (the graph state's; default cstate.attempts).
     prev_signature: the signature of the previous failed attempt (the one the pending patch
-    was made after)."""
+    was made after); prev_reverted: that attempt reverted an ineffective patch. rules_only:
+    the baseline smoke (known fixes only; a critic-class failure stops it, no_rule_fix)."""
     inp = replace(build(state), patches=tuple(p.diff for p in cstate.stack))
     res = run_smoke(inp, runner=runner)
     digest = smoke_input_digest(
@@ -431,7 +438,7 @@ def smoke_step(
         mounted = ctx.mounted | {m.container for m in state.mounts}
         c = classify(failed_content(res, inp.image), ctx.model_copy(update={"mounted": mounted}))
         stops_here = c.cls == "infra" or (
-            c.cls == "critic" and (not has_critic or res.traceback is None)
+            c.cls == "critic" and (rules_only or not has_critic or res.traceback is None)
         )
         if auto_fix and not stops_here:
             pending = cstate.pending  # the patch made after the previous run, not yet judged
@@ -439,9 +446,14 @@ def smoke_step(
             if (pending is not None and pending.origin != "rule" and sig is not None
                     and sig == prev_signature):  # fmt: skip
                 # the critic patch left its failure unchanged: drop it (the attempt stays
-                # counted) and stop; known-fix reruns (rule patches) have the loop guard
+                # counted); known-fix reruns (rule patches) have the loop guard
                 cstate, reverted = cstate.revert(pending.patch_id)
-                repeated = sig
+                if prev_reverted:  # the 2nd ineffective patch in a row: stop
+                    repeated = sig
+                else:  # a failed patch is new evidence: show its diff to the critic
+                    assert res.traceback is not None
+                    old = error_signature(res.traceback.model_dump(mode="json"))
+                    failed = cstate.failed_for(old) or ((reverted,) if reverted else ())
             elif c.cls == "known":
                 action = fix_for(c, state)
                 if action is None:
@@ -464,6 +476,7 @@ def smoke_step(
         auto_fix=auto_fix,
         has_critic=has_critic,
         repeated=repeated,
+        rules_only=rules_only,
     )
     it = Iteration(
         res, inp.image, state, digest, c, None, capped=decision.capped, reverted=reverted,
@@ -562,12 +575,14 @@ def smoke_loop(
     max_critic: int = MAX_CRITIC_ATTEMPTS,
     rule: RuleFn | None = None,
     prev_signature: str | None = None,
+    prev_reverted0: bool = False,
 ) -> LoopOutcome:
     """Smoke until it passes or a stop condition; record(iteration) persists each run (and its
     fix or critic patch) before the next one starts. critic_state carries the patch stack and
     the last critic signature (from stored evidence); the attempt counter is this call's
     (starts at 0). prev_signature: the newest stored failure signature (SmokeSetup.signature0:
-    a stored, not yet judged patch was made after it). rule: makes and checks a rule_patch
+    a stored, not yet judged patch was made after it); prev_reverted0: that stored attempt
+    reverted a patch (SmokeSetup.reverted0). rule: makes and checks a rule_patch
     fix (critic.rule_patch; None: such a fix stops the loop, unfixable). The setup graph
     runs the same steps (smoke_step / apply_fix / rule_step / critic_step) as nodes."""
     state = state or FixState()
@@ -575,12 +590,12 @@ def smoke_loop(
     used = 0  # this invocation's attempt counter (the cap's authority)
     iterations: list[Iteration] = []
     fixes = 0
-    prev = prev_signature
+    prev, prev_reverted = prev_signature, prev_reverted0
 
     def keep(it: Iteration) -> None:
-        nonlocal prev
+        nonlocal prev, prev_reverted
         iterations.append(it)
-        prev = it.signature
+        prev, prev_reverted = it.signature, it.reverted is not None
         if record is not None:
             record(it)
 
@@ -589,6 +604,7 @@ def smoke_loop(
             build, ctx, state, cstate, runner=runner, auto_fix=auto_fix,
             has_critic=critic is not None, known_fixes_used=fixes, max_fixes=max_fixes,
             max_critic=max_critic, critic_attempts=used, prev_signature=prev,
+            prev_reverted=prev_reverted,
         )  # fmt: skip
         cstate, d = step.critic_state, step.decision
         if d.route == "known" and step.action is not None and step.action.kind == "rule_patch":
@@ -719,6 +735,7 @@ class SmokeSetup:
     feeding_texts: dict[str, list[str]] = field(default_factory=dict)
     manifest: FrozenManifest | None = None  # frozen eval files / regions (after subtask C)
     signature0: str | None = None  # the newest stored smoke_result's failure signature
+    reverted0: bool = False  # that smoke_result reverted an ineffective critic patch
 
     @property
     def base_mounts(self) -> list[tuple[str, str]]:
@@ -762,6 +779,7 @@ def prepare_smoke(out: Path, store: RunStore, entrypoint: str | None = None) -> 
             return None
 
     feeding_texts = feeding_line_texts(read_repo, repo_paths, path, entry_metric)
+    last_smoke = next((e for e in reversed(stored) if e.kind == "smoke_result"), None)
     ctx = ClassifyContext(
         repo_files=repo_paths,
         arguments=arguments,
@@ -777,8 +795,9 @@ def prepare_smoke(out: Path, store: RunStore, entrypoint: str | None = None) -> 
         metric_lines=metric_lines, metric_texts=metric_texts, ctx=ctx,
         cache=str(data_cache_dir().resolve()), feeding_texts=feeding_texts,
         manifest=found[1] if found is not None else None,
-        signature0=next((e.content.get("signature") for e in reversed(stored)
-                         if e.kind == "smoke_result"), None),
+        signature0=last_smoke.content.get("signature") if last_smoke else None,
+        reverted0=last_smoke is not None and any(
+            e.kind == "critic_revert" and last_smoke.evidence_id in e.links for e in stored),
     )  # fmt: skip
 
 
@@ -850,7 +869,7 @@ def record_iteration(
     """Persist one iteration: smoke_result (+ known_fix, critic_revert, critic_patch), each
     linked to the smoke evidence. Attempts = distinct input digests so far."""
     source = setup.source
-    res = it.result
+    res, c = it.result, it.classification
     prior = [
         e.content.get("input_digest")
         for e in store.load_evidence().values()
@@ -870,12 +889,13 @@ def record_iteration(
             ),
             **({"stop_reason": it.stop_reason} if it.capped and it.stop_reason else {}),
             **({"signature": it.signature} if it.signature is not None else {}),
+            # the ledger tells missing external resources (blocked) from other smoke stops
+            **({"failure_pattern": c.pattern} if c is not None and c.pattern else {}),
         },
         links=(setup.entry_evidence.evidence_id,),
     )
     store.append_evidence(smoke_ev)
     fix_ev = rv_ev = cp_ev = None
-    c = it.classification
     if it.action is not None and c is not None:
         fix_ev = known_fix_evidence(
             it.action, c, source=source, smoke_evidence_id=smoke_ev.evidence_id
@@ -1023,8 +1043,9 @@ def smoke_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, A
     used = setup.known_fixes0
     # the failure the pending critic patch was meant to fix: this thread's last attempt, or
     # (fresh invocation) the newest stored one
-    sigs = state.get("smoke_signatures") or []
+    sigs, slog = state.get("smoke_signatures") or [], state.get("smoke_log") or []
     prev = (sigs[-1] or None) if sigs else setup.signature0
+    prev_reverted = slog[-1].reverted is not None if slog else setup.reverted0
     deps["unload"]()
     build = make_build(
         setup,
@@ -1039,7 +1060,8 @@ def smoke_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, A
     try:
         step = smoke_step(build, setup.ctx, fix_state, cstate, runner=deps["runner"],
                           known_fixes_used=used, critic_attempts=attempts,
-                          prev_signature=prev)  # fmt: skip
+                          prev_signature=prev, prev_reverted=prev_reverted,
+                          rules_only=is_baseline(state))  # fmt: skip
     except ValueError as e:
         return {"setup_status": "smoke_failed", "stop_reason": "smoke_failed",
                 "stop_detail": str(e)}  # fmt: skip

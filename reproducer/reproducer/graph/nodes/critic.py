@@ -14,11 +14,10 @@ it is skipped (no LLM call).
 
 Ineffective patch: when the re-smoke after a patch shows the SAME traceback signature
 (rules/signature.py), the loop records critic_revert evidence (authority rule, derived; links:
-the critic_patch and the new smoke), drops the patch from the stack and ends at once
-(repeated_failure, loop_detected evidence; graph/nodes/smoke.py): the critic is not called
-again. The failed attempt stays counted (cap MAX_CRITIC_ATTEMPTS). (failed_patches, the
-"did not change the error" prompt section, is kept for callers but the smoke loop no longer
-passes reverted patches: a revert now ends the loop.)
+the critic_patch and the new smoke), drops the patch from the stack and calls the critic again
+with "previous patch <diff> did not change the error" in the prompt (failed_patches). A
+second ineffective patch in a row ends the loop (repeated_failure, loop_detected evidence;
+graph/nodes/smoke.py). The failed attempt stays counted (cap MAX_CRITIC_ATTEMPTS).
 
 Patches are rendered to a unified diff in code and stored as critic_patch evidence (authority
 llm, confidence inferred). They are applied only to per-run copies (prepare_workdir), never
@@ -1212,7 +1211,7 @@ def _critic_stop(
     from reproducer.graph.nodes.smoke import record_iteration, summarize_iteration
 
     step, setup = state["pending"], state["smoke_setup"]
-    it = replace(step.iteration, capped=capped)
+    it = replace(step.iteration, capped=capped, stop_reason=reason if capped else None)
     rec = record_iteration(deps["store"], Path(state["out_dir"]), setup, it)
     return {
         "pending": None,
@@ -1255,7 +1254,7 @@ def critic_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, 
     )
     try:
         cs = critic_step(step.iteration, state["critic_state"], fn, step.failed, used=attempts)
-    except BudgetExceeded as e:  # a cap: the claims are blocked
+    except BudgetExceeded as e:  # a cap: the claims stay open (not_planned)
         return _critic_stop(state, deps, capped=True, status="capped", reason="budget", e=e)
     except (LLMError, ValueError) as e:  # backend down / not configured: retryable, stays open
         return _critic_stop(

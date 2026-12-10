@@ -26,7 +26,14 @@ import yaml
 from pydantic import BaseModel, ConfigDict
 
 from reproducer.domain.contracts import EntrypointList, EnvSpec, WorkflowAnalysis
-from reproducer.domain.evidence import Evidence, EvidenceKind, canonical_json, make_evidence
+from reproducer.domain.evidence import (
+    SYSTEM_KEY,
+    Evidence,
+    EvidenceKind,
+    canonical_json,
+    make_evidence,
+    without_system,
+)
 from reproducer.domain.grounding import CITATION_MAX_QUOTE_CHARS, Citation, normalize_repo_path
 from reproducer.domain.inventory import RepoInventory
 from reproducer.domain.metric_resolve import helper_writer_calls
@@ -1403,7 +1410,7 @@ SubtaskKind = Literal["A", "B", "C"]
 SUBTASK_KINDS: tuple[SubtaskKind, ...] = ("A", "B", "C")
 # node metadata stored next to the schema fields in A/B/C evidence content (not schema data):
 # strip them before re-validating the content with the schema (extra="forbid")
-SUBTASK_META_KEYS = frozenset({"evicted", "gate_attempts", "model"})
+SUBTASK_META_KEYS = frozenset({"evicted", "gate_attempts", "model", SYSTEM_KEY})
 _SUBTASKS: dict[str, tuple[type[BaseModel], str, EvidenceKind]] = {
     "A": (EnvSpec, SYSTEM_A, "env_spec"),
     "B": (EntrypointList, SYSTEM_B, "entrypoints"),
@@ -1465,7 +1472,7 @@ def _inventory(evidence: Mapping[str, Evidence]) -> RepoInventory:
     }
     if len(invs) != 1:
         raise ValueError(f"expected exactly one inventory evidence, found {len(invs)}")
-    return RepoInventory.model_validate(next(iter(invs.values())).content)
+    return RepoInventory.model_validate(without_system(next(iter(invs.values())).content))
 
 
 def _fact_line(ev: Evidence) -> str:

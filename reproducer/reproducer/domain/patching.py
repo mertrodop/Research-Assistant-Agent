@@ -267,6 +267,9 @@ def value_literals(tree: ast.AST) -> Counter[str]:
 
 
 # --- error signature ---------------------------------------------------------------------
+# Two signature functions, two jobs: error_signature (here) = patch identity (critic_patch
+# evidence, failed patches per signature) and the critic's no-new-evidence skip;
+# rules/signature.py traceback_signature = smoke-loop detection (repeated_failure).
 
 _HEX_RE = re.compile(r"0x[0-9a-fA-F]+")
 _DIGITS_RE = re.compile(r"\d+")

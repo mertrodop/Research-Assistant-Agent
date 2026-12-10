@@ -55,6 +55,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
 from reproducer.domain.evidence import Evidence, make_evidence
+from reproducer.graph.nodes.baseline import rule_subtask_node
 from reproducer.graph.nodes.configure import configure
 from reproducer.graph.nodes.critic import critic_node
 from reproducer.graph.nodes.data import data_node
@@ -80,6 +81,7 @@ from reproducer.graph.routing import (
     REFLECT_NODE_NAME,
     WORKER_NODE,
     fallback_reason,
+    is_baseline,
     route_after_reflect,
     route_apply,
     route_configured,
@@ -96,8 +98,26 @@ from reproducer.graph.routing import (
 )
 from reproducer.graph.state import ConfigureDeps, ConfigureState, SetupDeps, SetupState
 
-SUBTASK_NODES = {"subtask_a": subtask_a, "subtask_b": subtask_b, "subtask_c": subtask_c}
 NodeFn = Callable[[Mapping[str, Any]], Any]
+
+
+def _agent_or_rules(kind: str, agent: Callable[..., Any]) -> Callable[..., Any]:
+    """Subtask node: the gated LLM subtask, or its rules (reproduce --baseline rules)."""
+
+    def node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> Any:
+        if is_baseline(state):
+            return rule_subtask_node(kind, state, deps)
+        return agent(state, deps)
+
+    node.__name__ = getattr(agent, "__name__", f"subtask_{kind.lower()}")
+    return node
+
+
+SUBTASK_NODES = {
+    "subtask_a": _agent_or_rules("A", subtask_a),
+    "subtask_b": _agent_or_rules("B", subtask_b),
+    "subtask_c": _agent_or_rules("C", subtask_c),
+}
 
 
 def guard_node(name: str, fn: NodeFn) -> NodeFn:

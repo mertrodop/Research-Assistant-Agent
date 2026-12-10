@@ -10,7 +10,12 @@ traceback_signature(tb) -> "<exc_type>|<file>:<func>:<line>|<normalized message>
             digests of 8+ chars, run / container names with a date stamp) and long numbers
             (5+ digits) are masked; whitespace collapsed; at most 300 chars.
 Two failures with equal signatures are "the same failure". The smoke loop uses it to detect
-a critic patch that did not change the failure it was meant to fix (stop repeated_failure).
+a critic patch that did not change the failure it was meant to fix (revert; a 2nd in a row
+-> stop repeated_failure).
+
+Two signature functions, two jobs: traceback_signature (here) = loop detection;
+domain/patching.py error_signature = patch identity (critic_patch evidence, failed patches per
+signature) and the critic's no-new-evidence skip.
 """
 
 from __future__ import annotations

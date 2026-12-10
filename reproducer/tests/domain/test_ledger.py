@@ -17,6 +17,7 @@ from reproducer.domain.ledger import (
     compute_ledger,
     make_run_evidence,
     make_smoke_evidence,
+    unplanned_ledger,
     within_tolerance,
 )
 from reproducer.domain.unknowns import UnknownState, spec_to_evidence
@@ -296,11 +297,34 @@ def test_contradicted(claims, claim_evidence, unknowns) -> None:
     assert entry.attempts == 3
 
 
-def test_blocked(claims, claim_evidence) -> None:
-    smoke = make_smoke_evidence(passed=False, attempts=3, capped=True, source="s", locator="sm")
+MISSING_DATA = {"stop_reason": "unfixable", "failure_pattern": "missing_data_path"}
+
+
+def test_blocked_by_a_missing_external_resource(claims, claim_evidence) -> None:
+    smoke = make_smoke_evidence(passed=False, attempts=3, capped=True, source="s", locator="sm",
+                                details=MISSING_DATA)  # fmt: skip
     ledger = _ledger(claims, claim_evidence, [smoke])
     assert ledger["c1"].status == "blocked"
     assert ledger["c2"].status == "blocked"
+    assert unplanned_ledger(claims, [smoke], {})["c1"].status == "blocked"
+
+
+@pytest.mark.parametrize(
+    ("stop", "pattern", "reason"),
+    [("repeated_failure", None, "not_planned: smoke_cap (repeated_failure)"),
+     ("max_critic", None, "not_planned: smoke_cap (max_critic)"),
+     ("needs_human_unattended", None, "not_planned: needs_human_unattended"),
+     ("unfixable", "write_to_data_mount", "not_planned: smoke_cap (unfixable)")],
+)  # fmt: skip
+def test_a_smoke_stop_is_open_not_planned_never_blocked(
+    claims, claim_evidence, stop: str, pattern: str | None, reason: str
+) -> None:
+    details = {"stop_reason": stop, **({"failure_pattern": pattern} if pattern else {})}
+    smoke = make_smoke_evidence(passed=False, attempts=3, capped=True, source="s", locator="sm",
+                                details=details)  # fmt: skip
+    for entry in (_ledger(claims, claim_evidence, [smoke])["c1"],
+                  unplanned_ledger(claims, [smoke], {})["c1"]):  # fmt: skip
+        assert (entry.status, entry.status_reason) == ("open", reason)
 
 
 @pytest.mark.parametrize(
@@ -315,7 +339,8 @@ def test_not_blocked(claims, claim_evidence, passed: bool, capped: bool, with_ru
 
 def test_blocked_only_by_the_newest_smoke(claims, claim_evidence) -> None:
     """D216: an older capped failure that a later smoke superseded blocks nothing."""
-    failed = make_smoke_evidence(passed=False, attempts=3, capped=True, source="s", locator="a")
+    failed = make_smoke_evidence(passed=False, attempts=3, capped=True, source="s", locator="a",
+                                 details=MISSING_DATA)  # fmt: skip
     passed = make_smoke_evidence(passed=True, attempts=1, capped=False, source="s", locator="b")
     assert _ledger(claims, claim_evidence, [failed, passed])["c1"].status == "open"
     assert _ledger(claims, claim_evidence, [passed, failed])["c1"].status == "blocked"
@@ -458,3 +483,23 @@ def test_ledger_does_not_mutate_inputs(claims, claim_evidence) -> None:
     before = (claims, dict(claim_evidence), TOL.model_dump())
     _ledger(claims, claim_evidence, [_run("r1", 90.0)])
     assert before == (claims, dict(claim_evidence), TOL.model_dump())
+
+
+def test_data_stage_failure_blocks_only_the_claims_on_the_missing_dataset(
+    claims, claim_evidence
+) -> None:
+    from reproducer.graph.nodes.data import data_stage_failed_evidence
+
+    other = claims[1].model_copy(update={"dataset": "SVHN"})
+    two = [claims[0], other]
+    ev = data_stage_failed_evidence(source="s", check="verify", datasets=["cifar10"],
+                                    detail="dataset not verified: cifar10 failed",
+                                    missing=True)  # fmt: skip
+    ledger = unplanned_ledger(two, [ev], {})
+    assert ledger["c1"].status == "blocked" and "dataset cifar10" in ledger["c1"].status_reason
+    assert (ledger["c2"].status, ledger["c2"].status_reason) == (
+        "open",
+        "not_planned: data_failed (verify: dataset not verified: cifar10 failed)",
+    )
+    passed = make_smoke_evidence(passed=True, attempts=1, capped=False, source="s", locator="b")
+    assert unplanned_ledger(two, [ev, passed], {})["c1"].status == "open"  # superseded

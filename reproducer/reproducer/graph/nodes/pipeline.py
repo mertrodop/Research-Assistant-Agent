@@ -72,10 +72,12 @@ from reproducer.graph.nodes.apply_lesson import (
     plan_changed_claims,
     run_command,
 )
+from reproducer.graph.nodes.baseline import baseline_rule_mapping
 from reproducer.graph.nodes.diagnose import diagnose
 from reproducer.graph.nodes.execute import ClaimRun, RunSetupError, caps_from_env, run_claims
 from reproducer.graph.nodes.orchestrator import (
     ORCHESTRATOR_NODE,
+    baseline_unplanned,
     load_current_plans,
     paper_claims,
     plan_failures,
@@ -84,7 +86,7 @@ from reproducer.graph.nodes.orchestrator import (
 from reproducer.graph.nodes.reflect import REFLECT_NODE, newest_run, reflect_claim
 from reproducer.graph.nodes.smoke import prepare_smoke
 from reproducer.graph.nodes.subtasks import SUBTASK_KINDS
-from reproducer.graph.routing import full_pipeline, reflect_decisions, selected_claims
+from reproducer.graph.routing import full_pipeline, is_baseline, reflect_decisions, selected_claims
 from reproducer.graph.state import SubtaskSummary
 from reproducer.providers.docker_runner import DockerError
 from reproducer.providers.llm import LLM, BudgetExceeded, LLMError
@@ -269,16 +271,21 @@ def plan_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
         llm.on_record = store.append_call_record
         return llm
 
+    # rules-only baseline: the mapping comes from rules (graph/nodes/baseline.py), no LLM
+    extra = {"rule_mapper": baseline_rule_mapping} if is_baseline(state) else {}
     try:
-        outcome = run_orchestrator(store, llm_factory=make_llm, repo_dir=out / "repo")
+        outcome = run_orchestrator(store, llm_factory=make_llm, repo_dir=out / "repo", **extra)
     except (ValueError, LLMError, BudgetExceeded) as e:
         return failed(f"{type(e).__name__}: {e}")
-    if not outcome.plans:
-        return failed("; ".join(outcome.errors) or "no plans", outcome)
     stored = list(paper_claims(store.load_evidence()))  # store order
     spec = state.get("spec")
     in_spec = [c.claim_id for c in spec.claims] if spec is not None else []
     claim_ids = [c for c in in_spec if c in stored] + [c for c in stored if c not in in_spec]
+    if not outcome.plans:
+        update = failed("; ".join(outcome.errors) or "no plans", outcome)
+        if extra:  # baseline: every claim's rule reason (open, not_planned) for the ledger
+            update["plan_failures"] = plan_failures(claim_ids, [], outcome.errors)
+        return update
     planned = {p.claim.claim_id for p in outcome.plans}
     return {
         "plan_outcome": outcome,
@@ -289,11 +296,12 @@ def plan_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
 
 def stored_plan_failures(store: RunStore, out_dir: Path) -> dict[str, str]:
     """claim_id -> why it has no current plan, recomputed read-only from the store (for the
-    ledger); {} when nothing is planned yet."""
+    ledger); {} when nothing is planned yet, except a rules-only baseline store whose rules
+    mapped no claim: its stored reasons (orchestrator.baseline_unplanned)."""
     try:
         return dict(load_current_plans(store, repo_dir=out_dir / "repo", partial=True).failed)
-    except (ValueError, OSError):
-        return {}
+    except (ValueError, OSError):  # no current plan: a baseline's stored reasons, if any
+        return baseline_unplanned(store.load_evidence())
 
 
 # --- claim workers + fan-in ------------------------------------------------------------------

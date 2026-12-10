@@ -58,7 +58,7 @@ from reproducer.domain.contracts import (
 from reproducer.domain.data_plan import KNOWN_DATASETS, normalize_dataset_name
 from reproducer.domain.data_scan import load_dataset_calls
 from reproducer.domain.env_rules import Deviation
-from reproducer.domain.evidence import Evidence, canonical_json, make_evidence
+from reproducer.domain.evidence import Evidence, canonical_json, make_evidence, without_system
 from reproducer.domain.grounding import CITATION_MAX_QUOTE_CHARS
 from reproducer.domain.import_scan import local_import_modules
 from reproducer.domain.inventory import RepoInventory
@@ -94,6 +94,7 @@ from reproducer.providers.llm import LLM
 from reproducer.providers.store import RunStore
 
 ORCHESTRATOR_NODE = "orchestrator"
+BASELINE_MAPPING = "baseline_mapping"  # evidence kind of the rules-only baseline's mapping
 DEFAULT_MAX_TOKENS = 6_000  # a full Cutout mapping is ~2.1-2.5k output tokens; thinking
 # models count their reasoning against this limit too
 CODE_PROMPT_CHARS = 12_000
@@ -135,7 +136,7 @@ def repo_evidence(evidence: Mapping[str, Evidence]) -> tuple[str, RepoInventory,
         raise ValueError("no inventory evidence: run `configure` first")
     inv_ev = invs[-1]
     repo = {k: ev for k, ev in evidence.items() if ev.source == inv_ev.source}
-    return inv_ev.source, RepoInventory.model_validate(inv_ev.content), repo
+    return inv_ev.source, RepoInventory.model_validate(without_system(inv_ev.content)), repo
 
 
 def _command_lines(repo: Mapping[str, Evidence], path: str) -> list[tuple[str, str]]:
@@ -270,7 +271,9 @@ def paper_claims(evidence: Mapping[str, Evidence]) -> dict[str, tuple[ResultClai
     out: dict[str, tuple[ResultClaim, Evidence]] = {}
     for ev in evidence.values():
         if ev.kind == "paper_claim":
-            claim = ResultClaim.model_validate({**ev.content, "location": ev.locator})
+            claim = ResultClaim.model_validate(
+                {**without_system(ev.content), "location": ev.locator}
+            )
             out.setdefault(claim.claim_id, (claim, ev))
     return out
 
@@ -664,14 +667,50 @@ def applied_lesson_ids(evidence: Mapping[str, Evidence]) -> list[str]:
     return [str(ev.content.get("lesson_id")) for ev in applied_lessons(evidence)]
 
 
-def stored_mapping(evidence: Mapping[str, Evidence], digest: str) -> Evidence | None:
-    """The newest claim_mapping evidence for this input digest."""
+def stored_mapping(
+    evidence: Mapping[str, Evidence], digest: str, kind: str = "claim_mapping"
+) -> Evidence | None:
+    """The newest claim_mapping (or, kind="baseline_mapping", rules-only baseline mapping)
+    evidence for this input digest."""
     hits = [
         ev
         for ev in evidence.values()
-        if ev.kind == "claim_mapping" and ev.content.get("input_digest") == digest
+        if ev.kind == kind and ev.content.get("input_digest") == digest
     ]
     return hits[-1] if hits else None
+
+
+# a rules-only mapper (reproduce --baseline rules, graph/nodes/baseline.py): (evidence incl.
+# tolerances + train config, target, validation context, repo_dir) -> (ClaimMapping over the
+# claims it maps or None when it maps none, claim_id -> why it maps it not, extra content of
+# the baseline_mapping evidence, e.g. setup_rules)
+RuleMapper = Callable[
+    [Mapping[str, Evidence], "PlanTarget", Mapping[str, Any], "Path | None"],
+    tuple["ClaimMapping | None", dict[str, str], dict[str, Any]],
+]
+
+
+def baseline_unplanned(evidence: Mapping[str, Evidence]) -> dict[str, str]:
+    """claim_id -> reason of the newest baseline_mapping (store order); {} without one (an agent
+    store). For the ledger when no current plan can be loaded, e.g. the rules mapped no claim
+    (that baseline_mapping has mapping null)."""
+    maps = [ev for ev in evidence.values() if ev.kind == BASELINE_MAPPING]
+    return unplanned_of(maps[-1]) if maps else {}
+
+
+def unplanned_of(mapping_ev: Evidence) -> dict[str, str]:
+    """claim_id -> reason of the claims a baseline mapping leaves unmapped ({} otherwise)."""
+    u = mapping_ev.content.get("unplanned")
+    return {str(k): str(v) for k, v in u.items()} if isinstance(u, Mapping) else {}
+
+
+def mapping_context(context: Mapping[str, Any], mapping_ev: Evidence) -> dict[str, Any]:
+    """The validation context of a stored mapping: a baseline mapping covers only the claims
+    it maps (the others are listed as unplanned)."""
+    skip = unplanned_of(mapping_ev)
+    if not skip:
+        return dict(context)
+    return {**context, "claims": {c: v for c, v in context["claims"].items() if c not in skip}}
 
 
 def current_plans(evidence: Mapping[str, Evidence], digest: str) -> dict[str, Evidence]:
@@ -1261,10 +1300,14 @@ def load_current_plans(
         raise ValueError(f"no pre-registered tolerance for {missing}: run `plan` first")
     target, _, evidence, context, _, mdigest = _prepare(evidence, tolerances, repo_dir,
                                                         store.root)  # fmt: skip
-    mapping_ev = stored_mapping(evidence, mdigest)
+    mapping_ev = stored_mapping(evidence, mdigest) or stored_mapping(
+        evidence, mdigest, BASELINE_MAPPING
+    )
     if mapping_ev is None:
         raise ValueError(f"no claim_mapping for the current inputs ({mdigest[:12]}): run `plan`")
-    mapping = ClaimMapping.model_validate(mapping_ev.content["mapping"], context=context)
+    mapping = ClaimMapping.model_validate(
+        mapping_ev.content["mapping"], context=mapping_context(context, mapping_ev)
+    )
     answers = resolved_answers(store.load_events(), evidence)
     digest = plan_digest(mdigest, answers, applied_lesson_ids(evidence))
     planned, errors = plan_claims(
@@ -1273,6 +1316,7 @@ def load_current_plans(
     )  # fmt: skip
     if errors and not partial:
         raise ValueError(f"stored mapping no longer plans: {errors}")
+    errors += [f"{cid}: {why}" for cid, why in unplanned_of(mapping_ev).items()]
     stored = current_plans(evidence, digest)
     ok: list[PlannedClaim] = []
     for p in planned:
@@ -1299,13 +1343,16 @@ def run_orchestrator(
     max_tokens: int = DEFAULT_MAX_TOKENS,
     max_retries: int = 2,
     replan: bool = False,
+    rule_mapper: RuleMapper | None = None,
 ) -> OrchestratorOutcome:
     """The whole node on a configured store (see the module docstring). Writes, in order:
     tolerance, train_config, claim_mapping, run_plan evidence, Assumption events. A stored
     claim_mapping with the same input digest is reused without an LLM call unless `replan`;
     re-running then writes nothing new (same evidence ids, events deduplicated). The LLM is
     `llm`, else made by `llm_factory` only when a call is needed (a reused mapping needs no
-    LLM config). Raises
+    LLM config). rule_mapper (reproduce --baseline rules): the mapping comes from these
+    rules instead of the LLM (baseline_mapping evidence, authority rule; never an LLM call);
+    the claims it leaves unmapped are plan failures ("<claim_id>: <reason>"). Raises
     ValueError when the store has no claims or no plannable entrypoint; BudgetExceeded /
     LLMError propagate (tolerances are already written then)."""
     evidence = store.load_evidence()
@@ -1334,15 +1381,50 @@ def run_orchestrator(
 
     notes: list[str] = []
     mapping: ClaimMapping | None = None
-    mapping_ev = None if replan else stored_mapping(evidence, digest)
+    kind = "claim_mapping" if rule_mapper is None else BASELINE_MAPPING
+    mapping_ev = None if replan else stored_mapping(evidence, digest, kind)
+    if mapping_ev is not None and mapping_ev.content.get("mapping") is None:
+        mapping_ev = None  # a baseline that mapped no claim: the rules run again (no LLM)
     attempts = 0
     if mapping_ev is not None:
         try:
-            mapping = ClaimMapping.model_validate(mapping_ev.content["mapping"], context=context)
+            mapping = ClaimMapping.model_validate(
+                mapping_ev.content["mapping"], context=mapping_context(context, mapping_ev)
+            )
         except ValueError as e:  # should not happen for the same inputs; ask the LLM again
             notes.append(f"stored mapping {mapping_ev.evidence_id[:12]} rejected: {e}")
             mapping_ev = None
     reused = mapping is not None
+    if mapping is None and rule_mapper is not None:  # rules-only baseline: no LLM
+        mapping, unplanned, extra = rule_mapper(evidence, target, context, repo_dir)
+        if mapping is None:  # stored too: the ledger shows each claim's reason (open)
+            store.append_evidence(make_evidence(
+                kind=BASELINE_MAPPING, source=target.source, locator="baseline:claim_mapping",
+                content={"input_digest": digest, "mapping": None, "unplanned": unplanned},
+                confidence="derived", authority="rule",
+                links=[t.evidence_id for t in tolerances.values()],
+            ))  # fmt: skip
+            return OrchestratorOutcome(
+                ok=False, target=target, mapping=None, mapping_evidence=None, train_config=tc,
+                tolerances=tuple(tolerances.values()), plans=(), events_written=(),
+                skipped_assumptions=(), errors=tuple(f"{c}: {w}" for c, w in unplanned.items()),
+                attempts=0, input_digest=digest,
+            )  # fmt: skip
+        mapping_ev = make_evidence(
+            kind=BASELINE_MAPPING,
+            source=target.source,
+            locator="baseline:claim_mapping",
+            content={
+                "input_digest": digest,
+                "mapping": mapping.model_dump(mode="json"),
+                "unplanned": unplanned,
+                **extra,
+            },  # fmt: skip
+            confidence="derived",
+            authority="rule",
+            links=[*_cited_ids(mapping), *(f.evidence_id for f in facts)],
+        )
+        store.append_evidence(mapping_ev)
     if mapping is None:
         if llm is None:
             if llm_factory is None:
@@ -1397,6 +1479,7 @@ def run_orchestrator(
         mapping, mapping_ev, evidence, target, context, tolerances, pdigest, answers,
         lesson_overrides(evidence),
     )  # fmt: skip
+    errors += [f"{cid}: {why}" for cid, why in unplanned_of(mapping_ev).items()]
     for p in planned:
         store.append_evidence(p.evidence)
 

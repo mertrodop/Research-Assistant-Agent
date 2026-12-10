@@ -6,8 +6,11 @@ setup graph's route_smoke both use it, so the two cannot drift apart. Order of t
   passed                                   -> ready   (stop "passed")
   no auto-fix                              -> stop    (stop "no_auto_fix")
   class infra                              -> infra   (stop "infra"; the critic is never called)
-  same signature as before the critic patch -> capped  (stop "repeated_failure"; known-fix
-                                              reruns excluded: they have the loop guard)
+  2nd critic patch in a row leaving its failure's signature -> capped (stop
+                                   "repeated_failure"; after the 1st the critic is asked again
+                                   with the failed diff; known-fix reruns excluded)
+  rules only (baseline), class critic      -> capped  (stop "no_rule_fix": no known fix, no
+                                   critic; the claims stay open, not_planned)
   class critic without critic / traceback  -> stop    (stop "critic")
   class critic, critic_attempts >= cap     -> capped  (stop "max_critic")
   class critic                             -> critic
@@ -41,7 +44,8 @@ StopReason = Literal[
     "critic_failed",  # the critic gave no valid patch
     "awaiting_approval",  # a validated critic patch waits for a human (approval_request)
     "needs_human_unattended",  # a patch needs a human and no approver can answer: no retry
-    "repeated_failure",  # the failure after a critic patch = the one it was meant to fix
+    "repeated_failure",  # 2 consecutive critic patches left the failure they targeted
+    "no_rule_fix",  # rules-only baseline (no critic): no known fix for this failure
 ]
 SmokeRoute = Literal["ready", "infra", "known", "critic", "capped", "stop"]
 ClassName = Literal["infra", "known", "critic", "unfixable"]
@@ -77,6 +81,15 @@ _BY_CLASS: dict[str, tuple[SmokeRoute, StopReason | None, bool]] = {
 }
 
 
+BASELINE_RULES = "rules"  # graph input `baseline`: reproduce --baseline rules
+
+
+def is_baseline(state: Mapping[str, Any]) -> bool:
+    """The rules-only baseline run (no LLM node: rule subtasks, rule mapping, known fixes
+    only, no Reflexion)."""
+    return state.get("baseline") == BASELINE_RULES
+
+
 def decide_smoke(
     smoke: LastSmoke,
     *,
@@ -87,9 +100,11 @@ def decide_smoke(
     auto_fix: bool = True,
     has_critic: bool = True,
     repeated: str | None = None,
+    rules_only: bool = False,
 ) -> SmokeDecision:
-    """repeated: the signature when the failure after a critic patch has the signature of the
-    failure that patch was meant to fix (rules/signature.py), else None."""
+    """repeated: the signature when two consecutive critic patches left the signature of the
+    failure they were meant to fix (rules/signature.py), else None. rules_only: the
+    `reproduce --baseline rules` smoke (known fixes only): a failure no rule fixes ends it."""
     if smoke.passed:
         return SmokeDecision("ready", "passed", f"smoke passed ({smoke.signal})", False)
     if smoke.cls is None:
@@ -98,7 +113,12 @@ def decide_smoke(
         return SmokeDecision("stop", "no_auto_fix", smoke.reason, False)
     if smoke.cls != "infra" and repeated is not None:
         return SmokeDecision("capped", "repeated_failure",
-                             f"the critic patch left the failure unchanged ({repeated})",
+                             f"2 critic patches in a row left the failure unchanged "
+                             f"({repeated})",
+                             True)  # fmt: skip
+    if smoke.cls == "critic" and rules_only:
+        return SmokeDecision("capped", "no_rule_fix",
+                             f"baseline_rules: no known fix (no critic); {smoke.reason}",
                              True)  # fmt: skip
     if smoke.cls == "critic" and (not has_critic or not smoke.has_traceback):
         return SmokeDecision("stop", "critic", smoke.reason, False)
@@ -257,6 +277,7 @@ def route_smoke(state: Mapping[str, Any]) -> str | Send:
             last,
             known_fixes_used=state.get("known_fixes_used", 0),
             critic_attempts=state.get("critic_attempts", 0),
+            rules_only=is_baseline(state),
         )
     except ValueError:
         return fallback("route_smoke", "last_smoke.cls", last.cls)
