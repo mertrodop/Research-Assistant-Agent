@@ -8,8 +8,11 @@ ledger, frozen gate, approval gates, budgets).
   B (entrypoints)  the entrypoint candidates a README / shell-script python command runs
                    (the '#commands' scan); example = its first command naming a claim dataset,
                    else its first command; kind train iff it has '#metric_lines'.
-  C (workflow)     train scripts = B's train entrypoints; metric outputs = every line the
-                   metric scanner found for them. Nothing else.
+  C (workflow)     train scripts = B's train entrypoints; metric outputs = the scanner's metric
+                   lines of each that a claim's metric can be read from (claim_metric_lines:
+                   a value with an allowed conversion to the claim's metric and unit; a
+                   two-line metric is cited by its value line); none -> every scanner line of
+                   the script (the frozen manifest then fails closed). Nothing else.
   plan (mapping)   per claim: the first README / script command of the planned entrypoint
                    whose arguments name the claim's dataset (case / punctuation insensitive,
                    per token, path components and flag=value split); its dataset flag is the
@@ -55,7 +58,16 @@ from reproducer.domain.contracts import (
 from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.ledger import NOT_PLANNED, not_planned_reason
 from reproducer.domain.metric_resolve import resolve_metric_value
-from reproducer.domain.run_plan import command_flags, parse_metric_line
+from reproducer.domain.patching import repo_relative
+from reproducer.domain.run_plan import (
+    allowed_conversions,
+    command_flags,
+    metric_candidates,
+    metric_value_index,
+    parse_metric_line,
+    placeholder_count,
+    two_line_parts,
+)
 from reproducer.graph.nodes.orchestrator import (
     BASELINE_MAPPING,
     PlanTarget,
@@ -134,6 +146,11 @@ def mentions_dataset(line: str, dataset: str) -> bool:
 def _claim_datasets(state: Mapping[str, Any]) -> list[str]:
     spec = state.get("spec")
     return [c.dataset for c in spec.claims] if spec is not None else []
+
+
+def _claims(state: Mapping[str, Any]) -> list[Any]:
+    spec = state.get("spec")
+    return list(spec.claims) if spec is not None else []
 
 
 def _ordered_entrypoints(
@@ -220,24 +237,63 @@ def rule_entrypoints(
     return EntrypointList.model_validate({"entrypoints": items}, context=context)
 
 
+def claim_metric_lines(
+    results: Sequence[Mapping[str, Any]], claims: Sequence[Any]
+) -> list[tuple[str, str]]:
+    """(scanner line to cite, metric name) for every metric line (two-line metrics included,
+    run_plan.metric_candidates) whose printed value some claim's metric can be read from: the
+    claim's value index (the one placeholder, or metric_value_index) names a value with an
+    allowed conversion to the claim's metric and unit. A two-line metric is cited by its
+    value line (the label prints no value). Scanner order, no duplicates."""
+    out: dict[str, str] = {}
+    for key, _path, _no in metric_candidates(results):
+        try:
+            n = placeholder_count(key)
+            parts = two_line_parts(key)
+        except ValueError:
+            continue
+        for c in claims:
+            idx = 0 if n == 1 else metric_value_index(key, c.metric, c.unit)
+            if n == 0 or idx is None:
+                continue
+            try:
+                name = parse_metric_line(key, idx if n > 1 else None).name or ""
+            except ValueError:
+                continue
+            if name and allowed_conversions(name, c.metric, c.unit):
+                out.setdefault(parts[1] if parts is not None else key, name)
+                break
+    return list(out.items())
+
+
 def rule_workflow(
-    evidence: Mapping[str, Evidence], context: Mapping[str, Any], datasets: Sequence[str]
+    evidence: Mapping[str, Evidence],
+    context: Mapping[str, Any],
+    datasets: Sequence[str],
+    claims: Sequence[Any] = (),
 ) -> WorkflowAnalysis:
-    """C: B's train entrypoints and the scanner's metric lines of each."""
+    """C: B's train entrypoints and the scanner's claim metric lines of each (module
+    docstring); a script with none cites every scanner line."""
     metric: Mapping[str, str] = context["metric_line_evidence"]
     train = [p for p, _ in _ordered_entrypoints(repo_commands(evidence),
                                                  set(context["entrypoint_args"]), datasets)
              if p in metric]  # fmt: skip
     outputs: list[dict[str, Any]] = []
     for path in train:
-        for r in _result(evidence[metric[path]]):
-            try:
-                name = parse_metric_line(str(r["line"])).name or "metric"
-            except ValueError:
-                name = "metric"
+        results = _result(evidence[metric[path]])
+        cited = claim_metric_lines(results, claims)
+        if not cited:  # nothing a claim reads: every line (fails closed in the manifest)
+            cited = []
+            for r in results:
+                try:
+                    name = parse_metric_line(str(r["line"])).name or "metric"
+                except ValueError:
+                    name = "metric"
+                cited.append((str(r["line"]), name))
+        for line, name in cited:
             try:
                 item = {"path": path, "metric": name,
-                        "citation": _cite(metric[path], str(r["line"]))}  # fmt: skip
+                        "citation": _cite(metric[path], line)}  # fmt: skip
                 MetricOutput.model_validate(item, context=context)
             except ValueError:
                 continue
@@ -270,7 +326,7 @@ def rule_subtask_node(
         elif kind == "B":
             value = rule_entrypoints(evidence, context, datasets)
         else:
-            value = rule_workflow(evidence, context, datasets)
+            value = rule_workflow(evidence, context, datasets, _claims(state))
     except ValueError as e:
         return failed(f"baseline_rules: {e}")
     ev = make_evidence(
@@ -472,20 +528,27 @@ class PlanComparison:
     from the first (it was re-planned: Reflexion lessons, or a resolved unknown)."""
 
     claim_id: str
-    status: str  # identical | different | baseline_not_planned | agent_not_planned
+    # identical | same_values (every value equal, only arg / override sources differ) |
+    # different | baseline_not_planned | agent_not_planned
+    status: str
     diffs: tuple[str, ...] = ()  # "<field>: agent <x> | baseline <y>"
     detail: str = ""
     after_lessons: PlanComparison | None = None
 
 
-def _keyed(items: Any, key: str) -> dict[str, str]:
-    """args / config_overrides -> {flag or key: "value (source)"}."""
+def _keyed(items: Any, key: str, sources: bool = True) -> dict[str, str]:
+    """args / config_overrides -> {flag or key: "value (source)"} (sources False: "value")."""
     out: dict[str, str] = {}
     for it in items or ():
         if isinstance(it, Mapping):
             v = it.get("value")
-            out[str(it.get(key))] = f"{'(flag)' if v is None else v} ({it.get('source')})"
+            text = "(flag)" if v is None else str(v)
+            out[str(it.get(key))] = f"{text} ({it.get('source')})" if sources else text
     return out
+
+
+SAME_VALUES = "same_values"
+STATUS_TEXT = {SAME_VALUES: "same values (provenance differs)"}
 
 
 def compare_plans(
@@ -496,23 +559,31 @@ def compare_plans(
     agent_reason: str = "no run_plan in the agent store",
 ) -> PlanComparison:
     """Field-level diff of two stored RunPlans (run_plan content["plan"]) over COMPARED_FIELDS;
-    args and overrides per flag / key with their sources. A side without a plan: status
-    baseline_not_planned / agent_not_planned with that side's reason (baseline first)."""
+    args and overrides per flag / key with their sources. Status identical (no diff),
+    same_values (every diff is a source only: the same flags / keys with the same values), else
+    different. A side without a plan: status baseline_not_planned / agent_not_planned with
+    that side's reason (baseline first)."""
     if baseline is None:
         return PlanComparison(claim_id, "baseline_not_planned", detail=baseline_reason or "-")
     if agent is None:
         return PlanComparison(claim_id, "agent_not_planned", detail=agent_reason)
     diffs: list[str] = []
+    values_differ = False
     for f in COMPARED_FIELDS:
         if f in ("args", "config_overrides"):
             key = "flag" if f == "args" else "key"
             a, b = _keyed(agent.get(f), key), _keyed(baseline.get(f), key)
+            va = _keyed(agent.get(f), key, sources=False)
+            vb = _keyed(baseline.get(f), key, sources=False)
             for k in sorted(set(a) | set(b)):
                 if a.get(k) != b.get(k):
                     diffs.append(f"{f} {k}: agent {a.get(k, '-')} | baseline {b.get(k, '-')}")
+                    values_differ |= k not in va or k not in vb or va[k] != vb[k]
         elif agent.get(f) != baseline.get(f):
             diffs.append(f"{f}: agent {agent.get(f)!r} | baseline {baseline.get(f)!r}")
-    return PlanComparison(claim_id, "different" if diffs else "identical", tuple(diffs))
+            values_differ = True
+    status = "identical" if not diffs else ("different" if values_differ else SAME_VALUES)
+    return PlanComparison(claim_id, status, tuple(diffs))
 
 
 def newest_plans(evidence: Mapping[str, Evidence]) -> dict[str, Mapping[str, Any]]:
@@ -538,6 +609,25 @@ def _same_plan(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     return compare_plans("", a, b).status == "identical"
 
 
+def setup_stop_reason(records: Sequence[Evidence]) -> str:
+    """Why a store that never planned has no plan, with the failure when its newest stage is a
+    capped smoke: "not_planned: <stop_reason>: <exc_type>: <message> at <file>:<line>" (the
+    stored traceback's repo frame); otherwise ledger.not_planned_reason."""
+    stages = ("smoke_result", "data_stage_failed")
+    last = next((ev for ev in reversed(records) if ev.kind in stages), None)
+    c = last.content if last is not None and last.kind == "smoke_result" else {}
+    stop, tb = c.get("stop_reason"), c.get("traceback")
+    if not (c.get("capped") and not c.get("passed") and stop and isinstance(tb, Mapping)):
+        return not_planned_reason(records)
+    msg = " ".join(str(tb.get("message") or "").strip().split("\n", 1)[0].split())
+    what = f"{tb.get('exc_type') or 'error'}: {msg}"
+    what = what if len(what) <= 160 else what[:157] + "..."
+    frame = tb.get("repo_frame") or {}
+    where = (f" at {repo_relative(str(frame.get('file'))) or frame.get('file')}:"
+             f"{frame.get('line')}" if frame.get("file") else "")  # fmt: skip
+    return f"{NOT_PLANNED}: {stop}: {what}{where}"
+
+
 def dry_report(
     baseline: RunStore, agent: RunStore, claim_ids: Sequence[str],
     failures: Mapping[str, str] | None = None,
@@ -546,13 +636,18 @@ def dry_report(
     agent store's first plan (pre-lesson), plus, when the agent's newest plan differs from its
     first, the comparison against that one (after_lessons). failures: claim_id -> why the
     baseline did not plan it (the plan node's; default: the stored baseline_mapping's
-    unplanned reasons)."""
+    unplanned reasons; a store that never planned: setup_stop_reason)."""
     b_ev = baseline.load_evidence()
     reasons = dict(failures or {})
     for ev in b_ev.values():
         if ev.kind == BASELINE_MAPPING:
             for c, why in unplanned_of(ev).items():
                 reasons.setdefault(c, why)
+    if not any(ev.kind == BASELINE_MAPPING for ev in b_ev.values()):
+        # setup stopped before planning (smoke cap, data failure, ...): its stop reason
+        why = setup_stop_reason(list(b_ev.values()))
+        for c in claim_ids:
+            reasons.setdefault(c, why)
     a_ev = agent.load_evidence()
     b, a, a_new = newest_plans(b_ev), first_plans(a_ev), newest_plans(a_ev)
     # an agent store that never planned: why (its newest stage outcome, as its ledger says)
@@ -574,18 +669,27 @@ def format_dry_report(rows: Sequence[PlanComparison]) -> list[str]:
     out = []
     for r in rows:
         mark = " [vs agent's first plan]" if r.after_lessons is not None else ""
-        out.append(f"{r.claim_id}: {r.status}" + (f" ({r.detail})" if r.detail else "") + mark)
+        status = STATUS_TEXT.get(r.status, r.status)
+        out.append(f"{r.claim_id}: {status}" + (f" ({r.detail})" if r.detail else "") + mark)
         out += [f"  {d}" for d in r.diffs]
         if (x := r.after_lessons) is not None:
-            out.append(f"  after Reflexion lessons (agent's newest plan): {x.status}")
+            out.append("  after Reflexion lessons (agent's newest plan): "
+                       f"{STATUS_TEXT.get(x.status, x.status)}")  # fmt: skip
             out += [f"    {d}" for d in x.diffs]
-    n = sum(r.status == "identical" for r in rows)
-    out.append(f"identical {n} / {len(rows)} claim(s) (vs the agent's first plans)")
-    later = [r for r in rows if r.after_lessons is not None]
+    out.append(f"{_counts(rows)} of {len(rows)} claim(s) (vs the agent's first plans)")
+    later = [r.after_lessons for r in rows if r.after_lessons is not None]
     if later:
-        m = sum(r.after_lessons.status == "identical" for r in later)  # type: ignore[union-attr]
-        out.append(f"after Reflexion lessons: {len(later)} claim(s) re-planned, {m} identical")
+        out.append(f"after Reflexion lessons: {len(later)} claim(s) re-planned: {_counts(later)}")
     return out
+
+
+def _counts(rows: Sequence[PlanComparison]) -> str:
+    """identical n / same values (provenance differs) n / different n (+ not planned n)."""
+    n = {s: sum(r.status == s for r in rows) for s in ("identical", SAME_VALUES, "different")}
+    other = len(rows) - sum(n.values())
+    text = (f"identical {n['identical']} / {STATUS_TEXT[SAME_VALUES]} {n[SAME_VALUES]} / "
+            f"different {n['different']}")  # fmt: skip
+    return text + (f" / not planned {other}" if other else "")
 
 
 def comparison_json(r: PlanComparison) -> dict[str, Any]:

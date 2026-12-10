@@ -59,7 +59,8 @@ ReasonKind = Literal[
     "env_deviation",
     "plan_deviation",
     "known_fix_deviation",
-    "critic_patch",
+    "critic_patch",  # an LLM critic patch
+    "known_fix_patch",  # a known-fix rule patch (critic_patch record with origin rule)
     "open_unknown",
     "env_assumption",
     "protocol",
@@ -363,7 +364,7 @@ def _recorded_reasons(
     for ev in applied_critic_patches(before, run.source):
         c = ev.content
         out.append(InferredReason(
-            kind="critic_patch",
+            kind="known_fix_patch" if c.get("origin") == "rule" else "critic_patch",
             text=f"patch {str(c['patch_id'])[:12]} on {c.get('file')}: {c.get('rationale')}",
             evidence_ids=(ev.evidence_id,),
         ))  # fmt: skip

@@ -84,6 +84,8 @@ from reproducer.graph.nodes.critic import (
     critic_revert_evidence,
     critic_trace_evidence,
     fold_critic_state,
+    resume_approved,
+    revert_request,
 )
 from reproducer.graph.nodes.data import dataset_roots, latest_repo_evidence, stored_mount_plan
 from reproducer.graph.nodes.env import PlanEnvFn, build_env_image, prepare_env
@@ -367,6 +369,9 @@ class Iteration:
     stop_reason: str | None = None  # why the loop stopped for good (set with capped)
     signature: str | None = None  # traceback signature of this failed run (rules/signature)
     previous_signature: str | None = None  # repeated_failure: the failure the patch targeted
+    # a human-approved patch this run judged ineffective: kept (a rule never reverts it), a
+    # revert request is filed for a human (record_iteration)
+    kept: AppliedPatch | None = None
 
 
 @dataclass(frozen=True)
@@ -432,6 +437,7 @@ def smoke_step(
     action: FixAction | None = None
     failed: tuple[AppliedPatch, ...] = ()
     reverted: AppliedPatch | None = None
+    kept: AppliedPatch | None = None
     sig = None if res.passed or res.traceback is None else traceback_signature(res.traceback)
     repeated: str | None = None
     if not res.passed:
@@ -441,10 +447,15 @@ def smoke_step(
             c.cls == "critic" and (rules_only or not has_critic or res.traceback is None)
         )
         if auto_fix and not stops_here:
-            pending = cstate.pending  # the patch made after the previous run, not yet judged
+            # the patch applied right before this run, not yet judged (a patch a later run
+            # already judged is never pending: fold_critic_state)
+            pending = cstate.pending
             cstate = replace(cstate, pending=None)
-            if (pending is not None and pending.origin != "rule" and sig is not None
-                    and sig == prev_signature):  # fmt: skip
+            unchanged = (pending is not None and pending.origin != "rule" and sig is not None
+                         and sig == prev_signature)  # fmt: skip
+            if unchanged and pending is not None and pending.request_id is not None:
+                kept = pending  # human-approved: never reverted by a rule (a human decides)
+            if unchanged and kept is None and pending is not None:
                 # the critic patch left its failure unchanged: drop it (the attempt stays
                 # counted); known-fix reruns (rule patches) have the loop guard
                 cstate, reverted = cstate.revert(pending.patch_id)
@@ -481,7 +492,7 @@ def smoke_step(
     it = Iteration(
         res, inp.image, state, digest, c, None, capped=decision.capped, reverted=reverted,
         stop_reason=decision.stop if decision.capped else None, signature=sig,
-        previous_signature=prev_signature if repeated is not None else None,
+        previous_signature=prev_signature if repeated is not None else None, kept=kept,
     )  # fmt: skip
     return SmokeStep(it, cstate, action if decision.route == "known" else None, failed, decision,
                      last)  # fmt: skip
@@ -494,6 +505,7 @@ class CriticStep:
     stop: StopReason | None  # None: patched, re-smoke
     reason: str
     attempts: int = 0  # critic attempts made in this step (each one counts towards the cap)
+    counted: frozenset[str] = frozenset()  # request ids counted at awaiting_approval (critic_step)
 
 
 def critic_step(
@@ -503,42 +515,60 @@ def critic_step(
     failed: tuple[AppliedPatch, ...] = (),
     max_critic: int = MAX_CRITIC_ATTEMPTS,
     used: int | None = None,
+    counted: frozenset[str] = frozenset(),
 ) -> CriticStep:
     """One critic attempt for a `critic` iteration (cap checked by decide_smoke before).
-    awaiting_approval: the patch waits for a human (not pushed, not capped: stop). A rejection
+    awaiting_approval: the patch waits for a human (not pushed, not capped: stop; it counts as
+    an attempt). A rejection
     (human, in code, fail-closed) is a failed attempt (pushed); the critic is asked again with
     the rejection as new evidence while the cap allows. used: the attempt counter so far (the
     graph state's; default cstate.attempts). The cap is checked on used + the attempts made
     here (CriticStep.attempts), never on stored evidence: identical, deduplicated rejection
-    records still count once per attempt."""
+    records still count once per attempt. counted: approval requests this counter already
+    counted when they went to approval; the first stored decision read back for one of them
+    (rejected / approved) is the same attempt, not a new one (it leaves `counted`; a second
+    read counts again, so the loop stays bounded). CriticStep.counted: the set afterwards."""
     res, c = it.result, it.classification
     assert res.traceback is not None and c is not None
     base = cstate.attempts if used is None else used
     made = 0
+    seen = set(counted)
 
     def stop(out: CriticOutcome, why: StopReason, reason: str) -> CriticStep:
         capped = replace(it, capped=True, critic=out, stop_reason=why)
-        return CriticStep(capped, cstate, why, reason, made)
+        return CriticStep(capped, cstate, why, reason, made, frozenset(seen))
+
+    def new_attempt(out: CriticOutcome) -> int:
+        """1, or 0 for the decision of a request already counted at awaiting_approval."""
+        if out.request_id is not None and out.request_id in seen:
+            seen.discard(out.request_id)
+            return 0
+        return 1
 
     out = critic(res.traceback, res.plan.command, cstate.stack, cstate.last_signature, failed)
     while out.status == "rejected":
-        cstate, made = cstate.push(out), made + 1
+        cstate, made = cstate.push(out), made + new_attempt(out)
         if out.needs_human:  # no approver can answer: another critic call cannot help
             return stop(out, "needs_human_unattended",
                         f"{out.reason}; needs a human and no approver is configured")  # fmt: skip
         if base + made >= max_critic:
             return stop(out, "max_critic", f"{max_critic} critic attempts used; {out.reason}")
         out = critic(res.traceback, res.plan.command, cstate.stack, cstate.last_signature, failed)
-    if out.status == "awaiting_approval":
-        return CriticStep(replace(it, critic=out), cstate, "awaiting_approval", out.reason, made)
+    if out.status == "awaiting_approval":  # the critic made a patch: an attempt (D11 / D28)
+        if out.request_id is None or out.request_id not in seen:
+            made += 1
+            if out.request_id is not None:
+                seen.add(out.request_id)
+        return CriticStep(replace(it, critic=out), cstate, "awaiting_approval", out.reason,
+                          made, frozenset(seen))  # fmt: skip
     if out.status == "skipped":
         return stop(out, "no_new_evidence", out.reason)
     if out.status == "no_target":
         return stop(out, "unfixable", f"{c.reason}; {out.reason}")
-    cstate, made = cstate.push(out), made + 1
+    cstate, made = cstate.push(out), made + new_attempt(out)
     if out.patch is None:
         return stop(out, "critic_failed", out.reason)
-    return CriticStep(replace(it, critic=out), cstate, None, out.reason, made)
+    return CriticStep(replace(it, critic=out), cstate, None, out.reason, made, frozenset(seen))
 
 
 RuleFn = Callable[[Iteration, CriticState, FixAction], CriticOutcome]
@@ -923,6 +953,10 @@ def record_iteration(
                 it, source=source, smoke_evidence_id=smoke_ev.evidence_id,
                 patch_evidence_id=patch_evs[-1].evidence_id,
             ))  # fmt: skip
+    if it.kept is not None:  # a human decides on reverting an approved patch, never a rule
+        revert_request(store, it.kept, source=source, clone_dir=setup.repo_dir,
+                       failure=it.signature, links=(setup.entry_evidence.evidence_id,
+                                                    smoke_ev.evidence_id))  # fmt: skip
     if it.critic is not None and it.critic.counts_as_attempt:
         cp_ev = critic_patch_evidence(
             it.critic, source=source, smoke_evidence_id=smoke_ev.evidence_id
@@ -974,6 +1008,7 @@ class IterationSummary:
     capped: bool
     smoke_evidence: str
     log: str
+    patch_by: str = "critic"  # who made `patch`: "critic" or "known_fix: <rule>"
 
 
 def summarize_iteration(n: int, it: Iteration, rec: IterationRecord) -> IterationSummary:
@@ -996,6 +1031,7 @@ def summarize_iteration(n: int, it: Iteration, rec: IterationRecord) -> Iteratio
         capped=it.capped,
         smoke_evidence=rec.smoke.evidence_id[:12],
         log=str(res.log_path),
+        patch_by="critic" if cr is None else cr.label,
     )
 
 
@@ -1029,6 +1065,11 @@ def smoke_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, A
     # first entry: the stored fix / critic state; afterwards the in-state one
     fix_state = state["fix_state"] if "fix_state" in state else setup.fix_state0
     cstate = state["critic_state"] if "critic_state" in state else setup.critic_state0
+    # approved patches not yet on the stack go on it before the run (resume; idempotent)
+    cstate, resumed = resume_approved(store, cstate, source=setup.source,
+                                      clone_dir=setup.repo_dir)  # fmt: skip
+    for line in resumed:
+        deps.get("log", _no_log)(line)
     # critic_attempts: the graph state's counter is the cap's authority (incremented by the
     # critic node once per attempt), per invocation: a new invocation (no state) starts at 0,
     # a resumed thread keeps its count; the earlier attempts stay in the store (audit, logged

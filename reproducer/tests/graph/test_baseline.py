@@ -356,9 +356,21 @@ def test_compare_plans_reports_field_level_diff() -> None:
     )
     src = {**AGENT_PLAN, "args": [AGENT_PLAN["args"][0], {**AGENT_PLAN["args"][1],
                                                           "source": "repo"}]}  # fmt: skip
-    assert compare_plans("c1", AGENT_PLAN, src).diffs == (
-        "args --batch_size: agent 64 (paper) | baseline 64 (repo)",
-    )  # the same value from another source is a difference
+    same = compare_plans("c1", AGENT_PLAN, src)
+    assert (same.status, same.diffs) == (
+        "same_values",
+        ("args --batch_size: agent 64 (paper) | baseline 64 (repo)",),
+    )  # the same value from another source: listed, but not "different"
+    ov = {"key": "optim.lr", "value": "0.1", "source": "paper"}
+    a_ov = {**AGENT_PLAN, "config_overrides": [ov]}
+    b_same = {**AGENT_PLAN, "config_overrides": [{**ov, "source": "repo"}]}
+    b_diff = {**AGENT_PLAN, "config_overrides": [{**ov, "value": "0.2", "source": "repo"}]}
+    assert compare_plans("c1", a_ov, b_same).status == "same_values"
+    assert compare_plans("c1", a_ov, b_diff).status == "different"  # a value differs
+    assert compare_plans("c1", a_ov, AGENT_PLAN).status == "different"  # a key is missing
+    assert format_dry_report([compare_plans("c1", a_ov, b_same)])[0] == (
+        "c1: same values (provenance differs)"
+    )
     assert compare_plans("c2", AGENT_PLAN, None, "not_planned: baseline_no_command").status == (
         "baseline_not_planned"
     )
@@ -386,7 +398,10 @@ def test_dry_report_on_two_stores(fixture: tuple[Path, Path]) -> None:
         ("c1", "identical"), ("c2", "baseline_not_planned")]  # fmt: skip
     assert rows[1].detail == "not_planned: baseline_no_command"  # from the baseline_mapping
     text = format_dry_report(rows)
-    assert text[-1] == "identical 1 / 2 claim(s) (vs the agent's first plans)"
+    assert text[-1] == (
+        "identical 1 / same values (provenance differs) 0 / different 0 / "
+        "not planned 1 of 2 claim(s) (vs the agent's first plans)"
+    )
     assert all(r.after_lessons is None for r in rows)  # one agent plan per claim: no column
 
 
@@ -418,7 +433,10 @@ def test_dry_report_first_plan_is_main_newest_is_after_lessons(
         "    config: agent 'cfg.yaml' | baseline None",
         "    args --lr: agent 0.01 (paper) | baseline 0.05 (paper)",
     ]
-    assert text[-1] == "after Reflexion lessons: 1 claim(s) re-planned, 0 identical"
+    assert text[-1] == (
+        "after Reflexion lessons: 1 claim(s) re-planned: identical 0 / same "
+        "values (provenance differs) 0 / different 1"
+    )
 
 
 # --- CLI --------------------------------------------------------------------------------------
@@ -477,7 +495,10 @@ def test_cli_baseline_dry_compares_with_agent_store(
     text = capsys.readouterr().out
     assert "c1: different" in text
     assert "  args --batch_size: agent - | baseline 64 (paper)" in text
-    assert "identical 0 / 2 claim(s) (vs the agent's first plans)" in text and made == []
+    assert (
+        "identical 0 / same values (provenance differs) 0 / different 1 / not planned 1 "
+        "of 2 claim(s) (vs the agent's first plans)"
+    ) in text and made == []
     # the ledger of the baseline store (tag from its marker): c2 open, not planned
     assert cli.main(["ledger", "--out", str(out)]) == 0
     assert "not_planned: baseline_no_command" in capsys.readouterr().out
@@ -644,3 +665,126 @@ def test_cli_refuses_unplanned_agent_store_unless_allowed(
     text = capsys.readouterr().out
     assert "c1: agent_not_planned (agent store: not_planned: smoke_cap (max_critic))" in text
     assert "c2: baseline_not_planned (not_planned: baseline_no_command)" in text
+
+
+# --- known-fix rule patch (async_kwarg) under the frozen gate, unattended ---------------------
+
+
+def _async_fixture(tmp_path: Path, old: str, new: str) -> tuple[Path, Path]:
+    """The baseline fixture with one `async=True` call (Python 3.7+: SyntaxError)."""
+    global TRAIN
+    saved = TRAIN
+    assert TRAIN.count(old) == 1
+    TRAIN = TRAIN.replace(old, new)
+    try:
+        return fixture.__wrapped__(tmp_path)  # type: ignore[attr-defined]
+    finally:
+        TRAIN = saved
+
+
+def _async_scenario(stage: str, image: str, work: Path, n: int) -> tuple[int, str]:
+    if stage == "probe":
+        return 0, PROBE_OK
+    if stage == "imports":
+        return 0, "REPRODUCER_IMPORTS {}"
+    lines = (work / "train.py").read_text().split("\n")
+    bad = [(i, ln) for i, ln in enumerate(lines, 1) if "async=" in ln]
+    if stage == "run" and bad:
+        i, ln = bad[0]
+        return 1, (
+            f'  File "train.py", line {i}\n    {ln.strip()}\n    ^\nSyntaxError: invalid syntax\n'
+        )
+    return 0, PASS_LOG
+
+
+def test_rule_patch_on_a_training_line_is_applied_and_labelled_known_fix(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from reproducer.cli import print_setup_summary
+
+    out, spec = _async_fixture(tmp_path, "loss = torch.tensor(1.5)\n",
+                               "loss = torch.tensor(1.5).cuda(async=True)\n")  # fmt: skip
+    final, _ = _run(out, spec, Fakes(_async_scenario))
+    assert not final.get("fallback_reason")
+    log = final["smoke_log"]
+    assert log[0].patch_by == "known_fix: async_kwarg" and log[0].patch.startswith("patched")
+    assert final["critic_attempts"] == 0 and len(final["critic_state"].stack) == 1
+    print_setup_summary(final, [], 0.0)
+    text = capsys.readouterr().out
+    assert "     known_fix: async_kwarg: patched train.py: known fix async_kwarg" in text
+    assert "critic:" not in text.split("smoke:", 1)[1].split("counters:", 1)[0]
+
+
+def test_rule_patch_rejected_by_the_frozen_gate_unattended_stops_needs_human(
+    tmp_path: Path,
+) -> None:
+    bad = "correct, total = torch.tensor(96).cuda(async=True), 100\n"  # feeds test_acc
+    out, spec = _async_fixture(tmp_path, "correct, total = 96, 100\n", bad)
+    final, nodes = _run(out, spec, Fakes(_async_scenario))  # env {}: no approver
+    assert not final.get("fallback_reason"), final.get("fallback_reason")
+    assert "fallback" not in nodes and nodes[-1] == "apply_known_fix"
+    assert final["stop_reason"] == "needs_human_unattended"
+    assert final_setup_status(final) == "capped"
+    detail = final["stop_detail"]
+    assert detail.startswith("rule patch: patch to train.py rejected in code: frozen_eval_region")
+    assert "no approver available" in detail
+    assert final["smoke_log"][-1].patch_by == "known_fix: async_kwarg"
+    (rej,) = [e for e in RunStore(out).load_evidence().values() if e.kind == "patch_rejected"]
+    assert rej.content["reason"] == "frozen_eval_region"
+
+
+def test_rule_c_cites_only_the_scanner_lines_a_claim_reads() -> None:
+    """random_erasing's cifar.py scanner lines: the constant header and the mixed train / test
+    logger line are not cited; the Test Acc print and the two-line best_acc (by its value
+    line) are. Nothing a claim reads -> rule_workflow falls back to every line."""
+    from reproducer.domain.contracts import ResultClaim
+    from reproducer.graph.nodes.baseline import claim_metric_lines
+
+    results = [
+        {"path": "cifar.py", "line_no": 169, "line": "logger.set_names(['Learning Rate', "
+         "'Train Loss', 'Valid Loss', 'Train Acc.', 'Valid Acc.'])"},
+        {"path": "cifar.py", "line_no": 175,
+         "line": "print(' Test Loss:  %.8f, Test Acc:  %.2f' % (test_loss, test_acc))"},
+        {"path": "cifar.py", "line_no": 188,
+         "line": "logger.append([state['lr'], train_loss, test_loss, train_acc, test_acc])"},
+        {"path": "cifar.py", "line_no": 205, "line": "print('Best acc:')"},
+        {"path": "cifar.py", "line_no": 206, "line": "print(best_acc)"},
+    ]  # fmt: skip
+    err = ResultClaim(claim_id="c", metric="test_error", value=6.73, unit="%", dataset="cifar10",
+                      split="test", setting="s", location="T1", quote="6.73")  # fmt: skip
+    assert claim_metric_lines(results, [err]) == [
+        ("print(' Test Loss:  %.8f, Test Acc:  %.2f' % (test_loss, test_acc))", "test_acc"),
+        ("print(best_acc)", "best_acc"),
+    ]
+    other = err.model_copy(update={"metric": "bleu", "unit": None})
+    assert claim_metric_lines(results, [other]) == []  # -> rule C cites every line
+    assert claim_metric_lines(results, []) == []
+
+
+def test_dry_report_on_a_smoke_capped_baseline_store_shows_the_stop_reason(
+    tmp_path: Path,
+) -> None:
+    """Setup stopped before planning (no baseline_mapping): each claim shows the smoke's stop
+    reason and failure instead of "-", in the text and in the JSON row."""
+    from reproducer.graph.nodes.baseline import comparison_json
+
+    base = RunStore(tmp_path / "base")
+    tb = {"exc_type": "RuntimeError", "message": "view size is not compatible\nmore",
+          "frames": [], "repo_frame": {"file": "/work/utils/eval.py", "func": "accuracy",
+                                       "line": 16}}  # fmt: skip
+    base.append_evidence(make_evidence(
+        kind="smoke_result", source="repo:x@0", locator="smoke:1",
+        content={"passed": False, "capped": True, "stop_reason": "no_rule_fix", "traceback": tb},
+        confidence="observed", authority="execution",
+    ))  # fmt: skip
+    agent = RunStore(tmp_path / "agent")
+    _store_plan(agent, "c1", AGENT_PLAN)
+    (row,) = dry_report(base, agent, ["c1"])
+    want = ("not_planned: no_rule_fix: RuntimeError: view size is not compatible at "
+            "utils/eval.py:16")  # fmt: skip
+    assert (row.status, row.detail) == ("baseline_not_planned", want)
+    assert format_dry_report([row])[0] == f"c1: baseline_not_planned ({want})"
+    assert comparison_json(row)["detail"] == want
+    # a store that never smoked: the ledger's reason, never "-"
+    (empty,) = dry_report(RunStore(tmp_path / "none"), agent, ["c1"])
+    assert empty.detail == "not_planned: no smoke run"

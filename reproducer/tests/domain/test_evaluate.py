@@ -525,3 +525,27 @@ def test_old_run_raw_key_renders_with_the_plan_label() -> None:
     assert run.content["metrics"]["raw:Loss"] == 95.39  # stored as is
     no_plan = {run.evidence_id: run}
     assert display_metrics(run, no_plan) == {"raw:Loss": 95.39, "test_error": 4.61}
+
+
+def test_rule_patch_is_a_known_fix_patch_reason_not_critic(
+    base: dict[str, Evidence], claims: tuple[ResultClaim, ...]
+) -> None:
+    """A known-fix rule patch (critic_patch record, origin rule) is labelled known_fix_patch in
+    the ledger; only an LLM critic patch is critic_patch."""
+    rule = make_evidence(kind="critic_patch", source=REPO, locator="critic_patch:r",
+                         content={"ok": True, "patch_id": "r" * 12, "file": "cifar.py",
+                                  "rationale": "known fix async_kwarg: async=True -> "
+                                               "non_blocking=True", "origin": "rule"},
+                         confidence="derived", authority="rule")  # fmt: skip
+    llm = make_evidence(kind="critic_patch", source=REPO, locator="critic_patch:l",
+                        content={"ok": True, "patch_id": "l" * 12, "file": "utils/eval.py",
+                                 "rationale": "reshape"},
+                        confidence="inferred", authority="llm")  # fmt: skip
+    plan = _run_plan(C10)
+    run = _run(C10, 4.10, links=(plan.evidence_id,))
+    ev = _store(_env_plan(), plan, rule, llm, run, base=base)
+    out = evaluate_claims(claims, ev, _states(plan.evidence_id))[C10]
+    kinds = [(r.kind, r.text.split(" on ")[0]) for r in out.inferred_reasons
+             if r.kind in ("critic_patch", "known_fix_patch")]  # fmt: skip
+    assert kinds == [("known_fix_patch", "patch rrrrrrrrrrrr"),
+                     ("critic_patch", "patch llllllllllll")]  # fmt: skip

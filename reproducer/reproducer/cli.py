@@ -189,7 +189,12 @@ from reproducer.graph.nodes.configure import (
     parse_github_url,
     repo_source,
 )
-from reproducer.graph.nodes.critic import CRITIC_NODE, MAX_CRITIC_ATTEMPTS, make_critic_fn
+from reproducer.graph.nodes.critic import (
+    CRITIC_NODE,
+    MAX_CRITIC_ATTEMPTS,
+    make_critic_fn,
+    resume_approved,
+)
 from reproducer.graph.nodes.data import (
     DataScan,
     data_stage_failed_evidence,
@@ -990,7 +995,7 @@ def _print_iteration(n: int, it: Iteration, rec: IterationRecord) -> None:
         )
     cr = it.critic
     if cr is not None:
-        print(f"  critic:         {cr.status} (signature {cr.signature})")
+        print(f"  {cr.label + ':':<15} {cr.status} (signature {cr.signature})")
         for err in cr.errors:
             print(f"  gate rejected:  {err[:300]}")
         if cr.patch is not None:
@@ -999,7 +1004,8 @@ def _print_iteration(n: int, it: Iteration, rec: IterationRecord) -> None:
         elif cr.reason:
             print(f"  reason:         {cr.reason}")
         if rec.critic is not None:
-            print(f"  evidence:       critic_patch {rec.critic.evidence_id[:12]}")
+            origin = " (origin rule: a known-fix patch)" if cr.rule else ""
+            print(f"  evidence:       critic_patch {rec.critic.evidence_id[:12]}{origin}")
 
 
 def _cmd_smoke(args: argparse.Namespace) -> int:
@@ -1040,7 +1046,12 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
         _print_iteration(counter["n"], it, record_iteration(store, out, setup, it))
 
     state0, critic0 = setup.fix_state0, setup.critic_state0
+    # approved patches not yet on the stack go on it before the run (as `reproduce` does)
+    critic0, resumed = resume_approved(store, critic0, source=setup.source,
+                                       clone_dir=setup.repo_dir)  # fmt: skip
     print(f"source:         {setup.source}")
+    for line in resumed:
+        print(line)
     print(f"entrypoint:     {setup.path}")
     print(f"example:        {setup.example}")
     for m in setup.mount_plan.mounts:
@@ -1169,12 +1180,17 @@ def _progress(node: str, update: Mapping[str, Any]) -> None:
             f"#{s.n} {s.signal}"
             + (f" [{s.classification.split(':', 1)[0]}]" if s.classification else "")
             + (f" fix={s.fix}" if s.fix else "")
-            + (f" critic={s.patch.split(':', 1)[0]}" if s.patch else "")
+            + (f" {_patch_tag(s.patch_by)}={s.patch.split(':', 1)[0]}" if s.patch else "")
             + (f" reverted={s.reverted}" if s.reverted else "")
         )
     if update.get("stop_reason"):
         detail += f" -> stop {update['stop_reason']}"
     print(f"[{node}] {detail}".rstrip(), file=sys.stderr, flush=True)
+
+
+def _patch_tag(patch_by: str) -> str:
+    """The progress-line key of a smoke patch: critic, or known_fix:<rule>."""
+    return patch_by.replace(": ", ":")
 
 
 def print_setup_summary(
@@ -1232,7 +1248,7 @@ def print_setup_summary(
         if s.reverted:
             print(f"     reverted:       patch {s.reverted}")
         if s.patch:
-            print(f"     critic:         {s.patch}")
+            print(f"     {s.patch_by + ':':<15} {s.patch}")
         print(f"     log:            {s.log}")
     print(
         f"counters:       known_fixes_used={final.get('known_fixes_used', 0)}/{MAX_KNOWN_FIXES}"

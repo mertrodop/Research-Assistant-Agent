@@ -14,6 +14,9 @@ claim reads (test_loss next to the accuracy) is not followed unless it feeds a r
 When the read placeholder cannot be mapped to one of the statement's formatted expressions
 with confidence (placeholder count != formatted values, an index out of range) the seed is
 treated as an ordinary seed (every printed value) and the reason is returned (fallbacks).
+Any seed of the two-line form (a label-only print and the bare value print on the next line)
+seeds its value line, with or without a plan pattern (seed_value_lines: scanner lines cited as
+is, e.g. by the rules-only baseline's subtask C).
 Subtask C's cited lines stay ordinary seeds, so the claim manifest freezes at least what
 the base froze (manifest_covers also checks every base region line range). A line that only logs
 training values (logs_only_training: train_loss / train_acc, nothing test / val / eval) is
@@ -107,7 +110,12 @@ from reproducer.domain.patching import (
     diff_touched_lines,
 )
 from reproducer.domain.pyparse import parse_python
-from reproducer.domain.run_plan import metric_candidates, parse_metric_line, two_line_parts
+from reproducer.domain.run_plan import (
+    TWO_LINE_SEP,
+    metric_candidates,
+    parse_metric_line,
+    two_line_parts,
+)
 
 Read = Callable[[str], str | None]
 Sha = Callable[[str], str | None]
@@ -862,6 +870,38 @@ def _holes(key: str) -> int:
     return n
 
 
+def _two_line_value(label: str, value: str) -> str | None:
+    try:
+        parts = two_line_parts(f"{label}{TWO_LINE_SEP}{value}")
+    except ValueError:
+        return None
+    return parts[1] if parts is not None else None
+
+
+def seed_value_lines(text: str, quotes: Sequence[str]) -> list[str]:
+    """Seeds as the locator reads them: a two-line metric seeds its value line, as
+    claim_seed_reads does with a plan pattern (the label prints no value). A quote
+    "label\\nvalue" -> its value line; a label-only print whose every occurrence in `text` is
+    followed, on the next source line, by a bare value print -> those value line(s). Any other
+    quote is kept as is (a label without its value line still fails to locate: whole file)."""
+    lines = [ln.strip() for ln in text.splitlines()]
+    out: list[str] = []
+    for q in quotes:
+        s = q.strip()
+        if TWO_LINE_SEP in s:
+            label, _, value = s.partition(TWO_LINE_SEP)
+            v = _two_line_value(label, value)
+            out.append(v if v is not None else q)
+            continue
+        at = [i for i, ln in enumerate(lines) if ln == s]
+        values = [_two_line_value(s, lines[i + 1]) if i + 1 < len(lines) else None for i in at]
+        if values and all(v is not None for v in values):
+            out += [v for v in values if v is not None]
+        else:
+            out.append(q)
+    return list(dict.fromkeys(out))
+
+
 def claim_seed_reads(
     results: Sequence[Mapping[str, object]], pattern: str
 ) -> tuple[tuple[str, int | None, SeedRead], ...]:
@@ -949,11 +989,12 @@ def build_manifest(
         roles.pop(p, None)
     for p in sorted(seeds):
         text = read(p)
-        texts = tuple(dict.fromkeys(q.strip() for q in seeds[p]))
+        quotes = seed_value_lines(text, seeds[p]) if text is not None else seeds[p]
+        texts = tuple(dict.fromkeys(q.strip() for q in quotes))
         reads = {t: r for t, r in ((seed_reads or {}).get(p) or {}).items() if t in texts}
         found = (
             (force_whole or {}).get(p)
-            or (locate_region(p, text, seeds[p], read, repo_files, reads) if text is not None
+            or (locate_region(p, text, quotes, read, repo_files, reads) if text is not None
                 else "file not readable")
         )  # fmt: skip
         why_whole = read_fallbacks(text, reads) if reads and text is not None else ()

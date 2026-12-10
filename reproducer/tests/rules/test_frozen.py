@@ -567,3 +567,102 @@ def test_a_new_call_on_a_read_value_changes_the_region() -> None:
         )
     )
     assert imported.ast_sha256 == before.ast_sha256  # a call on an imported module
+
+
+# random_erasing shape (rules-only baseline): no plan regex yet; subtask C cites the metric
+# scanner's lines as they are, including the label half of a two-line metric
+RE_CIFAR = """import argparse
+
+import torch
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--epochs", type=int, default=2)
+args = parser.parse_args()
+
+best_acc = 0  # best test accuracy
+
+
+def main():
+    global best_acc
+    testloader = torch.utils.data.DataLoader(torch.zeros(4), batch_size=2)
+    trainloader = torch.utils.data.DataLoader(torch.zeros(4), batch_size=2)
+    model = torch.nn.Linear(2, 2)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    for epoch in range(args.epochs):
+        train_loss = train(trainloader, model, optimizer)
+        test_loss, test_acc = test(testloader, model)
+        print(' Test Loss:  %.8f, Test Acc:  %.2f' % (test_loss, test_acc))
+        best_acc = max(test_acc, best_acc)
+    print('Best acc:')
+    print(best_acc)
+
+
+def train(trainloader, model, optimizer):
+    for inputs, targets in trainloader:
+        inputs, targets = inputs.cuda(), targets.cuda(async=True)
+        loss = model(inputs).sum()
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+    return loss.item()
+
+
+def test(testloader, model):
+    correct = 0
+    for inputs, targets in testloader:
+        correct += (model(inputs).argmax(1) == targets).sum().item()
+    return 0.0, 100.0 * correct / len(testloader.dataset)
+
+
+if __name__ == '__main__':
+    main()
+"""
+RE_LABEL_LINE = RE_CIFAR.splitlines().index("    print('Best acc:')") + 1
+RE_SCANNER = ("print(' Test Loss:  %.8f, Test Acc:  %.2f' % (test_loss, test_acc))",
+              "print('Best acc:')", "print(best_acc)")  # fmt: skip
+
+
+def test_scanner_seeds_with_a_two_line_metric_locate_the_region_and_allow_the_async_fix() -> None:
+    from reproducer.rules.frozen import seed_value_lines
+
+    files = {"cifar.py": RE_CIFAR}
+    # the label line alone prints no value: the locator cannot seed from it
+    label_only = locate_region("cifar.py", RE_CIFAR, list(RE_SCANNER), files.get, set(files))
+    assert label_only == f"line {RE_LABEL_LINE}: the printed value cannot be read"
+    # ... so it seeds its value line, as claim_seed_reads does with a plan pattern
+    assert seed_value_lines(RE_CIFAR, RE_SCANNER) == [RE_SCANNER[0], "print(best_acc)"]
+    assert seed_value_lines(RE_CIFAR, ["print('Best acc:')\nprint(best_acc)"]) == [
+        "print(best_acc)"]  # fmt: skip
+    built = build_manifest(train_scripts=["cifar.py"], eval_scripts=[],
+                           metric_outputs=[("cifar.py", q) for q in RE_SCANNER],
+                           repo_files=set(files), read=files.get,
+                           sha=lambda p: _sha(files[p]) if p in files else None)  # fmt: skip
+    assert built.unlocated == {} and built.manifest.frozen_paths() == frozenset()
+    (region,) = built.manifest.regions
+    assert region.seed_lines == (RE_SCANNER[0], "print(best_acc)")
+    assert "test" in region.functions
+    # the async= line is training code: the rule patch is allowed, no human needed
+    n = (
+        RE_CIFAR.splitlines().index(
+            "        inputs, targets = inputs.cuda(), targets.cuda(async=True)"
+        )
+        + 1
+    )
+    assert not any(a <= n <= z for a, z in region.ranges)
+    after = RE_CIFAR.replace("async=True", "non_blocking=True")
+    chk = check_file_patch(built.manifest, "cifar.py", RE_CIFAR, after, [(n, n)], "rule",
+                           files.get, set(files))  # fmt: skip
+    assert chk.verdict == "allowed", chk.detail
+
+
+def test_a_label_without_its_value_line_still_freezes_the_whole_file() -> None:
+    """Not weakened: a label-only seed with no bare value print after it stays unlocated."""
+    text = RE_CIFAR.replace("    print(best_acc)\n", "    print(best_acc, 'done')\n")
+    files = {"cifar.py": text}
+    built = build_manifest(train_scripts=["cifar.py"], eval_scripts=[],
+                           metric_outputs=[("cifar.py", q) for q in RE_SCANNER[:2]],
+                           repo_files=set(files), read=files.get,
+                           sha=lambda p: _sha(files[p]) if p in files else None)  # fmt: skip
+    assert built.unlocated == {
+        "cifar.py": f"line {RE_LABEL_LINE}: the printed value cannot be read"}  # fmt: skip
+    assert built.manifest.unlocated() == ("cifar.py",)

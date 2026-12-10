@@ -5,6 +5,7 @@ Setup graph (build_setup_graph): the configure graph, then
   route_smoke (routing.decide_smoke, table-driven):
     passed -> END (ready); infra -> END (infra); unfixable / any cap -> END (capped)
     known  -> apply_known_fix -> route_fix: add_package -> env (rebuild) | else -> smoke
+              | END (a rule patch stopped the loop: awaiting_approval / needs_human_unattended)
     critic -> critic -> route_critic: patched -> smoke | else -> END (capped)
   env -> route_env: data (first time) | smoke (rebuild after add_package) | END (failed)
 Counters (known_fixes_used <= MAX_KNOWN_FIXES, critic_attempts <= MAX_CRITIC_ATTEMPTS) bound
@@ -294,7 +295,7 @@ def build_setup_graph(deps: SetupDeps, checkpointer: Any = None) -> Any:
     _route(graph, "env", route_env, ["data", "smoke", END])
     _route(graph, "data", route_data, ["smoke", END])
     _route(graph, "smoke", route_smoke, ["apply_known_fix", "critic", "plan", END])
-    _route(graph, "apply_known_fix", route_fix, ["env", "smoke"])
+    _route(graph, "apply_known_fix", route_fix, ["env", "smoke", END])
     _route(graph, "critic", route_critic, ["smoke", END])
     _route(graph, "plan", route_plan, [WORKER_NODE, END])
     graph.add_edge(WORKER_NODE, "join")  # fan-in: join runs once after all workers

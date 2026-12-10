@@ -181,6 +181,9 @@ class SetupState(ConfigureState, total=False):
     # +1 per critic attempt (applied, rejected in code, denied, auto-rejected, failed); the
     # cap's authority (stored evidence is the audit trail). Seeded from the store only when a
     # fresh invocation has no state
+    critic_counted: list[str]  # approval_request ids already counted when they went to approval
+    # (awaiting_approval): their stored decision, read back on a resumed thread, is not a new
+    # attempt (counted once); a new invocation starts empty
     # resume (full pipeline only): stages taken from the store instead of re-run
     resumed: list[str]  # "subtasks" (stored A/B/C output), "smoke" (a passed smoke with the
     # current smoke input digest)

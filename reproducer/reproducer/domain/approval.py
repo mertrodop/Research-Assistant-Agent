@@ -401,6 +401,8 @@ def requires_human(content: Mapping[str, Any], gpu_hours: float = DEFAULT_GPU_HO
     if action != "critic_patch":
         return None
     d = content.get("detail") or {}
+    if d.get("origin") == "revert":
+        return "the patch reverts a human-approved patch"
     if (d.get(EVAL_KEY) or {}).get("files"):
         return "the patch touches evaluation code"
     if (d.get(SHARED_KEY) or {}).get("files"):

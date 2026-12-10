@@ -38,6 +38,13 @@ EvidenceKind = Literal[
     "known_fix",  # a zero-token rule fix (authority rule, derived; links: the smoke evidence)
     "critic_revert",  # a critic patch that left the error signature unchanged, dropped from
     # the patch stack (authority rule, derived; links: the critic_patch + the new smoke)
+    "critic_revert_ignored",  # a critic_revert of a human-approved patch, ignored (a rule
+    # never reverts an approved patch; graph/nodes/critic.resume_approved): authority rule,
+    # derived; content {patch_id, request_id, reason}; links: the critic_revert + the request
+    "approved_patch_not_applicable",  # a human-approved critic patch that does not apply on
+    # top of the current stack at resume (critic.resume_approved): left out, the run goes on.
+    # Authority rule, derived; content {request_id, patch_id, file, reason, stack}; links:
+    # the request
     "loop_detected",  # the failure after a critic patch has the signature of the failure it
     # was meant to fix: the smoke loop stops (repeated_failure). Authority rule, derived;
     # content {stop_reason, patch_id, file, previous_signature, signature}; links: the

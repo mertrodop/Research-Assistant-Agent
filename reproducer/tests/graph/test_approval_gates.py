@@ -215,7 +215,8 @@ def test_critic_patch_pending_keeps_patch_off_the_stack_then_approve_applies(
     final = run_setup(out, spec, fakes)
     assert final_setup_status(final) == "awaiting_approval"
     assert final["stop_reason"] == "awaiting_approval" and awaiting_approval(final)
-    assert final["critic_state"].stack == () and final.get("critic_attempts", 0) == 0
+    # the patch waiting for the human is an attempt (D11 / D28: every critic attempt counts)
+    assert final["critic_state"].stack == () and final["critic_attempts"] == 1
     assert _kinds(out).count("critic_patch") == 0  # not stored, not applied
     (req,) = _requests(out)
     assert req.content["action"] == "critic_patch" and req.content["subject"] == "train.py"
@@ -231,7 +232,10 @@ def test_critic_patch_pending_keeps_patch_off_the_stack_then_approve_applies(
     after = _gated()
     final = run_setup(out, spec, after)
     assert final_setup_status(final) == "ready" and after.critic_prompts == []  # stored patch
-    assert len(final["critic_state"].stack) == 1 and final["critic_attempts"] == 1
+    # the approved patch goes on the stack before the smoke run (resume): the first run
+    # passes, the critic is never called in this invocation
+    assert [s.signal for s in final["smoke_log"]] == ["passed_exit0"]
+    assert len(final["critic_state"].stack) == 1 and final.get("critic_attempts", 0) == 0
     assert _kinds(out).count("critic_patch") == 1 and len(_requests(out)) == 1
 
 
@@ -246,7 +250,9 @@ def test_critic_patch_rejected_is_a_failed_attempt_and_the_note_reaches_the_crit
     assert final_setup_status(final) == "awaiting_approval"  # a new patch for the human
     assert len(fakes.critic_prompts) == 1
     assert "human rejected this patch: do not hide the bug, use .item()" in fakes.critic_prompts[0]
-    assert final["critic_attempts"] == 1  # the rejection counts
+    # the rejection counts (a new invocation: the earlier attempt is one of this one) and
+    # so does the new patch waiting for the human
+    assert final["critic_attempts"] == 2
     rejected = [e for e in RunStore(out).load_evidence().values()
                 if e.kind == "critic_patch" and e.content.get("rejected_by_human")]  # fmt: skip
     assert len(rejected) == 1 and rejected[0].content["ok"] is False
@@ -265,7 +271,7 @@ def test_critic_rejections_count_per_invocation(setup_fixture: tuple[Path, Path]
         # a new invocation starts at 0: the stored rejection is one attempt of THIS
         # invocation (asked again with the note), the earlier ones are audit only
         assert final_setup_status(final) == "awaiting_approval"
-        assert final["critic_attempts"] == 1
+        assert final["critic_attempts"] == 2  # the stored rejection + the new pending patch
     assert prompts == MAX_CRITIC_ATTEMPTS  # one new patch for the human per invocation
     ev = RunStore(out).load_evidence()
     assert sum(1 for e in ev.values() if e.kind == "critic_patch"
@@ -290,7 +296,8 @@ def test_new_invocation_on_a_store_with_3_prior_attempts_starts_at_0_and_logs_th
     fakes, logs = _gated(), []
     deps = {**fakes.deps(RunStore(out)), "log": logs.append}
     final = _graph_run(out, spec, fakes, graph=build_setup_graph(deps))  # type: ignore[arg-type]
-    assert final["critic_attempts"] == 1 and len(fakes.critic_prompts) == 1  # started at 0
+    # started at 0: the stored rejection + the new pending patch
+    assert final["critic_attempts"] == 2 and len(fakes.critic_prompts) == 1
     assert any("3 attempt(s) by earlier invocations" in m and "starts at 0/" in m
                for m in logs), logs  # fmt: skip
     # the earlier attempts stay in the evidence (audit)
@@ -375,8 +382,9 @@ def test_critic_counter_survives_a_resumed_run_on_the_same_thread(
 ) -> None:
     """Human rejections, each followed by a resumed run on the same checkpoint thread: the
     counter is kept in the checkpoint (the store keeps one rejection record, the fold counts
-    nothing). After the 2nd rejection the deduplicated store shows the critic the same
-    rejected request again: each ask is an attempt, so that resume reaches the cap."""
+    nothing). A patch counts once, when it goes to approval. After the 2nd rejection the
+    deduplicated store shows the critic the same rejected request again: each ask is an
+    attempt, so that resume reaches the cap."""
     from langgraph.checkpoint.memory import InMemorySaver
 
     from reproducer.graph.build import build_setup_graph
@@ -387,7 +395,7 @@ def test_critic_counter_survives_a_resumed_run_on_the_same_thread(
     graph = build_setup_graph(fakes.deps(_DedupStore(out)), checkpointer=InMemorySaver())  # type: ignore[arg-type]
     thread = {"configurable": {"thread_id": "repro-1"}}
     final = _graph_run(out, spec, fakes, graph, thread)
-    assert final["stop_reason"] == "awaiting_approval" and final.get("critic_attempts", 0) == 0
+    assert final["stop_reason"] == "awaiting_approval" and final["critic_attempts"] == 1
     seen = []
     for i in range(MAX_CRITIC_ATTEMPTS):
         if final.get("stop_reason") != "awaiting_approval":
@@ -395,7 +403,9 @@ def test_critic_counter_survives_a_resumed_run_on_the_same_thread(
         _decide(out, "rejected", f"no {i}")
         final = _graph_run(out, spec, fakes, graph, thread)
         seen.append(final["critic_attempts"])
-    assert seen == [1, MAX_CRITIC_ATTEMPTS]  # carried over from the checkpoint, never reset
+    # carried over from the checkpoint, never reset; patch 1 counted once (when it went to
+    # approval: its rejection read back on resume is the same attempt), patch 2 -> 2
+    assert seen == [2, MAX_CRITIC_ATTEMPTS]
     rejected = [e for e in RunStore(out).load_evidence().values()
                 if e.kind == "critic_patch" and not e.content.get("ok")]  # fmt: skip
     assert len(rejected) == 1
@@ -889,4 +899,5 @@ def test_cli_smoke_on_a_store_with_3_prior_attempts_starts_at_0_and_logs_them(
     # stored, undecided request) instead of stopping max_critic: the counter started at 0
     assert "max_critic" not in text and "critic:         awaiting_approval" in text
     assert "stop:           awaiting_approval" in text
-    assert f"0/{MAX_CRITIC_ATTEMPTS} attempt(s) this invocation (3 in the store)" in text
+    # the undecided request read again is this invocation's one attempt
+    assert f"1/{MAX_CRITIC_ATTEMPTS} attempt(s) this invocation (3 in the store)" in text
