@@ -121,6 +121,16 @@ EvidenceKind = Literal[
     # Also, when the claim manifest is
     # built (authority rule, derived; no run): content {reason: smoke_patch_in_claim_region,
     # patch_id, file, lines, detail, claim_ids}; links: the claim manifest
+    "resume_support",  # the entrypoint's resume mechanism (rule, derived; resume_scan.py):
+    # supports_resume, flag + form (store_true | path), checkpoint pattern + kind last | best;
+    # links: run_plan + the '#parsed' argparse evidence
+    "run_resumed",  # an interrupted run continued from its checkpoint (execution, observed):
+    # {run_id, segment, from_checkpoint, checkpoint_kind, epoch, override{source repo, reason
+    # resume}}; links: resume_support + the earlier segments' run_results
+    "run_restarted",  # an interrupted run NOT resumed: fresh run (rule, derived): {run_id,
+    # reason no_resume_flag | no_checkpoint_found | eval_integrity_fail, detail}
+    "run_interrupted",  # Ctrl-C / SIGTERM during a full run (execution, observed): {run_id,
+    # signal, last_epoch_seen, workdir_kept}
 ]
 Confidence = Literal["observed", "derived", "inferred"]
 # "rule": a deterministic code decision (env plan, known fix). Like "llm", it never resolves

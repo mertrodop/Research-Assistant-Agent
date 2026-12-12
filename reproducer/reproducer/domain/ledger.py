@@ -158,6 +158,8 @@ def make_run_evidence(
     artifacts_not_copied: Sequence[Mapping[str, Any]] = (),
     shared_files_patched: Sequence[str] = (),
     eval_code_patched: Sequence[str] = (),
+    timed_out: bool = False,
+    resume_keys: Mapping[str, Any] | None = None,
 ) -> Evidence:
     """run_result evidence. Non-finite metrics become None and mark the run diverged
     (informational only; the ledger decides completion from the claimed metric). Evidence
@@ -170,6 +172,9 @@ def make_run_evidence(
     train/eval files the run's patch stack edits, rules/frozen.py) adds that key only when
     non-empty: such a run is never spec-faithful in the ledger. `eval_code_patched` (frozen
     eval files / eval-region files a human-approved patch on the stack edits) likewise.
+    `timed_out` adds "timed_out": true (a resumable run) only when set. `resume_keys` (a
+    segment of a resumed run, resume_segment_keys) adds resumed_from / resume / segments /
+    run_total.
 
     Raises ValueError if spec_faithful=True while assumptions were used.
     """
@@ -201,6 +206,9 @@ def make_run_evidence(
         content["shared_files_patched"] = sorted(shared_files_patched)
     if eval_code_patched:
         content["eval_code_patched"] = sorted(eval_code_patched)
+    if timed_out:
+        content["timed_out"] = True
+    content.update(_resume_content(resume_keys))
     return make_evidence(
         kind="run_result",
         source=source,
@@ -213,6 +221,24 @@ def make_run_evidence(
 
 
 RUN_ABORTED = "aborted"
+RESUME_KEYS = ("resumed_from", "resume", "segments", "run_total")
+
+
+def _resume_content(keys: Mapping[str, Any] | None) -> dict[str, Any]:
+    if not keys:
+        return {}
+    extra = sorted(set(keys) - set(RESUME_KEYS))
+    if extra or not keys.get("resumed_from"):
+        raise ValueError(
+            f"resume keys need resumed_from and only {RESUME_KEYS}, got {sorted(keys)}"
+        )
+    return {k: keys[k] for k in RESUME_KEYS if k in keys}
+
+
+def is_resumed_segment(content: Mapping[str, Any]) -> bool:
+    """A run_result of a later segment of a resumed run (resumed_from = the previous segment's
+    run_result): part of the same attempt, never a new one (breaker, ledger attempts)."""
+    return bool(content.get("resumed_from"))
 
 
 def make_aborted_run_evidence(
@@ -227,10 +253,12 @@ def make_aborted_run_evidence(
     assumption_evidence_ids: tuple[str, ...],
     source: str,
     links: tuple[str, ...] = (),
+    resume_keys: Mapping[str, Any] | None = None,
 ) -> Evidence:
     """run_result evidence for a full run that was interrupted (Ctrl-C, an exception) before
     it produced a result: status "aborted", exit_code None, no metrics; never completed. The
-    GPU time used so far is recorded so it counts toward the paper GPU-hour cap."""
+    GPU time used so far is recorded so it counts toward the paper GPU-hour cap.
+    resume_keys: as make_run_evidence (an aborted segment of a resumed run)."""
     if spec_faithful and assumption_evidence_ids:
         raise ValueError("spec_faithful=True is incompatible with assumption_evidence_ids")
     duration = max(0.0, duration_s)
@@ -252,6 +280,7 @@ def make_aborted_run_evidence(
             "spec_faithful": spec_faithful,
             "assumptions_used": bool(assumption_evidence_ids),
             "diverged": False,
+            **_resume_content(resume_keys),
         },
         confidence="observed",
         authority="execution",
@@ -346,6 +375,7 @@ class _RunView(BaseModel):
     diverged: bool
     shared_files_patched: tuple[str, ...] = ()  # rules/frozen.py: caps the claim at inferred
     eval_code_patched: tuple[str, ...] = ()  # an approved eval-code patch: the same cap
+    resumed_from: str | None = None  # a later segment of a resumed run: at most inferred
 
 
 class _Run(_Frozen):
@@ -359,6 +389,10 @@ class _Run(_Frozen):
     @property
     def shared_patched(self) -> bool:
         return bool(self.view.shared_files_patched or self.view.eval_code_patched)
+
+    @property
+    def resumed(self) -> bool:
+        return self.view.resumed_from is not None
 
 
 def integrity_failed_runs(records: Sequence[Evidence]) -> frozenset[str]:
@@ -583,6 +617,10 @@ def compute_ledger(
     Frozen eval code: a run_result whose run_id an eval_integrity_fail names is ignored (not
     scored, not an attempt).
 
+    Resumed runs (is_resumed_segment): a later segment's run_result is scored but is not a
+    new attempt; a claim verified by one is at most inferred (the run restarted from a
+    checkpoint, evaluate: protocol reasons).
+
     Tolerance: the claim's pre-registered tolerance evidence; `tolerance` (the config) is only
     the fallback for a claim without one. The entry records which was used. A pre-registered
     DEFAULT tolerance (sigma None: the paper states no std) is a guessed bound, so a claim
@@ -631,7 +669,10 @@ def compute_ledger(
                 )
 
         def faithful(r: _Run) -> bool:  # a shared-file / eval-code patch: at most inferred
-            return (r.faithful or r.evidence_id in confirmed_runs) and not r.shared_patched
+            return ((r.faithful or r.evidence_id in confirmed_runs) and not r.shared_patched
+                    and not r.resumed)  # fmt: skip
+
+        attempts = [r for r in runs if not r.resumed]
 
         best = min(completed, key=lambda c: (c[1], c[0].evidence_id), default=None)
         passing = [c for c in completed if c[2]]
@@ -646,7 +687,7 @@ def compute_ledger(
             spec = faithful(chosen[0]) and protocol_ok and not tol_default
             fidelity = "spec_faithful" if spec else "inferred"
         elif (
-            len(runs) >= max_tries
+            len(attempts) >= max_tries
             and completed
             and all(faithful(c[0]) for c in completed)
             and protocol_ok
@@ -674,7 +715,7 @@ def compute_ledger(
             claim_id=cid,
             status=status,
             fidelity=fidelity,
-            attempts=len(runs),
+            attempts=len(attempts),
             best_run_evidence_id=best[0].evidence_id if best else None,
             best_abs_error=best[1] if best else None,
             open_unknowns=open_unknowns,

@@ -5,7 +5,9 @@ Pure domain: no file, network or subprocess IO (the env limits are read from a m
 
   trials per claim   run_result evidence of the claim: runs that finished (exit 0 or not) and
                      aborted runs (status "aborted": written only after the container
-                     started). setup_failed notes (the container never started) do not count.
+                     started). setup_failed notes (the container never started) do not count,
+                     nor does a later segment of a resumed run (ledger.is_resumed_segment:
+                     the same attempt continued from its checkpoint). Its GPU hours do.
   max per claim      REPRODUCER_MAX_TRIALS (default MAX_TRIALS_PER_CLAIM = 3)
   global             N = n_claims * max per claim; used = trials of those claims
   GPU hours          the paper cap minus the gpu_hours of every stored run_result
@@ -23,6 +25,7 @@ from collections.abc import Mapping, Sequence
 from pydantic import BaseModel, ConfigDict
 
 from reproducer.domain.evidence import Evidence
+from reproducer.domain.ledger import is_resumed_segment
 
 MAX_TRIALS_PER_CLAIM = 3  # default of REPRODUCER_MAX_TRIALS
 DEFAULT_TOKEN_BUDGET = 200_000  # default of REPRODUCER_TOKEN_BUDGET
@@ -121,7 +124,8 @@ def breaker_state(
     runs = [ev for ev in evidence.values() if ev.kind == "run_result"]
     per: dict[str, ClaimBudget] = {}
     for cid in claim_ids:
-        mine = [ev for ev in runs if ev.content.get("claim_id") == cid]
+        mine = [ev for ev in runs if ev.content.get("claim_id") == cid
+                and not is_resumed_segment(ev.content)]  # fmt: skip
         per[cid] = ClaimBudget(
             claim_id=cid,
             trials=len(mine),

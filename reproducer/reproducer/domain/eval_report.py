@@ -37,7 +37,7 @@ Trajectory per paper
                        (approval.decision_for: approved / rejected / pending)
   lessons              per lesson evidence: claim, trial, step, change kind, and what code did
                        with it (lesson_applied outcome, "-" if not applied)
-  trials               run_result evidence per claim
+  trials               run_result evidence per claim (a resumed segment is not a new trial)
   breaker trips        breaker_state over the store (GPU cap / token budget / max trials given)
   fallbacks            by reason: `fallback` evidence (one per graph invocation that took the
                        default fallback route) + critic ReAct fallbacks to single-shot
@@ -63,6 +63,7 @@ from reproducer.domain.breaker import breaker_state
 from reproducer.domain.contracts import ResultClaim
 from reproducer.domain.evaluate import ClaimEvaluation, evaluate_claims
 from reproducer.domain.evidence import Evidence
+from reproducer.domain.ledger import is_resumed_segment
 from reproducer.domain.metric_deps import TOUCH_KEY
 from reproducer.domain.metric_format import format_metric, metric_decimals
 from reproducer.domain.telemetry import LOCAL_BACKENDS, CallRecord
@@ -384,7 +385,8 @@ def trajectory(
     lessons.sort(key=lambda r: (r.claim_id, r.trial, r.step, r.change_kind, r.outcome))
 
     runs = _of(evs, "run_result")
-    trials = {cid: sum(1 for r in runs if r.content.get("claim_id") == cid) for cid in claim_ids}
+    trials = {cid: sum(1 for r in runs if r.content.get("claim_id") == cid
+                       and not is_resumed_segment(r.content)) for cid in claim_ids}  # fmt: skip
     used = sum(r.input_tokens + r.output_tokens for r in calls)
     breaker = breaker_state(claim_ids, evidence, gpu_h_cap=gpu_h_cap, token_budget=token_budget,
                             tokens_used=used, max_per_claim=max_trials)  # fmt: skip

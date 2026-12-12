@@ -4,7 +4,23 @@ Per current plan (orchestrator.load_current_plans; mapping order):
   0. run digest = smoke_input_digest(image tag, fix state, critic patch stack, full command):
      everything that determines the run's inputs. A plan whose run digest already has a
      COMPLETED run_result (exit 0 and the claim metric present and finite) is skipped; an
-     incomplete one (crashed / killed / no metric) is re-run from scratch (no resume).
+     incomplete one is resumed or re-run (0b).
+  0b. resume (graph/nodes/resume.py, domain/resume_scan.py): resume_support evidence (the
+     entrypoint's resume flag, checkpoint path pattern and kind last | best; links the
+     run_plan). When the claim's latest run with this run digest was killed / aborted / timed
+     out and the entrypoint supports resume and the checkpoint exists in that run's kept
+     working copy, the run continues in the SAME run dir and working copy with the repo's
+     resume flag added (override source repo, reason resume; never a code patch): the
+     integrity check of the kept copy runs first (a mismatch: the existing fail path, never
+     resumed), then run_resumed {run_id, from_checkpoint, epoch, checkpoint kind} is recorded.
+     Else a fresh run with run_restarted {reason: no_resume_flag | no_checkpoint_found |
+     eval_integrity_fail}. Accounting: every segment writes its own run_result (its own
+     duration / gpu_hours, so the paper sums count every segment once); a later segment
+     carries resumed_from (the previous segment's run_result), segments and run_total (the
+     summed duration / GPU hours of the run) and is not a new attempt (breaker, ledger). The
+     pre-flight estimate of a resumed segment covers the remaining epochs only; the per-run
+     cap applies to the earlier segments + the estimate. The metric is read from the
+     segments' logs in order.
   1. pre-flight: the smoke loop (graph/nodes/smoke.py) on the PLAN's rendered command with the
      budget overrides (the int epoch-count argument -> 1, smoke_plan.epoch_args; none ->
      a time-boxed smoke); failures go through the usual classify -> known fix /
@@ -45,8 +61,11 @@ Per current plan (orchestrator.load_current_plans; mapping order):
   4b. run_curve: for a run that exited 0, its curve summary (per-epoch CSV artifact, else the
      metric lines of the log) as run_curve evidence (graph/nodes/diagnose.py); for a crashed
      or diverged run with points, a partial one (content partial: true).
-  5. abort: if the full run is interrupted (Ctrl-C, an exception) before its run_result is
-     written, then in a finally block, and the interruption is re-raised afterwards:
+  5. abort: if the full run is interrupted (Ctrl-C, SIGTERM to the CLI, an exception) before
+     its run_result is written, then in a finally block, and the interruption is re-raised
+     afterwards (Ctrl-C / SIGTERM also record run_interrupted {run_id, last epoch seen}; the
+     working copy of a started run that was interrupted or timed out is kept for a resume,
+     every other one is deleted):
      - after the container was started (the runner was called): a run_result with status
        "aborted" (exit_code None, never completed) and the duration / gpu_hours so far. It
        is a run attempt and counts toward the paper cap.
@@ -68,9 +87,11 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -90,6 +111,7 @@ from reproducer.domain.env_rules import env_plan_to_evidence
 from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.ledger import make_aborted_run_evidence, make_run_evidence
 from reproducer.domain.metric_format import metric_decimals
+from reproducer.domain.resume_scan import last_epoch_seen
 from reproducer.domain.run_outputs import declared_output_dirs
 from reproducer.domain.run_plan import (
     convert,
@@ -110,6 +132,19 @@ from reproducer.graph.nodes.frozen import (
     workdir_mismatches,
 )
 from reproducer.graph.nodes.orchestrator import PlannedClaim, load_current_plans
+from reproducer.graph.nodes.resume import (
+    Restart,
+    Resume,
+    decide_resume,
+    latest_incomplete_run,
+    record_orphan_segment,
+    record_resume_support,
+    remaining_epochs,
+    run_interrupted_evidence,
+    run_restarted_evidence,
+    run_resumed_evidence,
+    write_meta,
+)
 from reproducer.graph.nodes.smoke import (
     Iteration,
     SmokeSetup,
@@ -236,13 +271,19 @@ def spent_gpu_hours(evidence: Iterable[Evidence]) -> float:
     return total
 
 
-def decide(smoke_passed: bool, estimate_h: float | None, caps: Caps) -> tuple[Decision, str]:
+def decide(
+    smoke_passed: bool, estimate_h: float | None, caps: Caps, prior_h: float = 0.0
+) -> tuple[Decision, str]:
+    """prior_h: GPU hours the earlier segments of a resumed run used (the per-run cap applies
+    to the run's total; they are already in caps.spent_h for the paper cap)."""
     if not smoke_passed:
         return "skip_smoke_failed", "pre-flight smoke did not pass"
     if estimate_h is None:
         return "skip_cap", "no GPU-hour estimate (no epoch argument or no smoke timing)"
-    if estimate_h > caps.run_h:
-        return "skip_cap", f"estimate {estimate_h:.2f} h > per-run cap {caps.run_h:g} h"
+    if prior_h + estimate_h > caps.run_h:
+        what = f"{prior_h:.2f} h spent + estimate {estimate_h:.2f} h" if prior_h else (
+            f"estimate {estimate_h:.2f} h")  # fmt: skip
+        return "skip_cap", f"{what} > per-run cap {caps.run_h:g} h"
     if estimate_h > caps.paper_left_h:
         return "skip_cap", (
             f"estimate {estimate_h:.2f} h > paper budget left {caps.paper_left_h:.2f} h "
@@ -447,6 +488,15 @@ def parsed_arguments(
     return []
 
 
+def parsed_evidence_id(
+    evidence: Mapping[str, Evidence], source: str, entrypoint: str
+) -> str | None:
+    """The id of the entrypoint's '#parsed' argparse evidence, if stored."""
+    loc = f"{entrypoint}#parsed"
+    return next((ev.evidence_id for ev in evidence.values()
+                 if ev.source == source and ev.locator == loc), None)  # fmt: skip
+
+
 def copy_artifacts(
     workdir: Path,
     dest: Path,
@@ -589,6 +639,7 @@ class RunJob:
     # changes prepare_workdir and the integrity check accept; they mark the run (inferred)
     approved_eval_diffs: tuple[str, ...] = ()
     eval_code_patched: tuple[str, ...] = ()  # the eval files those approved patches edit
+    resume: Resume | None = None  # continue this interrupted run (argv has the resume flag)
 
 
 @dataclass(frozen=True)
@@ -610,6 +661,54 @@ class RunReport:
         return next((k for k in self.result.metrics if not k.startswith("raw:")), "")
 
 
+class Terminated(KeyboardInterrupt):
+    """SIGTERM to the CLI during a full run: handled like Ctrl-C."""
+
+
+@contextmanager
+def _sigterm_as_interrupt() -> Iterator[None]:
+    """SIGTERM raises Terminated while the container runs (main thread only: elsewhere a
+    handler cannot be installed)."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def handler(signum: int, frame: object) -> None:
+        raise Terminated("SIGTERM")
+
+    prev = signal.signal(signal.SIGTERM, handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, prev if prev is not None else signal.SIG_DFL)
+
+
+def resume_keys(job: RunJob, resumed_id: str | None, duration_s: float) -> dict[str, Any] | None:
+    """The run_result keys of a later segment (ledger.RESUME_KEYS); None for a first one."""
+    rs = job.resume
+    if rs is None:
+        return None
+    gpu = duration_s / 3600.0
+    return {
+        "resumed_from": rs.prior_ids[-1] if rs.prior_ids else resumed_id,
+        "resume": {
+            "checkpoint": rs.checkpoint,
+            "kind": rs.kind,
+            "epoch": rs.epoch,
+            "epoch_source": rs.epoch_source,
+            "flag": rs.flag,
+            "segment": rs.segment,
+            "run_resumed_id": resumed_id,
+        },  # fmt: skip
+        "segments": list(rs.prior_ids),
+        "run_total": {
+            "duration": round(rs.prior_duration_s + max(0.0, duration_s), 1),
+            "gpu_hours": round(rs.prior_gpu_h + max(0.0, gpu), 4),
+            "segments": len(rs.prior_ids) + 1,
+        },  # fmt: skip
+    }
+
+
 def execute_job(
     job: RunJob,
     out: Path,
@@ -622,34 +721,59 @@ def execute_job(
     image_exists: Callable[[str], bool] | None = None,
 ) -> RunReport:
     """Run the job in the sandbox, keep artifacts, write run_result evidence. If anything
-    (Ctrl-C included) interrupts it before that evidence is written: once the container was
-    started an aborted run_result, before that a setup_failed note; then it is re-raised.
+    (Ctrl-C / SIGTERM included) interrupts it before that evidence is written: once the
+    container was started an aborted run_result (+ run_interrupted for Ctrl-C / SIGTERM),
+    before that a setup_failed note; then it is re-raised. The working copy of a started run
+    that was interrupted or timed out is kept (a later invocation may resume it); otherwise
+    it is deleted. job.resume: continue that run in its run dir and kept working copy (no
+    fresh copy; the integrity check runs on it, then run_resumed is recorded).
     image_exists (optional): checked before the container starts (RunSetupError if not)."""
-    run_dir = new_run_dir(out / "runs", f"run-{job.claim_id}")
+    rs = job.resume
+    if rs is None:
+        run_dir = new_run_dir(out / "runs", f"run-{job.claim_id}")
+        log_path, segment, name = run_dir / "run.log", 1, f"reproducer-{run_dir.name}"
+    else:
+        run_dir, segment = rs.run_dir, rs.segment
+        log_path, name = run_dir / rs.log_name, f"reproducer-{run_dir.name}-r{segment - 1}"
     work = run_dir / "work"
-    log_path = run_dir / "run.log"
     artifacts: list[str] = []
     not_copied: list[dict[str, Any]] = []
     res: RunResult | None = None
     written = False
     started = False  # the runner (container) was called
+    keep_work = False
+    resumed_id: str | None = None
     stage: SetupStage = "prepare_workdir"
     error: BaseException | None = None
     start = 0.0  # set when the container starts
     try:
         try:
-            prepare_workdir(job.clone_dir, job.patches, work, job.prep_dirs,
-                            job.manifest.frozen_paths() if job.manifest else (),
-                            job.approved_eval_diffs)  # fmt: skip
+            if rs is None:
+                prepare_workdir(job.clone_dir, job.patches, work, job.prep_dirs,
+                                job.manifest.frozen_paths() if job.manifest else (),
+                                job.approved_eval_diffs)  # fmt: skip
+            elif not work.is_dir():
+                raise RunSetupError(f"working copy of {run_dir.name} is gone; cannot resume")
             stage = "integrity_check"
             if job.manifest is not None:
                 _check_integrity(job, store, work, run_dir.name, progress)
             stage = "image_check"
             if image_exists is not None and not image_exists(job.image):
                 raise RunSetupError(f"image {job.image} not found")
+            if rs is not None:
+                ev_r = run_resumed_evidence(rs, claim_id=job.claim_id, digest=job.run_digest,
+                                            argv=job.argv, source=job.source,
+                                            links=job.links)  # fmt: skip
+                store.append_evidence(ev_r)
+                resumed_id = ev_r.evidence_id
+                at = f"epoch {rs.epoch}" if rs.epoch is not None else "epoch unknown"
+                progress(f"[{job.claim_id}] resuming {run_dir.name} from {rs.checkpoint} "
+                         f"({at}, kind {rs.kind}); run_resumed {resumed_id[:12]}")  # fmt: skip
+            write_meta(run_dir, claim_id=job.claim_id, run_digest=job.run_digest,
+                       log_name=log_path.name, segment=segment, argv=job.argv)  # fmt: skip
             with _Progress(log_path, job.metric.pattern, job.planned_epochs,
                            lambda s: progress(f"[{job.claim_id}] {s}"),
-                           progress_every_s):  # fmt: skip
+                           progress_every_s), _sigterm_as_interrupt():  # fmt: skip
                 start = time.monotonic()
                 started = True
                 res = runner(
@@ -662,19 +786,21 @@ def execute_job(
                     timeout_s=job.timeout_s,
                     mem=job.mem,
                     log_path=log_path,
-                    name=f"reproducer-{run_dir.name}",
+                    name=name,
                     **({"tty": True} if job.tty else {}),
                 )
+            keep_work = res.timed_out  # resumable
             artifacts = copy_artifacts(
                 work, run_dir / "artifacts", (*job.prep_dirs, *job.output_dirs),
                 no_checkpoints=no_checkpoints, not_copied=not_copied,
             )  # fmt: skip
+        except BaseException:
+            keep_work = started  # interrupted / aborted after the start: resumable
+            raise
         finally:
-            shutil.rmtree(work, ignore_errors=True)
-        try:
-            text = log_path.read_text(errors="replace")
-        except OSError:
-            text = ""
+            if not keep_work:
+                shutil.rmtree(work, ignore_errors=True)
+        text = _segments_text(rs, log_path)
         result, reading = experiment_result(
             claim_id=job.claim_id,
             run_id=run_dir.name,
@@ -691,11 +817,13 @@ def execute_job(
             spec_faithful=job.spec_faithful,
             assumption_evidence_ids=job.assumption_evidence_ids,
             source=job.source,
-            links=job.links,
+            links=(*((resumed_id,) if resumed_id else ()), *job.links),
             artifacts=[make_ref(out, run_dir / "artifacts" / a) for a in artifacts],
             artifacts_not_copied=not_copied,
             shared_files_patched=job.shared_files_patched,
             eval_code_patched=job.eval_code_patched,
+            timed_out=res.timed_out,
+            resume_keys=resume_keys(job, resumed_id, res.duration_s),
         )
         store.append_evidence(ev)
         written = True
@@ -706,13 +834,50 @@ def execute_job(
     finally:
         if not written and started:
             elapsed = res.duration_s if res is not None else time.monotonic() - start
-            _record_aborted(job, out, store, run_dir, log_path, elapsed, error, progress)
+            _record_aborted(job, out, store, run_dir, log_path, elapsed, error, progress,
+                            resume_keys(job, resumed_id, elapsed))  # fmt: skip
+            if isinstance(error, KeyboardInterrupt):
+                _record_interrupted(job, out, store, run_dir, log_path, segment, error,
+                                    progress)  # fmt: skip
         elif not written:
             _record_setup_failed(job, store, run_dir, stage, error, progress)
     return RunReport(
         result=result, reading=reading, evidence=ev, run_dir=run_dir,
         artifacts=tuple(artifacts), timed_out=res.timed_out, oom_killed=res.oom_killed,
     )  # fmt: skip
+
+
+def _segments_text(rs: Resume | None, log_path: Path) -> str:
+    """The run's log: the earlier segments' logs (a resumed run), then this one."""
+    parts = []
+    for p in (*(rs.prior_logs if rs else ()), log_path):
+        try:
+            parts.append(p.read_text(errors="replace"))
+        except OSError:
+            continue
+    return "".join(parts)
+
+
+def _record_interrupted(
+    job: RunJob, out: Path, store: RunStore, run_dir: Path, log_path: Path, segment: int,
+    error: BaseException, progress: Callable[[str], None],
+) -> None:  # fmt: skip
+    """run_interrupted for Ctrl-C / SIGTERM; a failure here is reported, never raised."""
+    sig = "SIGTERM" if isinstance(error, Terminated) else "SIGINT"
+    try:
+        epoch = last_epoch_seen(_segments_text(None, log_path))
+        ev = run_interrupted_evidence(
+            claim_id=job.claim_id, run_id=run_dir.name, segment=segment, signal=sig,
+            last_epoch=epoch, workdir_kept=(run_dir / "work").is_dir(),
+            log_ref=make_ref(out, log_path), digest=job.run_digest, source=job.source,
+            links=job.links,
+        )  # fmt: skip
+        store.append_evidence(ev)
+        progress(f"[{job.claim_id}] interrupted ({sig}) at epoch "
+                 f"{epoch if epoch is not None else '?'}; working copy kept in {run_dir}; "
+                 f"recorded run_interrupted {ev.evidence_id[:12]}")  # fmt: skip
+    except Exception as e:  # noqa: BLE001 - must not mask the interruption
+        progress(f"[{job.claim_id}] interrupted ({sig}); could not record it: {e}")
 
 
 def _check_integrity(
@@ -814,9 +979,10 @@ def _record_aborted(
     duration_s: float,
     error: BaseException | None,
     progress: Callable[[str], None],
+    keys: Mapping[str, Any] | None = None,
 ) -> None:
     """Write the aborted run_result; a failure here is reported, never raised (the original
-    interruption is what propagates)."""
+    interruption is what propagates). keys: resume_keys of a later segment."""
     reason = _reason(error)
     try:
         ev = make_aborted_run_evidence(
@@ -830,6 +996,7 @@ def _record_aborted(
             assumption_evidence_ids=job.assumption_evidence_ids,
             source=job.source,
             links=job.links,
+            resume_keys=keys,
         )
         store.append_evidence(ev)
         progress(f"[{job.claim_id}] aborted ({reason}); recorded run_result "
@@ -1070,21 +1237,45 @@ def run_claims(
             argv = full_argv(p.command, state)
             digest = run_digest(image=image, state=state, patches=patches, argv=argv)
 
+        # 0b. resume support + the claim's latest interrupted run (final digest)
+        evidence = store.load_evidence()
+        support, support_ev = record_resume_support(
+            store, repo_dir=setup.repo_dir, entrypoint=p.plan.entrypoint, spec=spec,
+            argv=argv, source=setup.source, plan_evidence_id=p.evidence.evidence_id,
+            parsed_evidence_id=parsed_evidence_id(evidence, setup.source, p.plan.entrypoint),
+        )  # fmt: skip
+        resume: Resume | None = None
+        restart: Restart | None = None
+        run_argv = argv
+        latest = latest_incomplete_run(out, evidence, cid, digest)
+        if latest is not None:
+            if latest.orphan:  # killed with the CLI: record the segment's GPU time first
+                latest = record_orphan_segment(out, store, latest, claim_id=cid, digest=digest,
+                                               source=setup.source,
+                                               links=(p.evidence.evidence_id,))  # fmt: skip
+            evidence = store.load_evidence()
+            got, run_argv = decide_resume(latest, evidence, support, support_ev, argv)
+            resume, restart = (got, None) if isinstance(got, Resume) else (None, got)
+
         # 2. estimate + caps
         evidence = store.load_evidence()
         epochs = planned_epochs([(a.flag, a.value) for a in p.plan.args], spec)
+        est_epochs = remaining_epochs(epochs, resume)  # a resumed segment: the rest only
+        prior_h = resume.prior_gpu_h if resume is not None else 0.0
         overhead = 0.0
         estimate: float | None = None
-        if passed and sec is not None and epochs is not None:
+        if passed and sec is not None and est_epochs is not None:
             overhead = eval_overhead_s(
-                sec_per_epoch=sec, smoke_duration_s=wall, timing_method=method, epochs=epochs
-            )
-            estimate = estimate_gpu_hours(sec, epochs, overhead)
+                sec_per_epoch=sec, smoke_duration_s=wall, timing_method=method,
+                epochs=est_epochs,
+            )  # fmt: skip
+            estimate = estimate_gpu_hours(sec, est_epochs, overhead)
         caps = caps_from_env(env, spent_gpu_hours(evidence.values()))
-        decision, reason = decide(passed, estimate, caps)
+        decision, reason = decide(passed, estimate, caps, prior_h)
         if not passed:
             reason += f" ({stop})"
-        timeout = run_timeout_s(estimate, caps.run_h) if estimate is not None else None
+        timeout = (run_timeout_s(estimate, max(0.0, caps.run_h - prior_h))
+                   if estimate is not None else None)  # fmt: skip
         pf_content = {
             "sec_per_epoch": sec,
             "timing_method": method,
@@ -1098,9 +1289,17 @@ def run_claims(
             "reason": reason,
             "smoke_reused": reused is not None,
         }
+        if resume is not None:
+            pf_content["resume"] = {
+                "run_id": resume.run_id, "checkpoint": resume.checkpoint, "kind": resume.kind,
+                "epoch": resume.epoch, "remaining_epochs": est_epochs,
+                "prior_gpu_h": round(prior_h, 4), "resume_support_id": support_ev.evidence_id,
+            }  # fmt: skip
+        elif restart is not None:
+            pf_content["restart"] = {"run_id": restart.run_id, "reason": restart.reason}
         pf_ev = preflight_evidence(
             p=p, source=setup.source, plan_digest=current.input_digest, digest=digest,
-            argv=argv, image=image, pf=pf_content, smoke_evidence_id=smoke_id,
+            argv=run_argv, image=image, pf=pf_content, smoke_evidence_id=smoke_id,
         )  # fmt: skip
         store.append_evidence(pf_ev)
         pf = Preflight(
@@ -1126,7 +1325,7 @@ def run_claims(
             critic_patches=len(cstate.stack),
             assumption_evidence_ids=a_ids,
         )
-        command = shlex.join(argv)
+        command = shlex.join(run_argv)
         done = completed_run(evidence.values(), digest, p.claim.metric)
         if done is not None:  # the smoke led to a state that already has a completed run
             out_runs.append(ClaimRun(cid, command, image, digest, "already_completed", pf,
@@ -1180,7 +1379,7 @@ def run_claims(
             source=setup.source,
             image=image,
             clone_dir=setup.repo_dir,
-            argv=argv,
+            argv=run_argv,
             patches=patches,
             prep_dirs=state.prep_dirs,
             tty=state.tty,
@@ -1208,7 +1407,16 @@ def run_claims(
             shared_files_patched=shared,
             approved_eval_diffs=eval_diffs,
             eval_code_patched=eval_files,
+            resume=resume,
         )
+        if restart is not None:
+            r_ev = run_restarted_evidence(
+                restart, claim_id=cid, digest=digest, source=setup.source,
+                links=(p.evidence.evidence_id, pf_ev.evidence_id),
+            )  # fmt: skip
+            store.append_evidence(r_ev)
+            log(f"  restart:      {restart.run_id} not resumed ({restart.reason}: "
+                f"{restart.detail}); fresh run, run_restarted {r_ev.evidence_id[:12]}")  # fmt: skip
         deps["unload"]()
         log(f"  running:      {command} (timeout {timeout / 3600:.2f} h)")
         report = execute_job(

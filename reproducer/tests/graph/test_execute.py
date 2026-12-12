@@ -482,8 +482,10 @@ def test_execute_job_abort_records_aborted_run_and_reraises(
     assert runs[0].links == ("a" * 64, "p" * 64, "q" * 64)
     assert spent_gpu_hours(store.load_evidence().values()) == 0.5  # counts toward the cap
     assert completed_run(store.load_evidence().values(), "D" * 64, "test_error") is None
-    assert not list((out / "runs").glob("*/work"))  # working copy still deleted
-    assert seen and "aborted" in seen[-1]
+    assert len(list((out / "runs").glob("*/work"))) == 1  # kept: a later invocation resumes
+    interrupted = [e for e in store.load_evidence().values() if e.kind == "run_interrupted"]
+    assert len(interrupted) == (1 if isinstance(exc, KeyboardInterrupt) else 0)
+    assert any("aborted" in s for s in seen)
 
 
 @pytest.mark.parametrize(

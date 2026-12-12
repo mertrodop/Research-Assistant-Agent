@@ -7,7 +7,10 @@ compute_ledger's; this module only adds the comparison numbers and the reasons.
 
 Fidelity reasons (inferred_reasons) are what makes a result inferred, including the protocol
 (fewer completed runs than the paper's num_runs) and tolerance_default (the pre-registered
-tolerance is the default bound, sigma None, because the paper states no std).
+tolerance is the default bound, sigma None, because the paper states no std). A run resumed
+from a checkpoint (a later segment, run_result resumed_from) gets the protocol reason
+"resumed from checkpoint (epoch k, kind last|best)", plus "resumed from best epoch, not last"
+for a best-only checkpoint: such a run is at most inferred.
 
 
 Unknowns resolved AFTER a run (e.g. a human answer) are compared with the value the run
@@ -287,6 +290,8 @@ def inferred_reasons(
         out.append(InferredReason(kind="protocol", text=f"{ours} vs paper mean of {nr[0]}",
                                   evidence_ids=(nr[1],)))  # fmt: skip
 
+    out += resumed_reasons(run)
+
     tol = stored_tolerance_evidence(evidence, claim)
     if tol is not None and is_default_tolerance(tol):
         out.append(InferredReason(kind="tolerance_default",
@@ -299,6 +304,25 @@ def inferred_reasons(
                                   text="run marked not spec-faithful; no recorded cause found",
                                   evidence_ids=(run.evidence_id,)))  # fmt: skip
     return tuple(out)
+
+
+def resumed_reasons(run: Evidence) -> list[InferredReason]:
+    """protocol reasons of a run continued from a checkpoint (run_result resumed_from)."""
+    if not run.content.get("resumed_from"):
+        return []
+    r = run.content.get("resume")
+    r = r if isinstance(r, Mapping) else {}
+    epoch = r.get("epoch")
+    kind = r.get("kind") or "unknown"
+    ids = tuple(str(i) for i in (r.get("run_resumed_id"), run.content["resumed_from"]) if i)
+    where = f"epoch {epoch}" if epoch is not None else "epoch unknown"
+    out = [InferredReason(kind="protocol",
+                          text=f"resumed from checkpoint ({where}, kind {kind})",
+                          evidence_ids=ids)]  # fmt: skip
+    if kind == "best":
+        out.append(InferredReason(kind="protocol", text="resumed from best epoch, not last",
+                                  evidence_ids=ids))  # fmt: skip
+    return out
 
 
 def run_confirmed(
@@ -515,7 +539,9 @@ def evaluate_claims(
             ) and protocol_faithful(len(completed), paper_num_runs(evidence))
             faithful = faithful and not is_default_tolerance(evidence[tol_id])
             faithful = faithful and not (
-                best.content.get("shared_files_patched") or best.content.get("eval_code_patched")
+                best.content.get("shared_files_patched")
+                or best.content.get("eval_code_patched")
+                or best.content.get("resumed_from")
             )
             run_fidelity = "spec_faithful" if faithful else "inferred"
         within = within_tolerance(ours, claim.value, tol) if ours is not None else None
