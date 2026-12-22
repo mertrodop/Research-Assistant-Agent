@@ -572,17 +572,69 @@ def triage_evidence(
     return [*found, *([out] if out is not None else [])]
 
 
-def stored_findings(records: Iterable[Evidence]) -> list[tuple[str, Finding]]:
+LIFT_NOTE_RE = re.compile(
+    r"^\s*(?P<path>[^\s:]+):(?P<line>\d+)\s+implements\s+(?P<method>\S.*?)\s*$"
+)
+LIFTABLE = frozenset({"repo_mismatch"})  # a missing metric / method keyword only
+LIFT_HUMAN_SOURCE = "human:cli"  # approval.HUMAN_SOURCE (no import: approval imports more)
+
+
+def parse_lift_note(note: str) -> tuple[str, int, str] | None:
+    """('<path>', line, '<method>') of a note '<path:line> implements <method>', else None."""
+    m = LIFT_NOTE_RE.match(note)
+    return None if m is None else (m["path"], int(m["line"]), m["method"])
+
+
+def lift_evidence(claim_id: str, finding_id: str, path: str, line: int, method: str,
+                  note: str) -> Evidence:  # fmt: skip
+    """The human_input of a lift (`answer <claim_id> --note "<path:line> implements <m>"`):
+    unknown 'repo_mismatch:<claim_id>', value '<path>:<line>' (the keys every human_input
+    reader uses), plus lift / claim_id / path / line / method; links the finding. It counts
+    only after the triage node checked the citation against the clone (triage_lift)."""
+    return make_evidence(
+        kind="human_input", source=LIFT_HUMAN_SOURCE, locator=f"lift:repo_mismatch:{claim_id}",
+        content={"unknown": f"repo_mismatch:{claim_id}", "value": f"{path}:{line}", "note": note,
+                 "lift": "repo_mismatch", "claim_id": claim_id, "path": path, "line": line,
+                 "method": method},
+        confidence="observed", authority="human", links=(finding_id,),
+    )  # fmt: skip
+
+
+def is_human_lift(ev: Evidence) -> bool:
+    """A lift written by a person through the CLI (never an automated answer)."""
+    return (ev.kind == "human_input" and ev.authority == "human"
+            and ev.source == LIFT_HUMAN_SOURCE and ev.content.get("lift") in LIFTABLE)  # fmt: skip
+
+
+def lifted_finding_ids(records: Iterable[Evidence]) -> frozenset[str]:
+    """Findings a valid triage_lift lifted: its human_input is a human lift, not retracted."""
+    recs = list(records)
+    by_id = {ev.evidence_id: ev for ev in recs}
+    gone = {str(ev.content.get("retracts")) for ev in recs if ev.kind == "answer_retracted"}
+    out = set()
+    for ev in recs:
+        if ev.kind != "triage_lift" or ev.content.get("valid") is not True:
+            continue
+        ans = by_id.get(str(ev.content.get("answer_id")))
+        if ans is not None and is_human_lift(ans) and ans.evidence_id not in gone:
+            out.add(str(ev.content.get("finding_id")))
+    return frozenset(out)
+
+
+def stored_findings(records: Iterable[Evidence], *, include_lifted: bool = False
+                    ) -> list[tuple[str, Finding]]:  # fmt: skip
     """(evidence id, finding) of the stored triage findings of the current spec (file order):
-    a finding stamped with another spec's digest stays in the log but no longer counts."""
+    a finding stamped with another spec's digest stays in the log but no longer counts, nor
+    does a repo_mismatch a human lifted (valid triage_lift), unless include_lifted."""
     recs = list(records)
     digest = current_spec_digest(recs)
+    lifted = frozenset() if include_lifted else lifted_finding_ids(recs)
     out = []
     for ev in recs:
         if ev.kind != "triage" or ev.locator == OUTCOME_LOCATOR:
             continue
         c = ev.content
-        if c.get("spec_digest") != digest:
+        if c.get("spec_digest") != digest or ev.evidence_id in lifted:
             continue
         out.append((ev.evidence_id, Finding(reason=c["reason"],
                                             claim_ids=tuple(c.get("claim_ids") or ()),

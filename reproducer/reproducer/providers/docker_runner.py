@@ -61,6 +61,12 @@ TMPFS_SIZE = "2g"
 SHM_SIZE = "2g"  # PyTorch DataLoader workers share tensors via /dev/shm (64 MB default)
 DOCKER_CMD_TIMEOUT_S = 60.0
 TTY_ENV = (("TERM", "xterm"), ("COLUMNS", "80"), ("LINES", "24"))  # with -t (known fix no_tty)
+# Hugging Face inside every untrusted container: offline (the host downloaded the pinned
+# assets; the cache's hub/ is mounted read-only at HF_HOME/hub), HF_HOME in the writable HOME
+# (datasets' processed cache). Never a token (HF_TOKEN stays on the host).
+HF_HOME_CONTAINER = CONTAINER_HOME + "/.cache/huggingface"
+HF_ENV = (("HF_HOME", HF_HOME_CONTAINER), ("HF_HUB_OFFLINE", "1"), ("HF_DATASETS_OFFLINE", "1"),
+          ("TRANSFORMERS_OFFLINE", "1"))  # fmt: skip
 STALL_GPU_MAX_PCT = 5.0  # "near zero" GPU utilization for the stall watchdog
 STALL_POLL_S = 5.0  # how often a watched run is checked
 GPU_SAMPLE_S = 30.0  # how often nvidia-smi is queried during a watched run
@@ -189,6 +195,7 @@ def run_args(
         f"HOME={CONTAINER_HOME}",
         "-e",
         "PYTHONUNBUFFERED=1",  # progress printed to stdout reaches the log before a timeout
+        *(a for k, v in HF_ENV for a in ("-e", f"{k}={v}")),
         "--cap-drop",
         "ALL",
         "--security-opt",

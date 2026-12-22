@@ -284,7 +284,8 @@ REPO_SRC = f"lab/pf@{SHA}"
 MITSU_SETUP = [_setup("unlearned_parameters", "second FF2 matrix")]
 
 
-def _configured_store(tmp_path: Path, repo_files: dict[str, str], packages: list[str]) -> Any:
+def _configured_store(tmp_path: Path, repo_files: dict[str, str], packages: list[str],
+                      list_files: bool = False) -> Any:  # fmt: skip
     """A configured store, by hand: paper records + the spec's outcome, an inventory, subtask
     A packages and subtask B entrypoints (the metric is FF; no control task)."""
     from reproducer.domain.evidence import canonical_json, make_evidence
@@ -312,7 +313,11 @@ def _configured_store(tmp_path: Path, repo_files: dict[str, str], packages: list
     digest = spec_digest(canonical_json(spec_json(spec)))
     outcome = ingest_outcome((), digest, "paper:p")
     assert outcome is not None
-    inv = RepoInventory(commit=SHA, files=(), readme=None, requirement_files=(),
+    from reproducer.domain.inventory import FileInfo
+
+    files = tuple(FileInfo(path=r, size=len(t), is_symlink=False)
+                  for r, t in repo_files.items()) if list_files else ()  # fmt: skip
+    inv = RepoInventory(commit=SHA, files=files, readme=None, requirement_files=(),
                         docker_files=(), config_files=(), notebooks=(),
                         python_files=tuple(repo_files), has_submodules=False)  # fmt: skip
     repo = [*inventory_to_evidence(inv, REPO_SRC, {}),
@@ -438,3 +443,103 @@ def test_quote_check_folds_ligatures_on_both_sides_only() -> None:
     # nothing else is relaxed: case, other letters, missing words and empty quotes still fail
     assert not q("Fidelity", "fidelity") and not q("fidelity x", "fidelity y")
     assert not q("fidelity", "fixdelity") and not q("", "fidelity")
+
+
+TASKS_PY = "def irrelevant_step(x):\n    return x  # IS control\n"
+
+
+def _lift(store: Any, note: str) -> int:
+    from reproducer import cli
+
+    return cli.main(["answer", "--out", str(store.root), "ff_is", "--note", note])
+
+
+def test_human_lift_of_repo_mismatch_with_a_valid_citation_unblocks(tmp_path: Path) -> None:
+    from reproducer.domain.triage import stored_claim_triage, stored_findings
+    from reproducer.graph.nodes.triage_node import triage_node
+
+    store = _configured_store(tmp_path, {"unlearn.py": "", "tasks.py": TASKS_PY}, ["torch"],
+                              list_files=True)  # fmt: skip
+    triage_node({"out_dir": str(store.root)}, {"store": store})  # no GPU: compute unknown
+    assert stored_claim_triage(store.load_evidence().values(), "ff_is")[0] == ("repo_mismatch",)
+    assert _lift(store, "tasks.py:1 implements Irrelevant Step") == 0
+    triage_node({"out_dir": str(store.root)}, {"store": store})
+    ev = store.load_evidence()
+    assert stored_claim_triage(ev.values(), "ff_is")[0] == ()  # unblocked
+    lift = next(e for e in ev.values() if e.kind == "triage_lift")
+    assert lift.content["valid"] is True and lift.content["commit"] == SHA
+    assert (lift.authority, lift.confidence) == ("rule", "derived")
+    # the finding stays in the log
+    kept = stored_findings(ev.values(), include_lifted=True)
+    assert any(f.reason == "repo_mismatch" for _, f in kept)
+    ans = ev[lift.content["answer_id"]]
+    assert ans.kind == "human_input" and ans.authority == "human"
+    assert ans.content["value"] == "tasks.py:1" and ans.content["method"] == "Irrelevant Step"
+
+
+@pytest.mark.parametrize("note", ["tasks.py:3 implements Irrelevant Step",  # past the end
+                                  "tasks.py:0 implements Irrelevant Step",
+                                  "missing.py:1 implements Irrelevant Step"])  # fmt: skip
+def test_human_lift_with_an_invalid_citation_stays_blocked(tmp_path: Path, note: str) -> None:
+    from reproducer.domain.triage import stored_claim_triage
+    from reproducer.graph.nodes.triage_node import triage_node
+
+    store = _configured_store(tmp_path, {"unlearn.py": "", "tasks.py": TASKS_PY}, ["torch"],
+                              list_files=True)  # fmt: skip
+    triage_node({"out_dir": str(store.root)}, {"store": store})
+    assert _lift(store, note) == 0
+    triage_node({"out_dir": str(store.root)}, {"store": store})
+    ev = store.load_evidence()
+    assert stored_claim_triage(ev.values(), "ff_is")[0] == ("repo_mismatch",)
+    lift = next(e for e in ev.values() if e.kind == "triage_lift")
+    assert lift.content["valid"] is False and lift.content["reason"]
+
+
+def test_a_file_on_disk_but_not_in_the_inventory_at_the_commit_does_not_lift(
+    tmp_path: Path,
+) -> None:
+    from reproducer.domain.triage import stored_claim_triage
+    from reproducer.graph.nodes.triage_node import triage_node
+
+    store = _configured_store(tmp_path, {"unlearn.py": ""}, ["torch"], list_files=True)
+    (store.root / "repo" / "tasks.py").write_text(TASKS_PY)  # written after the clone
+    triage_node({"out_dir": str(store.root)}, {"store": store})
+    assert _lift(store, "tasks.py:1 implements Irrelevant Step") == 0
+    triage_node({"out_dir": str(store.root)}, {"store": store})
+    assert stored_claim_triage(store.load_evidence().values(), "ff_is")[0] == ("repo_mismatch",)
+
+
+def test_automated_answers_cannot_lift(tmp_path: Path) -> None:
+    from reproducer.domain.evidence import make_evidence
+    from reproducer.domain.triage import lift_evidence, stored_claim_triage, stored_findings
+    from reproducer.graph.nodes.triage_node import triage_node
+
+    store = _configured_store(tmp_path, {"unlearn.py": "", "tasks.py": TASKS_PY}, ["torch"],
+                              list_files=True)  # fmt: skip
+    triage_node({"out_dir": str(store.root)}, {"store": store})
+    fid = next(i for i, f in stored_findings(store.load_evidence().values())
+               if f.reason == "repo_mismatch")  # fmt: skip
+    real = lift_evidence("ff_is", fid, "tasks.py", 1, "Irrelevant Step", "tasks.py:1 ...")
+    for source in ("agent:orchestrator", "llm:haiku"):  # same content, not from the CLI
+        store.append_evidence(make_evidence(kind="human_input", source=source,
+                                            locator=real.locator, content=dict(real.content),
+                                            confidence="observed", authority="human",
+                                            links=real.links))  # fmt: skip
+    triage_node({"out_dir": str(store.root)}, {"store": store})
+    ev = store.load_evidence()
+    assert not any(e.kind == "triage_lift" for e in ev.values())
+    assert stored_claim_triage(ev.values(), "ff_is")[0] == ("repo_mismatch",)
+
+
+def test_lift_needs_the_path_line_note_and_a_current_finding(tmp_path: Path) -> None:
+    from reproducer.domain.approval import HUMAN_SOURCE
+    from reproducer.domain.triage import LIFT_HUMAN_SOURCE, parse_lift_note
+    from reproducer.graph.nodes.triage_node import triage_node
+
+    assert LIFT_HUMAN_SOURCE == HUMAN_SOURCE
+    assert parse_lift_note("src/a.py:12 implements Word Shuffle") == ("src/a.py", 12,
+                                                                      "Word Shuffle")  # fmt: skip
+    assert parse_lift_note("it is in src/a.py") is None
+    store = _configured_store(tmp_path, {"unlearn.py": ""}, ["torch"], list_files=True)
+    triage_node({"out_dir": str(store.root)}, {"store": store})
+    assert _lift(store, "somewhere in the repo") == 1  # no path:line

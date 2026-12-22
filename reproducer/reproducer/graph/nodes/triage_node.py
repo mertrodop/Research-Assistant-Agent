@@ -9,6 +9,12 @@ Writes, per current spec (records stamped with its digest):
                       a compute_out_of_reach triage record
 When every claim is blocked the paper outcome becomes blocked and the graph ends here
 (setup_status triaged): nothing of the repo is built or run. No LLM call.
+
+A repo_mismatch a person lifted (`answer <claim_id> --note "<path:line> implements <m>"`) is
+re-checked here against the clone at its commit: the cited file must be a regular file of the
+inventory and the line within it. The verdict is a triage_lift record; a valid one makes the
+finding stop counting (it stays in the log). A lift that unblocks the last blocked claim of
+a blocked paper writes a runnable outcome (same spec digest, superseding the blocked one).
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ from reproducer.domain.ledger import (
     tolerance_evidence,
 )
 from reproducer.domain.triage import (
+    LIFTABLE,
     SEARCHED_KINDS,
     ComputeEstimate,
     api_findings,
@@ -36,6 +43,7 @@ from reproducer.domain.triage import (
     compute_inputs,
     current_spec_digest,
     finding_evidence,
+    is_human_lift,
     latest_outcome,
     ordered,
     outcome_evidence,
@@ -145,6 +153,67 @@ def post_configure_triage(
     return out
 
 
+def check_lifts(evidence: Mapping[str, Evidence], repo_dir: Path) -> list[Evidence]:
+    """triage_lift verdicts for the human lifts of current repo_mismatch findings: valid iff the
+    cited path is a regular (non-symlink) inventory file at the clone's commit, inside the
+    clone, and 1 <= line <= its line count. Automated answers are never considered."""
+    try:
+        _, inv, _ = repo_evidence(evidence)
+    except ValueError:
+        return []
+    recs = list(evidence.values())
+    current = {f.claim_ids[0]: fid for fid, f in stored_findings(recs, include_lifted=True)
+               if f.reason in LIFTABLE and f.claim_ids}  # fmt: skip
+    files = {f.path for f in inv.files if not f.is_symlink}
+    gone = {str(ev.content.get("retracts")) for ev in recs if ev.kind == "answer_retracted"}
+    root = repo_dir.resolve()
+    out = []
+    for ans in recs:
+        if not is_human_lift(ans) or ans.evidence_id in gone:
+            continue
+        c = ans.content
+        cid, path, line = str(c.get("claim_id")), str(c.get("path")), c.get("line")
+        fid = current.get(cid)
+        if fid is None or fid not in ans.links:
+            continue  # lifts another spec's finding: not this one
+        target = (root / path).resolve()
+        if path not in files:
+            ok, why = False, f"{path} is not a file of the repo at commit {inv.commit[:12]}"
+        elif root not in target.parents or not target.is_file():
+            ok, why = False, f"{path} is not a regular file in the clone"
+        else:
+            with open(target, "rb") as fh:
+                n = sum(1 for _ in fh)
+            ok = isinstance(line, int) and 1 <= line <= n
+            why = (f"{path}:{line} is within the file ({n} lines)" if ok
+                   else f"line {line} is out of range ({path} has {n} lines)")  # fmt: skip
+        out.append(make_evidence(
+            kind="triage_lift", source=ans.source, locator=f"lift:{cid}",
+            content={"claim_id": cid, "finding_id": fid, "answer_id": ans.evidence_id,
+                     "path": path, "line": line, "commit": inv.commit, "valid": ok,
+                     "reason": why, "method": c.get("method")},
+            confidence="derived", authority="rule", links=(fid, ans.evidence_id),
+        ))  # fmt: skip
+    return out
+
+
+def unblocked_outcome(evidence: Mapping[str, Evidence], source: str) -> Evidence | None:
+    """A runnable outcome when the latest outcome of the current spec says blocked but some
+    claim no longer is (a valid lift); None otherwise."""
+    records = list(evidence.values())
+    last = latest_outcome(records)
+    claims = paper_claims(evidence)
+    if last is None or last.content.get("outcome") != "blocked" or not claims:
+        return None
+    if all(stored_claim_triage(records, cid)[0] for cid in claims):
+        return None
+    lifts = [ev.evidence_id for ev in records
+             if ev.kind == "triage_lift" and ev.content.get("valid") is True]  # fmt: skip
+    return outcome_evidence("runnable", (), "a human lifted a triage finding (triage_lift)",
+                            source, current_spec_digest(records), lifts,
+                            last.evidence_id)  # fmt: skip
+
+
 def blocked_outcome(evidence: Mapping[str, Evidence], source: str) -> Evidence | None:
     """A paper outcome 'blocked' with every current reason, when every claim is blocked and the
     latest outcome does not already say so; None otherwise."""
@@ -185,9 +254,14 @@ def triage_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, 
     for ev in records:
         store.append_evidence(ev)
     evidence = store.load_evidence()
+    for ev in check_lifts(evidence, Path(state["out_dir"]) / "repo"):
+        store.append_evidence(ev)
+    evidence = store.load_evidence()
     source = repo_evidence(evidence)[0]
     claims, recs = paper_claims(evidence), list(evidence.values())
     if not claims or not all(stored_claim_triage(recs, cid)[0] for cid in claims):
+        if (up := unblocked_outcome(evidence, source)) is not None:
+            store.append_evidence(up)
         return {}  # some claim may still run: env / data / smoke go on
     outcome = blocked_outcome(evidence, source)
     if outcome is not None:

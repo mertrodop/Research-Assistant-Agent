@@ -8,6 +8,7 @@ version = "0.0.1"
 description = "Reproduce reported paper results from a GitHub repo."
 requires-python = ">=3.10"
 dependencies = [
+    "huggingface_hub>=0.36,<1",  # host-side HF downloads (providers/hf.py)
     "langgraph>=1.2,<2",
     "mcp>=2.3,<3",
     "pydantic>=2",

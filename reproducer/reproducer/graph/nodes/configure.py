@@ -16,7 +16,9 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from reproducer.domain.evidence import Evidence, make_evidence
+from reproducer.domain.hf_assets import hf_ids_evidence, missing_unknowns, scan_repo
 from reproducer.domain.inventory import FileInfo, RepoInventory
+from reproducer.domain.unknowns import UnknownOpened, unknown_id_for
 
 MAX_CONFIG_BYTES = 1_000_000  # config candidates larger than this are data, not config
 
@@ -155,6 +157,31 @@ def repo_source(url: str, sha: str) -> str:
     return f"repo:{owner}/{name}@{sha}"
 
 
+HF_SCAN_MAX_BYTES = 8_000_000  # notebooks carry outputs; a truncated file is not scanned
+
+
+def hf_scan(repo_dir: Path, inv: RepoInventory, source: str) -> tuple[Evidence, list[Any]]:
+    """The hf_ids scan of the clone's .py and .ipynb files (full text, ours, no repo code) and
+    an UnknownOpened per id kind the repo needs but never names (hf_model_id / hf_dataset_id;
+    resolvable by `answer` only)."""
+    from reproducer.providers.git import read_text
+
+    texts: dict[str, str] = {}
+    for path in (*inv.python_files, *inv.notebooks):
+        try:
+            text, truncated = read_text(repo_dir, path, max_bytes=HF_SCAN_MAX_BYTES)
+        except (ValueError, OSError):
+            continue
+        if not truncated:
+            texts[path] = text
+    scan = scan_repo(texts)
+    ev = hf_ids_evidence(scan, source)
+    events = [UnknownOpened(unknown_id=unknown_id_for(name), name=name, claim_ids=(),
+                            evidence_id=ev.evidence_id)
+              for name, _ in missing_unknowns(scan)]  # fmt: skip
+    return ev, events
+
+
 def configure(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, Any]:
     """Graph node: clone (or reuse <out_dir>/repo), inventory, extractors, shell scripts,
     version/metric/command scans. Returns evidence + the store's existing unknown events
@@ -237,10 +264,12 @@ def configure(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
     scans += command_evidence(evidence)
     for ev in scans:
         evidence.setdefault(ev.evidence_id, ev)
+    hf_ev, hf_events = hf_scan(repo_dir, inv, source)  # Hugging Face ids the repo states
+    evidence.setdefault(hf_ev.evidence_id, hf_ev)
     return {
         "source": source,
         "evidence": list(evidence.values()),
-        "events": list(deps["store"].load_events()),
+        "events": [*deps["store"].load_events(), *hf_events],
         "status": "running",
         "configure_attempts": state.get("configure_attempts", 0) + 1,
     }

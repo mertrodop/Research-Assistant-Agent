@@ -25,7 +25,7 @@ A FixState is folded from known_fix evidence in the order it was written (fold_f
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -208,14 +208,25 @@ def fold_fix_state(evidence: Iterable[Evidence]) -> FixState:
     return state
 
 
-def smoke_input_digest(*, image: str, state: FixState, patches: Sequence[str], command: str) -> str:
-    """sha256 over everything that determines a smoke run's inputs."""
-    payload = {
+def smoke_input_digest(
+    *,
+    image: str,
+    state: FixState,
+    patches: Sequence[str],
+    command: str,
+    hf_revisions: Mapping[str, str] | None = None,
+) -> str:
+    """sha256 over everything that determines a smoke run's inputs. hf_revisions ('<kind>:<id>'
+    -> pinned commit sha of a mounted Hugging Face asset) join the payload only when there are
+    any, so a digest without HF assets is what it always was."""
+    payload: dict[str, object] = {
         "image": image,
         "fix_state": state.model_dump(mode="json"),
         "patches": list(patches),
         "command": command,
     }
+    if hf_revisions:
+        payload["hf_revisions"] = dict(sorted(hf_revisions.items()))
     return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
 
 

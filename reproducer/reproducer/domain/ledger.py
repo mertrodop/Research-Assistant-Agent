@@ -492,7 +492,7 @@ def _is_failed_capped_smoke(ev: Evidence) -> bool:
 # failure patterns (rules/classify.py; data stage: data_stage_failed) that mean a missing
 # external resource (data, weights, licences): the only stage stops that block a claim. Today
 # only data has one.
-EXTERNAL_RESOURCE_PATTERNS = frozenset({"missing_data_path"})
+EXTERNAL_RESOURCE_PATTERNS = frozenset({"missing_data_path", "gated_model_access"})
 STAGE_KINDS = ("smoke_result", "data_stage_failed")
 
 
@@ -520,6 +520,9 @@ def blocked_reason(stop: Evidence, claims: Sequence[ResultClaim], claim: ResultC
         return None
     if stop.kind != "data_stage_failed":
         return ""
+    if c.get("failure_pattern") == "gated_model_access":  # a gated HF model: every claim
+        models = ", ".join(str(m) for m in c.get("models") or []) or "?"
+        return f"gated_model_access: {models} (no HF_TOKEN, or licence not accepted)"
     names = [str(n) for n in c.get("datasets") or []]
     wanted = {_norm(n) for n in names}
     if wanted and any(_norm(x.dataset) in wanted for x in claims):

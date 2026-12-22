@@ -32,9 +32,10 @@ EvidenceKind = Literal[
     "llm_proposal",
     "dataset_cache",  # a dataset verified in the shared cache (authority execution, observed)
     "data_stage_failed",  # the data stage stopped the repo before smoke (authority execution,
-    # observed): content {check: scan|image|provision|verify|sandbox_proof, datasets, detail,
-    # at, failure_pattern: missing_data_path iff a dataset is missing / unverified}. The
-    # ledger blocks the claims on a missing dataset; any other check leaves them open
+    # observed): content {check: scan|image|provision|verify|sandbox_proof|hf, datasets, detail,
+    # at, failure_pattern: missing_data_path iff a dataset is missing / unverified,
+    # gated_model_access + models when a gated HF repo has no token / accepted licence}. The
+    # ledger blocks the claims on a missing dataset / gated model; any other check: open
     "known_fix",  # a zero-token rule fix (authority rule, derived; links: the smoke evidence)
     "critic_revert",  # a critic patch that left the error signature unchanged, dropped from
     # the patch stack (authority rule, derived; links: the critic_patch + the new smoke)
@@ -178,6 +179,12 @@ EvidenceKind = Literal[
     "compute_estimate",  # the memory arithmetic of a claim before execute (rule, derived):
     # {claim_id, params, bytes_per_param, regime, factor, trainable_params, need_bytes,
     # gpu_memory_bytes, verdict in_reach | out_of_reach | unknown, arithmetic}
+    "hf_asset",  # a Hugging Face model / dataset in the host HF cache at a pinned commit sha
+    # (execution, observed; providers/hf.py, our code): {kind, repo_id, config, revision,
+    # requested_revision, files [{path, size}], citations, asset_source}. Never a token
+    "triage_lift",  # the triage node's check of a human's lift of a repo_mismatch (rule,
+    # derived): {claim_id, finding_id, answer_id, path, line, commit, valid, reason}; links:
+    # the finding + the human_input. A valid lift makes the finding stop counting
     "store_repaired",  # `repair-store` moved a torn (newline-less) final line of a store file
     # aside, or a complete last line that is not JSON (rule, derived): {file, torn_path,
     # reason torn | corrupt_json, torn_bytes, torn_sha256, offset, at}
@@ -266,7 +273,7 @@ class Evidence(_Frozen):
 
     @model_validator(mode="after")
     def _check_triage_kinds(self) -> Self:
-        if self.kind in ("triage", "compute_estimate") and (
+        if self.kind in ("triage", "compute_estimate", "triage_lift") and (
             self.authority != "rule" or self.confidence != "derived"
         ):
             raise ValueError(f"{self.kind} evidence requires authority='rule', "

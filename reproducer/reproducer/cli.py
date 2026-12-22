@@ -187,7 +187,15 @@ from reproducer.domain.metric_format import (
 )
 from reproducer.domain.repeat_stats import repeat_report
 from reproducer.domain.telemetry import CallRecord, token_totals
-from reproducer.domain.triage import Triage, stored_outcome, triage_spec
+from reproducer.domain.triage import (
+    LIFTABLE,
+    Triage,
+    lift_evidence,
+    parse_lift_note,
+    stored_findings,
+    stored_outcome,
+    triage_spec,
+)
 from reproducer.domain.unknowns import UnknownOpened, UnknownState, fold_unknowns
 from reproducer.domain.unmapped_fields import UnmappedField, unmapped_fields
 from reproducer.domain.vault_render import applied_of, change_text, lessons_by_trial
@@ -2718,8 +2726,16 @@ def _cmd_answer(args: argparse.Namespace) -> int:
         return 2
     if args.retract:
         return _retract_answer(args, out_dir, store)
+    if args.unknown is not None and args.value is None:
+        lifted = _lift_repo_mismatch(args, out_dir, store)
+        if lifted is not None:
+            return lifted
     if args.unknown is None or args.value is None:
-        print("error: answer needs UNKNOWN VALUE (or --retract EVIDENCE_ID)", file=sys.stderr)
+        print(
+            "error: answer needs UNKNOWN VALUE, CLAIM_ID --note '<path:line> implements "
+            "<method>' (lift a repo_mismatch), or --retract EVIDENCE_ID",
+            file=sys.stderr,
+        )
         return 1
     try:
         ans = answer_unknown(store.load_events(), store.load_evidence(), args.unknown,
@@ -2736,6 +2752,34 @@ def _cmd_answer(args: argparse.Namespace) -> int:
     print(f"resolved:       {ans.event.unknown_id} = {args.value!r} by human_input "
           f"{ans.evidence.evidence_id[:12]} (authority human, observed)")  # fmt: skip
     print(f"next:           `ledger --out {out_dir}` shows it; re-run `reproduce` to use it")
+    return 0
+
+
+def _lift_repo_mismatch(args: argparse.Namespace, out_dir: Path, store: RunStore) -> int | None:
+    """`answer <claim_id> --note "<path:line> implements <method>"`: a human lift of the claim's
+    current repo_mismatch finding (human_input). None when <claim_id> has no such finding (the
+    caller treats it as an unknown name). The triage node checks the citation against the
+    clone on the next `reproduce`; only a valid check lifts the finding."""
+    evidence = store.load_evidence()
+    found = [(fid, f) for fid, f in stored_findings(evidence.values(), include_lifted=True)
+             if f.reason in LIFTABLE and args.unknown in f.claim_ids]  # fmt: skip
+    if not found:
+        return None
+    parsed = parse_lift_note(args.note)
+    if parsed is None:
+        print("error: a lift needs --note '<path:line> implements <method>' "
+              "(e.g. 'src/tasks.py:42 implements Irrelevant Step')", file=sys.stderr)  # fmt: skip
+        return 1
+    path, line, method = parsed
+    ev = lift_evidence(args.unknown, found[0][0], path, line, method, args.note)
+    if ev.evidence_id in evidence:
+        print(f"unchanged:      this lift is already recorded ({ev.evidence_id[:12]})")
+        return 0
+    store.append_evidence(ev)
+    print(f"lift:           repo_mismatch of {args.unknown} cites {path}:{line} ({method}); "
+          f"human_input {ev.evidence_id[:12]} (authority human, observed)")  # fmt: skip
+    print(f"next:           re-run `reproduce` on {out_dir}: the triage node checks that the "
+          "file is in the repo at its commit and the line is in range")  # fmt: skip
     return 0
 
 
@@ -3180,7 +3224,13 @@ def build_parser() -> argparse.ArgumentParser:
     rj.set_defaults(func=_cmd_reject)
     an = sub.add_parser("answer", help="resolve an open unknown with a human answer")
     an.add_argument("--out", required=True, help="run folder with the store")
-    an.add_argument("unknown", nargs="?", help="unknown name, as `queue` lists it")
+    an.add_argument(
+        "unknown",
+        nargs="?",
+        help="unknown name, as `queue` lists it; or a "
+        "claim id with a repo_mismatch, to lift it (--note '<path:line> implements "
+        "<method>', no value)",
+    )
     an.add_argument("value", nargs="?", help="the value")
     an.add_argument(
         "--note",

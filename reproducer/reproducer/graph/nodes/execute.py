@@ -134,6 +134,7 @@ from reproducer.domain.gpu_budget import (
     stale_reservations,
     used_hours,
 )
+from reproducer.domain.hf_assets import pinned_revisions
 from reproducer.domain.ledger import (
     log_capture_content,
     make_aborted_run_evidence,
@@ -463,11 +464,20 @@ def full_argv(command: str, state: FixState) -> tuple[str, ...]:
     return plan_smoke(command, (), state.overrides).argv
 
 
-def run_digest(*, image: str, state: FixState, patches: Sequence[str], argv: Sequence[str]) -> str:
-    """sha256 over the run's inputs (same scheme as the smoke input digest)."""
+def run_digest(
+    *,
+    image: str,
+    state: FixState,
+    patches: Sequence[str],
+    argv: Sequence[str],
+    hf_revisions: Mapping[str, str] | None = None,
+) -> str:
+    """sha256 over the run's inputs (same scheme as the smoke input digest), with the pinned
+    revisions of the mounted Hugging Face assets: a changed revision is a new config."""
     return smoke_input_digest(
-        image=image, state=state, patches=tuple(patches), command=shlex.join(argv)
-    )
+        image=image, state=state, patches=tuple(patches), command=shlex.join(argv),
+        hf_revisions=hf_revisions,
+    )  # fmt: skip
 
 
 def is_completed(content: Mapping[str, Any], metric: str) -> bool:
@@ -1437,7 +1447,9 @@ def run_claims(
         patches = tuple(a.diff for a in cstate.stack)
         inp = build(state)
         argv = full_argv(p.command, state)
-        digest = run_digest(image=inp.image, state=state, patches=patches, argv=argv)
+        hf_revs = pinned_revisions(store.load_evidence().values())
+        digest = run_digest(image=inp.image, state=state, patches=patches, argv=argv,
+                            hf_revisions=hf_revs)  # fmt: skip
         evidence = store.load_evidence()
         dec = metric_decimals(p.claim)
         done = completed_run(evidence.values(), digest, p.claim.metric)
@@ -1494,7 +1506,8 @@ def run_claims(
             state, cstate, image = outcome.state, outcome.critic_state, last.image
             patches = tuple(a.diff for a in cstate.stack)
             argv = full_argv(p.command, state)
-            digest = run_digest(image=image, state=state, patches=patches, argv=argv)
+            digest = run_digest(image=image, state=state, patches=patches, argv=argv,
+                                hf_revisions=hf_revs)  # fmt: skip
 
         # 0b. resume support + the claim's latest interrupted run (final digest)
         evidence = store.load_evidence()

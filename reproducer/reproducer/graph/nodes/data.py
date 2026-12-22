@@ -12,7 +12,7 @@ The CLI `data` command and the setup graph both use these.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,6 +21,7 @@ from reproducer.domain.contracts import ReproSpec
 from reproducer.domain.data_plan import (
     DATASET_SOURCE_UNKNOWN,
     KNOWN_DATASETS,
+    DataMount,
     DataMountPlan,
     DatasetSelection,
     DatasetSourceDecision,
@@ -38,11 +39,35 @@ from reproducer.domain.data_scan import (
     load_dataset_calls,
 )
 from reproducer.domain.evidence import Evidence, make_evidence
+from reproducer.domain.hf_assets import (
+    HF_DATASET_UNKNOWN,
+    HF_MODEL_UNKNOWN,
+    HfAsset,
+    assets_of,
+    hf_asset_evidence,
+    pinned_revisions,
+    processed_dirs,
+    stored_scan,
+)
 from reproducer.domain.unknowns import UnknownOpened, fold_unknowns, resolve, unknown_id_for
 from reproducer.graph.nodes.env import cleanup_workdir
 from reproducer.providers.datasets import DatasetStatus, data_cache_dir, ensure_datasets
-from reproducer.providers.docker_runner import RunResult, new_run_dir, run_container
+from reproducer.providers.docker_runner import (
+    HF_HOME_CONTAINER,
+    RunResult,
+    new_run_dir,
+    run_container,
+)
 from reproducer.providers.git import list_files, read_text
+from reproducer.providers.hf import (
+    HUB_DIR,
+    HfDownload,
+    Prepared,
+    download_asset,
+    has_loading_script,
+    hf_cache_dir,
+    prepare_dataset,
+)
 from reproducer.providers.store import RunStore
 
 Warn = Callable[[str], None]
@@ -195,7 +220,7 @@ def scan_data(
     return DataScan(source, scan, origin, tuple(datasets), select_datasets(datasets, scan.calls))
 
 
-DataCheck = str  # scan | image | provision | verify | sandbox_proof
+DataCheck = str  # scan | image | provision | verify | sandbox_proof | hf
 
 
 def data_stage_failed_evidence(
@@ -205,6 +230,8 @@ def data_stage_failed_evidence(
     detail: str,
     datasets: Sequence[str] = (),
     missing: bool = False,
+    pattern: str | None = None,
+    models: Sequence[str] = (),
 ) -> Evidence:
     """data_stage_failed (authority execution, observed): the check that failed, the datasets
     it concerns and, when a dataset is missing or unverified (missing), failure_pattern
@@ -216,6 +243,10 @@ def data_stage_failed_evidence(
     }  # fmt: skip
     if missing:
         content["failure_pattern"] = "missing_data_path"
+    if pattern is not None:  # e.g. gated_model_access (a missing external resource: blocks)
+        content["failure_pattern"] = pattern
+    if models:
+        content["models"] = list(models)
     return make_evidence(kind="data_stage_failed", source=source,
                          locator=f"data_stage_failed:{check}", content=content,
                          confidence="observed", authority="execution")  # fmt: skip
@@ -329,8 +360,123 @@ def sandbox_proof(
 # --- mount plan / roots for smoke ------------------------------------------------------------
 
 
+HF_HUB_CONTAINER = HF_HOME_CONTAINER + "/hub"  # the host HF cache's hub/, read-only
+
+
+def hf_mounts(store: RunStore, env: Mapping[str, str] | None = None) -> list[DataMount]:
+    """Read-only mounts of the host HF cache when the store holds hf_asset evidence (assets
+    downloaded by our code, pinned): hub/ at HF_HUB_CONTAINER and each prepared dataset's
+    processed dir at HF_HOME/datasets/<dir> (the datasets/ dir itself stays writable in the
+    run's HOME: `datasets` writes lock files there)."""
+    evidence = store.load_evidence().values()
+    revs = pinned_revisions(evidence)
+    if not revs:
+        return []
+    cache = hf_cache_dir(store.root, env)
+    calls = tuple(f"hf {k}@{v[:12]}" for k, v in revs.items())
+    out = [DataMount(container=HF_HUB_CONTAINER, host=str(cache / HUB_DIR), calls=calls)]
+    for d in processed_dirs(evidence):
+        out.append(DataMount(container=f"{HF_HOME_CONTAINER}/datasets/{d}",
+                             host=str(cache / "datasets" / d),
+                             calls=(f"hf dataset {d}",)))  # fmt: skip
+    return out
+
+
+def with_hf(
+    plan: DataMountPlan, store: RunStore, env: Mapping[str, str] | None = None
+) -> DataMountPlan:
+    ms = hf_mounts(store, env)
+    return plan if not ms else plan.model_copy(update={"mounts": (*plan.mounts, *ms)})
+
+
+def answered_hf_ids(store: RunStore) -> dict[str, str]:
+    """hf_model_id / hf_dataset_id values a human answered (resolved Unknowns)."""
+    states = fold_unknowns(store.load_events(), store.load_evidence())
+    return {st.name: str(st.value) for st in states.values()
+            if st.name in (HF_MODEL_UNKNOWN, HF_DATASET_UNKNOWN) and st.status == "resolved"
+            and st.value}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class HfProvisioned:
+    downloads: tuple[HfDownload, ...]
+    reused: tuple[str, ...]  # "<kind>:<id>@<sha>" already in the cache (downloaded once)
+
+    @property
+    def gated(self) -> list[HfDownload]:
+        return [d for d in self.downloads if d.status == "gated"]
+
+    @property
+    def failed(self) -> list[HfDownload]:
+        return [d for d in self.downloads if d.status in ("not_found", "failed")]
+
+
+def provision_hf(
+    store: RunStore, source: str, cache: Path, download: Callable[..., HfDownload],
+    env: Mapping[str, str] | None = None, prepare: Callable[..., Prepared] | None = None,
+    image: str | None = None, log_dir: Path | None = None,
+) -> HfProvisioned:  # fmt: skip
+    """Download every HF asset the repo (or a human answer) names, once: an asset with an
+    hf_asset record whose snapshot (and processed dirs) are still in the cache is reused.
+    A dataset is then prepared (processed cache, our script in `image`, no token) when
+    `prepare` is given. hf_asset evidence for each new asset (pinned commit sha; never the
+    token). A dataset with a loading script, or whose prepare fails, is status failed."""
+    evidence = store.load_evidence()
+    found = stored_scan(evidence.values(), source)
+    if found is None:
+        return HfProvisioned((), ())
+    assets = assets_of(found[0], answered_hf_ids(store))
+    have = {f"{e.content.get('kind')}:{e.content.get('repo_id')}": e
+            for e in evidence.values() if e.kind == "hf_asset"}  # fmt: skip
+    downloads: list[HfDownload] = []
+    reused: list[str] = []
+    for a in assets:
+        prev = have.get(f"{a.kind}:{a.repo_id}")
+        if prev is not None and _reusable(cache, a, prev, prepare is not None):
+            reused.append(f"{a.kind}:{a.repo_id}@{str(prev.content['revision'])[:12]}")
+            continue
+        d = download(a, cache, env)
+        prepared: dict[str, Any] | None = None
+        if d.status == "ok" and d.revision is not None and a.kind == "dataset" and prepare:
+            if has_loading_script(d.files):
+                d = replace(d, status="failed", error="the dataset repo has a loading script "
+                            "(*.py): not run (third-party code); answer hf_dataset_id with a "
+                            "script-free id")  # fmt: skip
+            else:
+                log = (log_dir or cache) / f"prepare-{a.repo_id.replace('/', '--')}.log"
+                pr = prepare(a, d.revision, cache, image, log_path=log)
+                if not pr.ok:
+                    d = replace(d, status="failed", error=f"prepare: {pr.error}")
+                else:
+                    prepared = {"dirs": list(pr.dirs), "splits": dict(pr.splits),
+                                "datasets_version": pr.datasets_version,
+                                "image": image}  # fmt: skip
+        downloads.append(d)
+        if d.status == "ok" and d.revision is not None:
+            store.append_evidence(hf_asset_evidence(
+                a, revision=d.revision, requested=None, files=d.files,
+                source=f"hf-cache@{found[1].source}", prepared=prepared))  # fmt: skip
+    return HfProvisioned(tuple(downloads), tuple(reused))
+
+
+def _reusable(cache: Path, a: HfAsset, prev: Evidence, prepare: bool) -> bool:
+    if not _snapshot_dir(cache, a, str(prev.content["revision"])).is_dir():
+        return False
+    if a.kind != "dataset" or not prepare:
+        return True
+    prep = prev.content.get("prepared")
+    dirs = prep.get("dirs") if isinstance(prep, Mapping) else None
+    return bool(dirs) and all((cache / "datasets" / str(d)).is_dir() for d in dirs)
+
+
+def _snapshot_dir(cache: Path, a: HfAsset, sha: str) -> Path:
+    kind = "models" if a.kind == "model" else "datasets"
+    return cache / HUB_DIR / f"{kind}--{a.repo_id.replace('/', '--')}" / "snapshots" / sha
+
+
 def stored_mount_plan(store: RunStore, source: str) -> DataMountPlan:
-    """Mount plan from stored '#dataset_calls' and verified dataset_cache evidence."""
+    """Mount plan from stored '#dataset_calls' and verified dataset_cache evidence, plus the
+    read-only HF cache mount when HF assets were downloaded."""
     evidence = store.load_evidence()
     scan = load_dataset_calls(evidence, source)
     verified = sorted(
@@ -341,8 +487,8 @@ def stored_mount_plan(store: RunStore, source: str) -> DataMountPlan:
         }
     )
     if scan is None:
-        return DataMountPlan()
-    return plan_data_mounts(scan.calls, verified, str(data_cache_dir().resolve()))
+        return with_hf(DataMountPlan(), store)
+    return with_hf(plan_data_mounts(scan.calls, verified, str(data_cache_dir().resolve())), store)
 
 
 def dataset_roots(store: RunStore, source: str) -> dict[str, str | None]:
@@ -387,10 +533,17 @@ def data_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
         source = "data"
 
     def failed(msg: str, check: DataCheck, names: Sequence[str] = (),
-               missing: bool = False) -> dict[str, Any]:  # fmt: skip
+               missing: bool = False, pattern: str | None = None,
+               models: Sequence[str] = ()) -> dict[str, Any]:  # fmt: skip
         store.append_evidence(
             data_stage_failed_evidence(
-                source=source, check=check, detail=msg, datasets=names or datasets, missing=missing
+                source=source,
+                check=check,
+                detail=msg,
+                datasets=names or datasets,
+                missing=missing,
+                pattern=pattern,
+                models=models,
             )
         )
         return {"data_ok": False, "setup_status": "data_failed", "stop_reason": "data_failed",
@@ -414,15 +567,27 @@ def data_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
     except ValueError as e:
         return failed(str(e), "provision", ds.selection.selected)
     plan, source_status = resolve_mounts(store, ds, prov, cache)
+    hf = provision_hf(store, ds.source, hf_cache_dir(out, deps.get("env")),
+                      deps.get("hf_download", download_asset), deps.get("env"),
+                      prepare=deps.get("hf_prepare", prepare_dataset), image=image,
+                      log_dir=out / "data")  # fmt: skip
+    if hf.gated:  # a missing external resource: blocks the claims (ledger), no crash
+        ids = [d.asset.repo_id for d in hf.gated]
+        return failed(f"gated_model_access: {', '.join(ids)}: {hf.gated[0].error}", "hf",
+                      pattern="gated_model_access", models=ids)  # fmt: skip
+    if hf.failed:
+        return failed("hf download failed: " + "; ".join(
+            f"{d.asset.repo_id} {d.status}: {d.error}" for d in hf.failed), "hf")  # fmt: skip
     all_verified = all(p.status.verified for p in prov)
     proof = "skipped"
-    if all_verified and plan.mounts:
+    if all_verified and plan.mounts:  # the torchvision mounts (the HF mount is added below)
         names = [p.name for p in prov if p.status.verified]
         pr = sandbox_proof(
             image, names, plan, cache, data_dir=out / "data", timeout_s=timeout,
             runner=deps["runner"],
         )  # fmt: skip
         proof = "passed" if pr.passed else "failed"
+    plan = with_hf(plan, store, deps.get("env"))
     ok = all_verified and proof != "failed"
     summary = DataSummary(
         selected=tuple(ds.selection.selected),
