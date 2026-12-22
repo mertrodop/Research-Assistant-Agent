@@ -186,6 +186,7 @@ from reproducer.domain.metric_format import (
 )
 from reproducer.domain.repeat_stats import repeat_report
 from reproducer.domain.telemetry import CallRecord, token_totals
+from reproducer.domain.triage import Triage, triage_spec
 from reproducer.domain.unknowns import UnknownOpened, UnknownState, fold_unknowns
 from reproducer.domain.unmapped_fields import UnmappedField, unmapped_fields
 from reproducer.domain.vault_render import applied_of, change_text, lessons_by_trial
@@ -1477,6 +1478,18 @@ def pipeline_failed(final: Mapping[str, Any]) -> bool:
     return bool(final.get("evaluate_error") or final.get("vault_error"))
 
 
+def _spec_triage(spec_path: str | None) -> Triage | None:
+    """D58: the triage stop of a readable, valid spec (domain/triage.py); None otherwise (an
+    unreadable or invalid spec fails later, as before)."""
+    if not spec_path:
+        return None
+    try:
+        spec = ReproSpec.model_validate_json(Path(spec_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return triage_spec(spec)
+
+
 def _cmd_reproduce(args: argparse.Namespace) -> int:
     try:
         if args.commit is not None:
@@ -1496,6 +1509,10 @@ def _cmd_reproduce(args: argparse.Namespace) -> int:
             print(f"error: unknown claim {args.claim!r} (spec claims: {', '.join(ids)})",
                   file=sys.stderr)  # fmt: skip
             return 2
+    if (t := _spec_triage(args.spec)) is not None:  # D58: before any LLM config, clone or store
+        print(f"triage:         {t.outcome} ({', '.join(t.reasons)})")
+        print(f"                {t.text}; not configured, no LLM call, nothing written")
+        return 0
     if _approval_policy() is None:
         return 2
     if args.baseline_dry:

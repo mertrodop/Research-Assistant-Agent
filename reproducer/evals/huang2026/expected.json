@@ -1,0 +1,22 @@
+{
+  "paper_outcome": "blocked",
+  "reasons": [
+    "no_code_link",
+    "dataset_not_public"
+  ],
+  "per_claim": {
+    "llama_exp1_significant_decline": "no_code_link",
+    "llama_exp1_small_decline": "no_code_link",
+    "deepseek_exp1_significant_decline": "no_code_link",
+    "deepseek_exp1_mild_decline": "no_code_link",
+    "deepseek_exp1_increase": "no_code_link",
+    "deepseek_exp1_mean_reduction": "no_code_link",
+    "llama_exp1_mean_reduction": "no_code_link",
+    "llama_exp2_mean_increase": "no_code_link",
+    "llama_exp2_increase_gt1": "no_code_link",
+    "llama_exp2_small_increase": "no_code_link",
+    "deepseek_exp2_increase": "no_code_link",
+    "deepseek_exp2_mean_increase": "no_code_link",
+    "deepseek_exp2_lower": "no_code_link"
+  }
+}

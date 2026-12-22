@@ -1,0 +1,35 @@
+{
+  "paper_outcome": "blocked",
+  "reasons": [
+    "compute_out_of_reach",
+    "repo_mismatch"
+  ],
+  "per_claim": {
+    "llama3_8b_arc_challenge_ff": "compute_out_of_reach",
+    "llama3_8b_arc_challenge_ff_is": "repo_mismatch",
+    "llama3_8b_arc_challenge_delta_is": "repo_mismatch",
+    "llama3_8b_arc_challenge_ff_ws": "repo_mismatch",
+    "llama3_8b_arc_challenge_delta_ws": "repo_mismatch",
+    "llama3_8b_openbook_ff": "compute_out_of_reach",
+    "llama3_8b_openbook_ff_is": "repo_mismatch",
+    "llama3_8b_openbook_delta_is": "repo_mismatch",
+    "llama3_8b_openbook_ff_ws": "repo_mismatch",
+    "llama3_8b_openbook_delta_ws": "repo_mismatch",
+    "llama3_8b_sports_ff": "compute_out_of_reach",
+    "llama3_8b_sports_ff_is": "repo_mismatch",
+    "llama3_8b_sports_delta_is": "repo_mismatch",
+    "llama3_8b_sports_ff_ws": "repo_mismatch",
+    "llama3_8b_sports_delta_ws": "repo_mismatch",
+    "llama3_8b_sqa_ff": "compute_out_of_reach",
+    "llama3_8b_sqa_ff_is": "repo_mismatch",
+    "llama3_8b_sqa_delta_is": "repo_mismatch",
+    "llama3_8b_sqa_ff_ws": "repo_mismatch",
+    "llama3_8b_sqa_delta_ws": "repo_mismatch",
+    "llama3_8b_average_ff": "compute_out_of_reach",
+    "llama3_8b_average_ff_is": "repo_mismatch",
+    "llama3_8b_average_delta_is": "repo_mismatch",
+    "llama3_8b_average_ff_ws": "repo_mismatch",
+    "llama3_8b_average_delta_ws": "repo_mismatch",
+    "llama3_8b_is_efficacy_ratio": "repo_mismatch"
+  }
+}

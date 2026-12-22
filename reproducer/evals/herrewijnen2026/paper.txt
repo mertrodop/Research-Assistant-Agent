@@ -1,0 +1,665 @@
+                                              From Plausible to Actionable: A Position on LLM Self-Explanations
+
+                                                  Elize Herrewijnen1,2 * , Benedetta Muscato3,4 , Gizem Gezici3 , Fosca Giannotti3
+                                                                     1
+                                                                       University of Utrecht, Utrecht, Netherlands
+                                                        2
+                                                          National Police Lab AI, Netherlands Police, Driebergen, Netherlands
+                                                                        3
+                                                                          Scuola Normale Superiore, Pisa, Italy
+                                                                             4
+                                                                               University of Pisa, Pisa, Italy
+
+
+
+                                                                Abstract                           a prediction, making them relatively accessible to
+                                                                                                   stakeholders. However, their computational cost
+                                              Large Language Models (LLMs) can generate
+arXiv:2607.15957v4 [cs.CL] 22 Sep 2026
+
+
+
+
+                                                                                                   limits scalability to modern LLMs with hundreds of
+                                              natural language explanations that rationalize
+                                                                                                   billions of parameters (Jean-Quartier et al., 2023).
+                                              their own decisions, a phenomenon commonly
+                                              referred to as self-explanations. Such explana-      Mechanistic interpretability offers a complemen-
+                                              tions have emerged as a promising direction for      tary approach by reverse-engineering the internal
+                                              explainable artificial intelligence (XAI), partic-   representations and computational mechanisms of
+                                              ularly for interpreting LLM behavior. However,       models (Somvanshi et al., 2026; Bereska, 2024;
+                                              while self-explanations often appear plausible,      Ranaldi, 2025), but its complexity limits accessibil-
+                                              whether they faithfully reflect a model’s under-     ity to stakeholders with advanced expertise (Wilde
+                                              lying reasoning process remains an open ques-        and Rugolon, 2025).
+                                              tion. In this opinion paper, we argue that self-
+                                                                                                      LLM-generated self-explanations (hereafter,
+                                              explanations can be highly plausible, question-
+                                              ably faithful, and yet highly actionable. From       self-explanations) have emerged as a promising di-
+                                              a traditional XAI perspective, we identify the       rection for bridging this gap. Instead of relying on
+                                              limitations of standard evaluation protocols for     external explanation methods or probing internal
+                                              LLM-generated self-explanations and propose          mechanisms, LLMs can generate natural language
+                                              practical guidelines for assessing their plausi-     explanations for their outputs (Fayyaz et al., 2024;
+                                              bility and faithfulness. Moreover, we argue          Palta et al., 2026; Ajwani et al., 2025) or produce
+                                              that evaluation should extend beyond these cri-
+                                                                                                   intermediate reasoning through chain-of-thought
+                                              teria to actionability, highlighting applications
+                                              of LLM rationalization capabilities that sup-        (CoT) prompting (Wei et al., 2022). The natural-
+                                              port informed decision-making and appropriate        language format of self-explanations often creates
+                                              action across diverse stakeholders.                  a strong impression of transparency and alignment
+                                                                                                   with human reasoning (Chen et al., 2026; Barez
+                                         1    Introduction                                         et al., 2025), making them particularly appealing
+                                                                                                   in high-stakes applications. For example, in health-
+                                         The emergence of Large Language Models (LLMs)
+                                                                                                   care, where LLMs are increasingly explored for
+                                         has transformed the landscape of eXplainable Ar-
+                                                                                                   clinical decision support and patient-facing appli-
+                                         tificial Intelligence (XAI), creating new oppor-
+                                                                                                   cations, understandable explanations can help build
+                                         tunities while introducing significant challenges
+                                                                                                   trust among clinicians and patients (Afolabi et al.,
+                                         (Zhao et al., 2024). As LLMs are increasingly
+                                                                                                   2026).
+                                         integrated into real-world applications, their ex-
+                                                                                                      Although self-explanations appear promising for
+                                         planations should accommodate the diverse goals,
+                                                                                                   explaining LLM decisions, whilst remaining acces-
+                                         expertise, and technical backgrounds of stakehold-
+                                                                                                   sible to many stakeholders, this does not necessar-
+                                         ers, thereby fostering informed trust (Calderon and
+                                                                                                   ily imply that self-explanations align with human
+                                         Reichart, 2025).
+                                                                                                   expectations or truly reflect the model’s underly-
+                                             Traditional post-hoc XAI methods generate fea-
+                                                                                                   ing decision-making process. This distinction is
+                                         ture attributions, often using surrogate models such
+                                                                                                   captured by two central concepts in XAI: plausi-
+                                         as LIME (Ribeiro et al., 2016). These approaches
+                                                                                                   bility and faithfulness. Plausibility refers to how
+                                         typically produce intuitive explanations, for exam-
+                                                                                                   convincing or aligned with human reasoning an
+                                         ple by highlighting the input tokens that influenced
+                                                                                                   explanation appears (Jacovi and Goldberg, 2021;
+                                             * Corresponding Author: e.herrewijnen@uu.nl           Palta et al., 2026; Lyu et al., 2024), whereas Faith-
+fulness refers to the extent to which it accurately                note that LLMs are optimized to generate coher-
+reflects the model’s underlying decision process                   ent and helpful responses, which together with the
+(DeYoung et al., 2020; Lyu et al., 2024).                          accessibility of natural-language explanations, can
+                                                                   increase their perceived interpretability (Madsen
+Contributions In this opinion paper, we argue                      et al., 2024; Kunz and Kuhlmann, 2024). The
+that self-explanations can be highly plausible, ques-              high plausibility of self-explanations can also be
+tionably faithful, but potentially highly actionable.              attributed to how plausibility is evaluated. In most
+We substantiate this claim by identifying key limi-                studies, plausibility is assessed either through hu-
+tations in existing protocols for evaluating the plau-             man ratings (Palta et al., 2026; Ajwani et al., 2025;
+sibility and faithfulness of self-explanations (§2).               Fan et al., 2026) or by comparing generated ex-
+Given these limitations, we advocate shifting the                  planations with human explanations (e.g., Fayyaz
+focus towards the actionability of self-explanations,              et al. (2024); DeYoung et al. (2020); Di Bonaven-
+that is their ability to help stakeholders make in-                tura et al. (2024)). While these approaches capture
+formed decisions and take concrete actions (Or-                    important aspects of plausibility, we argue that they
+gad et al., 2026). Accordingly, we outline a re-                   overlook two key elements.
+search agenda and possible ways to reposition self-
+explanations as communicative interfaces for stake-                Plausibility Evaluation Ignores Stakeholder Ex-
+holders without technical expertise, as tools for sup-             pertise Doshi-Velez and Kim (2017) propose ex-
+porting human decision-making and for facilitating                 planation evaluation that includes both task experts
+deliberation from diverse perspectives (§3). Finally,              (e.g., doctors) and lay users, where expert evalua-
+we provide preliminary directions for evaluating                   tions focus on explanation quality within the task
+actionability and call for broadening evaluation be-               context, and lay evaluations capture more general
+yond plausibility and faithfulness to account for the              notions of explanation quality. This distinction is
+practical value of self-explanations.                              crucial for assessing plausibility, as a stakeholder’s
+                                                                   ability to judge an explanation depends on their
+2       Self-Explanations: Highly Plausible,                       expertise. For example, in a medical diagnosis task,
+        Questionably Faithful                                      a non-expert stakeholder may find an explanation
+                                                                   with technical terminology convincing, whereas
+Explanations generated by XAI methods are com-                     a doctor may recognize flawed reasoning or hal-
+monly evaluated along two key dimensions: plausi-                  lucinated content and judge it as less plausible.
+bility and faithfulness (Doshi-Velez and Kim, 2017;                Thus, plausibility evaluation depends on the stake-
+Hase and Bansal, 2020).1 In the following, we ex-                  holder’s expertise and background, and it should
+amine the limitations of applying standard XAI                     therefore be collected and assessed accordingly.
+evaluation protocols to self-explanations and pro-
+pose practical guidelines for evaluating their plau-               Plausibility Evaluation Ignores Variation Gen-
+sibility and faithfulness.                                         erally, plausibility is measured by comparing a
+                                                                   model’s explanation with a human explanation,
+2.1      Plausibility                                              where closer alignment is interpreted as greater
+Prior work has shown that self-explanations are                    plausibility. However, this approach overlooks vari-
+often highly plausible and well aligned with hu-                   ation in how humans explain the same decision,
+man expectations (Palta et al., 2026; Ajwani et al.,               particularly for ambiguous or subjective tasks. For
+2025; Fan et al., 2026). One factor contributing                   example, in hate speech detection, annotators may
+to this high level of plausibility is the sycophan-                interpret the same content differently and provide
+tic behavior of LLMs, whereby models tend to                       distinct labels and explanations based on their back-
+agree with or flatter stakeholders (Malmqvist, 2025;               grounds and values. This variation naturally arises
+Wang et al., 2026). As a result, stakeholders may                  from instance difficulty, task ambiguity, and sub-
+be more likely to accept explanations that align                   jective interpretation (Plank, 2022; Kulmizev et al.,
+with their expectations or existing beliefs. In ad-                2026). Consequently, relying on a single refer-
+dition, Palod et al. (2026); Agarwal et al. (2024)                 ence explanation risks collapsing diverse but valid
+                                                                   perspectives into one standard. To better reflect
+    1
+     We omit discussion of concepts such as simulatability         human reasoning, plausibility evaluation should
+(e.g., Hase and Bansal (2020)) and monitoring (e.g., Guan
+et al. (2025)), as we believe they are rooted in the concepts of   accommodate multiple valid explanations by align-
+faithfulness and plausibility.                                     ing evaluation metrics with the task and validating
+them with domain experts (Muscato et al., 2026).         2020; Parcalabescu and Frank, 2024; Atanasova
+Therefore, plausibility evaluation should embrace        et al., 2023). These methods rest on three assump-
+variation in ambiguous or subjective tasks, where        tions identified by Jacovi and Goldberg (2020): the
+multiple valid explanations may exist, rather than       model assumption, the prediction assumption, and
+relying on a single reference explanation as the         the linearity assumption. When it comes to LLMs
+definitive standard.                                     and self-explanations, these assumptions do not
+                                                         hold for three main reasons.
+2.2   Faithfulness
+                                                         Faithfulness Evaluation Overlooks Nondeter-
+A growing body of work has questioned whether
+                                                         minism in LLMs The first assumption identified
+self-explanations satisfy faithfulness requirements
+                                                         by Jacovi and Goldberg (2020) is the model as-
+(Paul et al., 2024; Lanham et al., 2023; Turpin
+                                                         sumption, which states that ‘two models will make
+et al., 2023; Lewis-Lim et al., 2025; Madsen et al.,
+                                                         the same predictions if and only if they use the
+2024; Colegado et al., 2026). We argue that self-
+                                                         same reasoning process.’ Nondeterminism com-
+explanations are questionably faithful for three
+                                                         plicates the practical applicability of the model as-
+main reasons.
+                                                         sumption for LLMs, because identical model–input
+   First, LLMs lack access to the internal processes
+                                                         pairs can yield different outputs across runs, and
+that generates their outputs. As argued by Sarkar
+                                                         their self-explanations can vary as well (Astekin
+(2024b), self-explanations are generated through
+                                                         et al., 2024; Atıl et al., 2025). Moreover, Bogaert
+the same process as prediction, without access to
+                                                         et al. (2025) provide empirical evidence that mod-
+meta-information about the prediction process it-
+                                                         els with comparable predictive performance may
+self. Therefore, it is unlikely that self-explanations
+                                                         nonetheless produce substantially different expla-
+reflect genuine introspective analysis. Second,
+                                                         nations for their decisions. Therefore, faithfulness
+faithful explanations require separating decision-
+                                                         evaluation should account for the nondeterministic
+making from explanation generation. However,
+                                                         behavior of LLMs, rather than treating single-run
+prompting models to explain their predictions may
+                                                         outputs as definitive evidence of faithfulness.
+influence the decision process itself, as suggested
+by the observed impact of self-explanations on pre-      Faithfulness Evaluation Overlooks Prompt Sen-
+diction accuracy (Li et al., 2023). Third, LLMs          sitivity in LLMs The second assumption, the
+may provide coherent but misleading rationales due       prediction assumption, states that ‘on similar in-
+to sycophantic behavior, hallucinations, or biases       puts, the model makes similar decisions if and only
+(Feng et al., 2026), raising doubts about whether        if its reasoning is similar.’ However, for LLMs, the
+self-explanations reflect the true causes of their       notion of a ‘similar input’ is often narrow: mod-
+decisions. As a result, when models produce in-          els can be highly sensitive to subtle surface-form
+correct or hallucinated outputs (Lin et al., 2025),      changes such as spacing, capitalization, and punctu-
+their explanations may still present coherent but        ation (He et al., 2024; Zhuo et al., 2024; Loya et al.,
+misleading justifications, raising concerns about        2023; Errica et al., 2025; Gan et al., 2024). As a
+whether the reported rationale truly corresponds to      result, prompts that are semantically equivalent or
+the underlying cause of the decision.                    nearly identical to humans may elicit different pre-
+   Despite the above concerns, several studies have      dictions. For instance, removing a comma from the
+investigated the faithfulness of self-explanations       input can unexpectedly change the model’s output.
+(Paul et al., 2024; Huang et al., 2023; Mayne                This sensitivity complicates the use of input sim-
+et al., 2026; Turpin et al., 2023; Cornish and           ilarity as a stable basis for faithfulness evaluation.
+Rogers, 2025; Chen et al., 2025; Chua and Evans,         Existing faithfulness evaluations often incorporate
+2025). While we encourage investigating the faith-       input perturbations implicitly, but they rarely treat
+fulness of self-explanations, we argue that exist-       prompt sensitivity itself as a separate variable to
+ing faithfulness evaluation methods are not suit-        measure systematically. This is also true for prompt
+able for self-explanations. Many of these meth-          modifications that appear unrelated to the decision
+ods are perturbation-based, where model inputs are       itself. For example, asking the LLM to provide
+perturbed (i.e., removing explanation words) and         explanations (Huang et al., 2023; McMillan et al.,
+model outputs (i.e., predictions) for these perturbed    2025) or adding ‘Please answer this question’ to
+inputs are compared (Ribeiro et al., 2016; Huang         the prompt (Chua and Evans, 2025) can negatively
+et al., 2023; Fayyaz et al., 2024; DeYoung et al.,       affect predictive performance. Therefore, faith-
+fulness evaluation should not rely on an assumed         2.3    High Plausibility Can Mask
+(dis)similarity between inputs, but should account              Unfaithfulness
+for prompt sensitivity in LLMs as a distinct source      Explanations that are highly plausible, but ques-
+of variation.                                            tionably faithful can be misleading. Importantly,
+                                                         an LLM may produce an incorrect prediction while
+Perturbation-Based Faithfulness Evaluation Is            providing an explanation that faithfully reflects the
+Unreliable for LLMs Finally, the linearity as-           reasoning underlying that prediction. Conversely,
+sumption poses that ‘certain parts of the input are      an explanation may appear convincing while failing
+more important to the model reasoning than others.       to faithfully reflect the factors that actually influ-
+Moreover, the contributions of different parts of the    enced the model’s prediction. This latter case, in
+input are independent from each other’ (Jacovi and       which plausibility may mask a lack of faithfulness,
+Goldberg, 2020). Relying on this assumption, faith-      raises concerns about the interpretation and use
+fulness metrics commonly remove or mask parts of         of LLM self-explanations. Palta et al. (2026) and
+the input and assess the change in the model’s pre-      Fan et al. (2026) show that humans often find LLM
+dictions (DeYoung et al., 2020; Ribeiro et al., 2016).   self-explanations persuasive even when the model’s
+This approach is not suitable for LLMs, because an       prediction is incorrect. Ajwani et al. (2025) refer to
+LLM may disregard the task input and instead rely        this phenomenon as adversarial helpfulness, where
+solely on its internal knowledge to complete the         explanations make incorrect predictions appear cor-
+task. For example, LLMs may continue to predict          rect. Such effects may reduce users’ ability to de-
+a sentiment even after all sentiment-bearing words       tect erroneous model outputs (Fan et al., 2026), po-
+have been removed from the input, and have been          tentially leading to unwarranted trust in the LLM’s
+shown to solve ‘unanswerable’ tasks by produc-           capabilities. This trust may foster automation bias,
+ing predictions for inputs that lack the information     i.e., the tendency of users to over-rely on auto-
+required to determine the correct answer (Fayyaz         mated recommendations (Romeo and Conti, 2026).
+et al., 2024; Ming et al., 2025; Kirichenko, Polina      Such over-reliance is particularly concerning in
+and Ibrahim, Mark and Chaudhuri, Kamalika and            high-stakes domain (Jacovi et al., 2021).
+Bell, Samuel J., 2025). From the perspective of
+faithfulness evaluation, such behavior can itself        3     Towards Actionable Self-Explanations
+be interpreted as evidence of unfaithful explana-        In the previous section, we discussed the challenges
+tions: if an explanation attributes a prediction to      of evaluating the plausibility and faithfulness of
+specific input features, yet the prediction remains      self-explanations. Although such self-explanations
+unchanged when those features are masked, the ex-        can appear highly plausible, prior work has shown
+planation is not faithfully reflecting the true basis    that they are not always faithful, as they may not
+of the model’s decision.                                 accurately reflect the model’s true decision-making
+   Moreover, perturbing inputs may induce unwar-         process (§2). Given the limitations of current faith-
+ranted model behaviour (e.g. refusal (Huang et al.,      fulness evaluation methods, we suggest that their
+2023)), especially when the perturbation increases       value may extend beyond strictly reflecting this pro-
+the unnaturalness of the text. This also applies         cess. Thus, we advocate viewing self-explanations
+to perturbation techniques that rely on synthetic        through the lens of actionability: their ability to
+inputs, such as counterfactuals (Colegado et al.,        help diverse stakeholders make better-informed de-
+2026; Madsen et al., 2024). Such synthetic in-           cisions and take effective actions (Orgad et al.,
+puts may contain hidden patterns that LLMs can           2026).
+exploit, e.g., self-preference biases (Panickssery          Crucially, we view the benefits of actionable
+et al., 2024; Wataoka et al., 2024), potentially al-     self-explanations as downstream of faithfulness:
+lowing the model to game faithfulness tests rather       an unfaithful explanation cannot be safely acted
+than reveal its true reasoning. Thus, faithfulness       upon. At the same time, faithfulness alone does not
+evaluation should account for two key concerns:          guarantee actionability. An explanation may faith-
+(i) the model’s reliance on parametric knowledge         fully track a model’s decision process yet remain
+over the task input, and (ii) the risk that perturbed    too technical, opaque, or misaligned with users’
+or synthetic inputs introduce exploitable artifacts      tasks to support concrete decisions. Our position is
+rather than meaningful signal.                           therefore that the community should move beyond
+evaluating faithfulness in isolation and explicitly      spective aligns with Ulmer et al. (2026), who argue
+design and evaluate self-explanations that are both      that LLMs should communicate uncertainty in a
+faithful and actionable for end users. In this view,     human-like manner.
+actionability is a necessary complement to faithful-
+                                                         LLMs in Support of Human Decision-Making
+ness, not a substitute for it.
+                                                         In high-stakes domains, AI systems should be
+   We treat self-explanations as outputs of an
+                                                         designed to support human judgment instead of
+LLM’s rationalization capability, i.e., its ability to
+                                                         replacing it (Kostick-Quenet and Gerke, 2022;
+generate justifications for decisions. From this per-
+                                                         Lazaros et al., 2026; Panigutti et al., 2023). Rather
+spective, we highlight three practical applications
+                                                         than treating self-explanations as faithful accounts
+of LLM rationalization: (i) serving as a commu-
+                                                         of model reasoning, we argue they should be
+nicative interface that makes XAI more accessible
+                                                         viewed as arguments that human decision-makers
+to non-expert stakeholders; (ii) supporting human
+                                                         can critically evaluate. Their value lies not in re-
+decision-making; (iii) facilitating deliberation by
+                                                         vealing how a model reached a conclusion, but in
+surfacing diverse perspectives.
+                                                         surfacing assumptions, uncertainties, and alterna-
+                                                         tive perspectives that help decision-makers criti-
+Making XAI Accessible to Non-Expert Stake-
+                                                         cally evaluate the generated arguments and form
+holders A key challenge in the practical adoption
+                                                         their own judgement (Sarkar, 2024a). This perspec-
+of XAI is that the most faithful explanations are of-
+                                                         tive can be operationalized through safety protocols
+ten the least accessible to non-expert stakeholders
+                                                         (e.g., guardrails (Jalan et al., 2026)), that constrain
+(Colin et al., 2022). Self-explanations can bridge
+                                                         LLMs to generate arguments rather than final de-
+this gap by translating faithful but complex explana-
+                                                         cisions. For example, in the medical domain, the
+tions into natural language rationales that are easier
+                                                         LLM could present the clinical evidence that sup-
+to understand and act upon (Serafim et al., 2024,
+                                                         ports or challenges candidate diagnoses, leaving
+2025; Mermigkis et al., 2026). They can also adapt
+                                                         the final decision to the doctor.
+explanations to different stakeholders by adjusting
+                                                            While our discussion mainly focuses on LLMs
+terminology, formulation, and level of detail to the
+                                                         supporting human decision-making, our per-
+expertise and information needs of stakeholders
+                                                         spective also extends to autonomous or semi-
+(Albert et al., 2024). Nonetheless, as also noted
+                                                         autonomous workflows. When LLMs act as
+by Serafim et al. (2025), LLM-generated narra-
+                                                         decision-makers, self-explanations can serve as ac-
+tives can distort otherwise faithful XAI outputs by
+                                                         tionable artifacts for post-hoc auditing, debugging,
+over-interpreting, omitting, or hallucinating causal
+                                                         and accountability, enabling developers, regulators,
+claims. This risk is especially acute in high-stakes
+                                                         and affected users to understand and contest auto-
+settings, where a fluent but unfaithful explanation
+                                                         mated decisions. In such settings, the safeguards
+may be more misleading than no explanation at all.
+                                                         we advocate (e.g., constrained prompting, verifica-
+We therefore argue that any pipeline that verbal-
+                                                         tion layers) become even more critical given the
+izes XAI signals through LLMs should incorporate
+                                                         lack of real-time human oversight. We acknowl-
+lightweight safeguards such as constrained prompt-
+                                                         edge, however, that in fully autonomous, high-
+ing, structured output schemas, and a verification
+                                                         stakes deployments, self-explanations alone are in-
+step to reduce the likelihood of unfaithful narra-
+                                                         sufficient and must be complemented by stronger
+tions. Self-explanations should thus not be treated
+                                                         reliability guarantees and monitoring mechanisms.
+as standalone explanations, but as communicative
+                                                            Nevertheless, we recognize that in low-stakes
+interfaces that render faithful XAI methods more
+                                                         scenarios, end-to-end LLM reasoning and judg-
+accessible.
+                                                         ment may be acceptable, or even preferable.
+   Self-explanations could also communicate uncer-
+tainty and potential hallucinations in LLM outputs       LLMs as Advocates for Deliberation Viewing
+(Al-Mahmood, 2025; Banerjee et al., 2025). Al-           self-explanations as a means of supporting human
+though a growing body of work has focused on             decision-making, we argue that such explanations
+detecting hallucinations in LLMs (Farquhar et al.,       can foster deliberation through diverse perspectives
+2024; Sriramanan et al., 2024), self-explanations        (Vijjini et al., 2024). Under this framing, variation
+can complement these methods by conveying their          is essential: different LLMs can surface comple-
+signals in natural language, helping users better        mentary arguments and counterarguments that en-
+assess the reliability of model outputs. This per-       rich the decision process (e.g., (Li et al., 2024)).
+We call this paradigm LLMs as advocates, where            all, we advocate moving beyond treating plausi-
+models provide diverse viewpoints while humans            bility and faithfulness as the primary objectives of
+remain the final decision-makers. By expanding            self-explanations, and instead emphasizing their ac-
+the range of considerations available, these systems      tionability in enabling informed decision-making
+have the potential to enhance human judgment and          across diverse stakeholders.
+foster reflective deliberation.
+                                                          Limitations
+Future Insights for Evaluating Actionability
+While actionability may be more difficult to mea-         While our opinion paper provides insights into how
+sure than plausibility or faithfulness, it is not in-     existing plausibility and faithfulness evaluation pro-
+tractable (Alotaibi and Singh, 2026). For each of         tocols could be challenged and reframed towards
+our three practical applications, we outline initial      more actionable self-explanations, we do not pro-
+evaluation directions:                                    vide a practical implementation or empirical eval-
+                                                          uation of the proposed revisions. Moreover, our
+    • Making XAI Accessible to Non-Experts. Eval-         aim is not to introduce new evaluation metrics, but
+      uate whether self-explanations help non-            rather to offer a fresh perspective for the XAI re-
+      experts correctly interpret XAI outputs             search agenda by highlighting the importance of
+      through a participatory approach, in which          developing and evaluating explanations that are
+      users assess the quality and usefulness of ex-      more actionable for diverse stakeholders.
+      planations for their intended tasks, identify un-
+      certainty and potential errors, and determine       Acknowledgments
+      when to trust, override, or seek human review.      This work has been supported by the National Po-
+    • LLM-Supported Human Decision-Making.                lice Lab AI (NPAI), the European Union under
+      Use decision-impact experiments to assess           ERC-2018-ADG GA 834756 (XAI), the Partner-
+      whether self-explanations improve task per-         ship Extended PE00000013 - “FAIR - Future Ar-
+      formance (accuracy, calibration, time, work-        tificial Intelligence Research” - Spoke 1 “Human-
+      load) and decision quality (e.g., fewer harmful     centered AI” and the European Union under Grant
+      overrides, better risk-sensitive choices) versus    Agreement no. 101120763 “TANGO”. We thank
+      no- or baseline-explanation conditions (e.g.,       the members of the NLP and Society (Utrecht) and
+      (Haag, 2026)).                                      DHAI (Pisa) labs for their insightful feedback on
+                                                          earlier drafts of this paper. We specifically appreci-
+    • LLMs as Deliberation Advocates. Assess              ate the suggestions of Dong Nguyen, Albert Gatt,
+      whether multi-perspective self-explanations         and Marzio Di Vece. Finally, we thank the anony-
+      broaden considerations, reduce premature con-       mous reviewers for their helpful suggestions.
+      vergence, and improve group decision quality
+      using deliberation transcripts and metrics of
+      argument diversity and outcomes.                    References
+                                                          Halimat Afolabi, Zainab Afolabi, Elizabeth Friel, Jude
+4    Conclusion                                             Roberts, Antonio Ji-Xu, Lloyd Chen, Egheosa Og-
+                                                            bomo, Emiliomo Imevbore, Phil Eneje, Wissal
+In this opinion paper, we have highlighted the limi-        El Ouahidi, Aaron Sohal, Alisa Kennan, Shreya Sri-
+tations of existing XAI evaluation frameworks for           vastava, Anirudh Vairavan, Laura Napitu, and Katie
+measuring the plausibility and faithfulness of LLM-         McClure. 2026. Faithful or Just Plausible? Eval-
+                                                            uating the Faithfulness of Closed-Source LLMs in
+generated self-explanations. Nevertheless, we ar-           Medical Reasoning. In Proceedings of the Fifth Ma-
+gue that self-explanations derive their value from          chine Learning for Health Symposium, volume 297
+their actionability: their ability to support informed      of Proceedings of Machine Learning Research, pages
+decision-making and enable stakeholders with di-            1562–1591. PMLR.
+verse goals, expertise, and backgrounds to take ap-       Chirag Agarwal, Sree Harsha Tanneru, and Himabindu
+propriate actions. We position self-explanations not        Lakkaraju. 2024. Faithfulness vs. Plausibility: On
+as literal accounts of a model’s internal reasoning,        the (Un)Reliability of Explanations from Large Lan-
+but as communicative interfaces for non-experts,            guage Models. Preprint, arXiv:2402.04614.
+decision-support tools, and facilitators of deliber-      Rohan Deepak Ajwani, Shashidhar Reddy Javaji, Frank
+ation by presenting diverse perspectives. Over-             Rudzicz, and Zining Zhu. 2025. LLM-Generated
+  Black-box Explanations Can Be Adversarially Help-         Nitay Calderon and Roi Reichart. 2025. On Behalf
+  ful. In NeurIPS 2024 Workshop on Regulatable ML.            of the Stakeholders: Trends in NLP Model Inter-
+                                                              pretability in the Era of LLMs. In Proceedings of
+Hussein Al-Mahmood. 2025. LLM Hallucination: The              the 2025 Conference of the Nations of the Americas
+  Curse That Cannot Be Broken. Iraqi Journal for              Chapter of the Association for Computational Lin-
+  Computers and Informatics, 51(2):56–69.                     guistics: Human Language Technologies (Volume 1:
+                                                              Long Papers), pages 656–693.
+Julien Albert, Balfroid Martin, Miriam Doh, Jeremie
+   Bogaert, Liesbet De Vos, Bryan Renard, Vin-              Xi Chen, Aske Plaat, and Niki van Stein. 2026. How
+   cent Stragier, Emmanuel Jean, and 1 others. 2024.          does Chain of Thought Think? Mechanistic In-
+   User Preferences for Large Language Model versus           terpretability of Chain-of-Thought Reasoning with
+   Template-Based Explanations of Movie Recommen-             Sparse Autoencoding. In Proceedings of the AAAI
+   dations: A Pilot Study. In Dutch-Belgian Workshop          Conference on Artificial Intelligence, volume 40,
+   on Recommender Systems.                                    pages 30297–30305.
+
+Hissah Alotaibi and Ronal Singh. 2026. Explain to           Yanda Chen, Joe Benton, Ansh Radhakrishnan,
+  whom? From user feedback to actionable explana-             Jonathan Uesato, Carson Denison, John Schulman,
+  tions. International Journal of Human–Computer              Arushi Somani, Peter Hase, Misha Wagner, Fa-
+  Interaction, 42(2):655–667.                                 bien Roger, and 1 others. 2025. Reasoning models
+                                                              don’t always say what they think. arXiv preprint
+Merve Astekin, Max Hort, and Leon Moonen. 2024.               arXiv:2505.05410.
+ An Exploratory Study on How Non-Determinism in             James Chua and Owain Evans. 2025. Are DeepSeek R1
+ Large Language Models Affects Log Parsing. In Pro-           and other reasoning models more faithful? In Pro-
+ ceedings of the ACM/IEEE 2nd International Work-             ceedings of the ICLR 2025 Workshop on Foundation
+ shop on Interpretability, Robustness, and Benchmark-         Models in the Wild.
+ ing in Neural Software Engineering, pages 13–18,
+ Lisbon Portugal. ACM.                                      Shaun Colegado, Jennifer Jin, and Yunfei Hou. 2026.
+                                                              Faithful or Plausible? A Counterfactual Analysis of
+Pepa Atanasova, Oana-Maria Camburu, Christina Li-             LLM-Generated Explanations for Machine Learning
+  oma, Thomas Lukasiewicz, Jakob Grue Simonsen,               Models. In 2026 International Conference on Seman-
+  and Isabelle Augenstein. 2023. Faithfulness Tests           tic Computing (ICSC), pages 83–90, Laguna Hills,
+  for Natural Language Explanations. In Proceedings           CA, USA. IEEE.
+  of the 61st Annual Meeting of the Association for
+  Computational Linguistics (Volume 2: Short Papers),       Julien Colin, Thomas Fel, Rémi Cadène, and Thomas
+  pages 283–294, Toronto, Canada. Association for              Serre. 2022. What I Cannot Predict, I Do Not Un-
+  Computational Linguistics.                                   derstand: A Human-Centered Evaluation Framework
+                                                               for Explainability Methods. Advances in neural in-
+Berk Atıl, Sarp Aykent, Alexa Chittams, Lisheng Fu,            formation processing systems, 35:2832–2845.
+  Rebecca J Passonneau, Evan Radcliffe, Guru Rajan
+  Rajagopal, Adam Sloan, Tomasz Tudrej, Ferhan Türe,        Chrisanna Cornish and Anna Rogers. 2025. Examining
+  and 1 others. 2025. Non-Determinism of “Determin-           the faithfulness of deepseek r1’s chain-of-thought
+  istic” LLM System Settings in Hosted Environments.          reasoning. In Proceedings of the 1st Workshop on
+  In Proceedings of the 5th Workshop on Evaluation            Confabulation, Hallucinations and Overgeneration
+  and Comparison of NLP Systems, pages 135–148.               in Multilingual and Practical Settings (CHOMPS
+                                                              2025), pages 11–19, Mumbai, India. Association for
+Sourav Banerjee, Ayushi Agarwal, and Saloni Singla.           Computational Linguistics.
+  2025. LLMs will always hallucinate, and we need           Jay DeYoung, Sarthak Jain, Nazneen Fatema Rajani,
+  to live with this. In Intelligent systems conference,       Eric Lehman, Caiming Xiong, Richard Socher, and
+  pages 624–648. Springer.                                    Byron C Wallace. 2020. ERASER: A benchmark to
+                                                              evaluate rationalized NLP models. In Proceedings
+Fazl Barez, Tung-Yu Wu, Iván Arcuschin, Michael               of the 58th annual meeting of the association for
+  Lan, Vincent Wang, Noah Siegel, Nicolas Collignon,          computational linguistics, pages 4443–4458.
+  Clement Neo, Isabelle Lee, Alasdair Paren, and 1 oth-
+  ers. 2025. Chain-of-Thought Is Not Explainability.        Chiara Di Bonaventura, Lucia Siciliani, Pierpaolo
+  Preprint, alphaXiv.                                         Basile, Albert Meroño-Peñuela, and Barbara
+                                                              McGillivray. 2024. Is explanation all you need?
+Leonard F Bereska. 2024. Mechanistic Interpretability         an expert survey on llm-generated explanations for
+  for AI Safety—A Review. In Proceedings of The 1st           abusive language detection. In Proceedings of the
+  Conference on Lifelong Learning Agents.                     10th italian conference on computational linguistics
+                                                              (CLiC-it 2024), pages 280–288.
+Jeremie Bogaert, Antonin Descampe, and François-
+   Xavier Standaert. 2025. Consolidating explanation        Finale Doshi-Velez and Been Kim. 2017. Towards A
+   stability metrics. In World Conference on Explain-         Rigorous Science of Interpretable Machine Learning.
+   able Artificial Intelligence, pages 310–323. Springer.     Preprint, arXiv:1702.08608.
+Federico Errica, Davide Sanvito, Giuseppe Siracusano,       A Study of LLM-Generated Self-Explanations.
+  and Roberto Bifulco. 2025. What Did I Do Wrong?           Preprint, arXiv:2310.11207.
+  Quantifying LLMs’ Sensitivity and Consistency to
+  Prompt Engineering. In Proceedings of the 2025          Alon Jacovi and Yoav Goldberg. 2020. Towards Faith-
+  Conference of the Nations of the Americas Chap-           fully Interpretable NLP Systems: How Should We
+  ter of the Association for Computational Linguistics:     Define and Evaluate Faithfulness? In Proceedings
+  Human Language Technologies (Volume 1: Long Pa-           of the 58th Annual Meeting of the Association for
+  pers), pages 1543–1558.                                   Computational Linguistics, pages 4198–4205, On-
+                                                            line. Association for Computational Linguistics.
+Shutong Fan, Lan Zhang, and Xiaoyong Yuan. 2026.
+  When AI Persuades: Adversarial Explanation At-          Alon Jacovi and Yoav Goldberg. 2021. Aligning
+  tacks on Human Trust in AI-Assisted Decision Mak-         Faithful Interpretations with Their Social Attribution.
+  ing. Preprint, arXiv:2602.04003.                          Transactions of the Association for Computational
+                                                            Linguistics, 9:294–310.
+Sebastian Farquhar, Jannik Kossen, Lorenz Kuhn, and
+                                                          Alon Jacovi, Ana Marasović, Tim Miller, and Yoav
+  Yarin Gal. 2024. Detecting hallucinations in large
+                                                            Goldberg. 2021. Formalizing trust in artificial intelli-
+  language models using semantic entropy. Nature,
+                                                            gence: Prerequisites, causes and goals of human trust
+  630(8017):625–630.
+                                                            in ai. In Proceedings of the 2021 ACM conference
+Mohsen Fayyaz, Fan Yin, Jiao Sun, and Nanyun                on fairness, accountability, and transparency, pages
+ Peng. 2024. Evaluating Human Alignment and                 624–635.
+ Model Faithfulness of LLM Rationale. Preprint,           Pratik Jalan, Vadivel Abishethvarman, Bhavik Chandna,
+ arXiv:2407.00219.                                           and Usman Naseem. 2026. Survey on LLM safety:
+Zhaoxin Feng, Zheng Chen, Jianfei Ma, Yip Tin Po,           Attacks, defenses, alignment, metrics, and guardrails.
+  Emmanuele Chersoni, and Bo Li. 2026. Good Argu-           Machine Learning, 115(6):130.
+  ments Against the People Pleasers: How Reasoning        Claire Jean-Quartier, Katharina Bein, Lukas Hejny,
+  Mitigates (Yet Masks) LLM Sycophancy. In Pro-             Edith Hofer, Andreas Holzinger, and Fleur Jean-
+  ceedings of the 64th Annual Meeting of the Associa-       quartier. 2023. The cost of understanding—XAI
+  tion for Computational Linguistics (Volume 1: Long        algorithms towards sustainable ML in the view of
+  Papers), pages 24536–24570.                               computational cost. Computation, 11(5):92.
+Esther Gan, Yiran Zhao, Liying Cheng, Mao Yancan,         Kirichenko, Polina and Ibrahim, Mark and Chaudhuri,
+  Anirudh Goyal, Kenji Kawaguchi, Min-Yen Kan,              Kamalika and Bell, Samuel J. 2025. Abstention-
+  and Michael Shieh. 2024. Reasoning Robustness of          bench: Reasoning llms fail on unanswerable ques-
+  LLMs to Adversarial Typographical Errors. In Pro-         tions. In Advances in Neural Information Processing
+  ceedings of the 2024 Conference on Empirical Meth-        Systems, volume 38, Main Conference. Curran Asso-
+  ods in Natural Language Processing, pages 10449–          ciates, Inc.
+  10459.
+                                                          Kristin M Kostick-Quenet and Sara Gerke. 2022. AI in
+Melody Y. Guan, Miles Wang, Micah Carroll, Zehao            the hands of imperfect users. NPJ digital medicine,
+ Dou, Annie Y. Wei, Marcus Williams, Benjamin               5(1):197.
+ Arnav, Joost Huizinga, Ian Kivlichan, Mia Glaese,
+ Jakub Pachocki, and Bowen Baker. 2025. Monitoring        Artur Kulmizev, Erika Lombart, Patrick Watrin, and
+ Monitorability. Preprint, arXiv:2512.18311.                Marie-Catherine de Marneffe. 2026. Label and Ex-
+                                                            planation Variation in LLM-Based Annotation: a
+Felix Haag. 2026. How explanations from XAI-                Case Study in Natural Language Inference. In Pro-
+  based decision support affect human task perfor-          ceedings of the 64th Annual Meeting of the Associa-
+  mance: a meta-analysis. Journal of Decision Sys-          tion for Computational Linguistics (Volume 1: Long
+  tems, 35(1):2616693.                                      Papers), pages 16526–16543.
+Peter Hase and Mohit Bansal. 2020. Evaluating Explain-    Jenny Kunz and Marco Kuhlmann. 2024. Properties and
+  able AI: Which Algorithmic Explanations Help Users         Challenges of LLM-Generated Explanations. In Pro-
+  Predict Model Behavior? In Proceedings of the 58th         ceedings of the Third Workshop on Bridging Human–
+  Annual Meeting of the Association for Computational        Computer Interaction and Natural Language Pro-
+  Linguistics, pages 5540–5552, Online. Association          cessing, pages 13–27.
+  for Computational Linguistics.
+                                                          Tamera Lanham, Anna Chen, Ansh Radhakrishnan,
+Jia He, Mukund Rungta, David Koleczek, Arshdeep             Benoit Steiner, Carson Denison, Danny Hernandez,
+   Sekhon, Franklin X Wang, and Sadid Hasan. 2024.          Dustin Li, Esin Durmus, Evan Hubinger, Jackson
+   Does prompt formatting have any impact on LLM            Kernion, Kamilė Lukošiūtė, Karina Nguyen, Newton
+   performance? arXiv preprint arXiv:2411.10541.            Cheng, Nicholas Joseph, Nicholas Schiefer, Oliver
+                                                            Rausch, Robin Larson, Sam McCandlish, Sandi-
+Shiyuan Huang, Siddarth Mamidanna, Shreedhar                pan Kundu, and 11 others. 2023. Measuring Faith-
+  Jangam, Yilun Zhou, and Leilani H. Gilpin. 2023.          fulness in Chain-of-Thought Reasoning. Preprint,
+  Can Large Language Models Explain Themselves?             arXiv:2307.13702.
+Konstantinos Lazaros, Aristidis G Vrahatis, and Sotiris   Teague McMillan, Gabriele Dominici, Martin Gjoreski,
+  Kotsiantis. 2026. Human-in-the-loop artificial intel-     and Marc Langheinrich. 2025. Towards Transpar-
+  ligence: A systematic review of concepts, methods,        ent Reasoning: What Drives Faithfulness in Large
+  and applications. Entropy, 28(4):377.                     Language Models? In NeurIPS 2025 Workshop on
+                                                            Evaluating the Evolving LLM Lifecycle: Benchmarks,
+Samuel Lewis-Lim, Xingwei Tan, Zhixue Zhao, and             Emergent Abilities, and Scaling.
+  Nikolaos Aletras. 2025. Analysing Chain of Thought
+  Dynamics: Active Guidance or Unfaithful Post-hoc        Georgios Mermigkis, Dimitris Metaxakis, Marios Tyro-
+  Rationalisation? In Proceedings of the 2025 Con-          volas, Argiris Sofotasios, Nikolaos Avgeris, Panagio-
+  ference on Empirical Methods in Natural Language          tis Hadjidoukas, and Chrysostomos Stylios. 2026. A
+  Processing, pages 29826–29841.                            Two-Stage LLM Framework for Accessible and Veri-
+                                                            fied XAI Explanations. Preprint, arXiv:2604.12543.
+Dongfang Li, Baotian Hu, Qingcai Chen, and Shan
+  He. 2023. Towards Faithful Explanations for Text        Yifei Ming, Senthil Purushwalkam, Shrey Pandit, Zix-
+  Classification with Robustness Improvement and Ex-        uan Ke, Xuan-Phi Nguyen, Caiming Xiong, and
+  planation Guided Training. In Proceedings of the 3rd      Shafiq Joty. 2025. FaithEval: Can Your Language
+  Workshop on Trustworthy Natural Language Process-         Model Stay Faithful to Context, Even If "The Moon
+  ing (TrustNLP 2023), pages 1–14.                          is Made of Marshmallows". In International Con-
+                                                            ference on Learning Representations, volume 2025,
+Ming Li, Jiuhai Chen, Lichang Chen, and Tianyi Zhou.        pages 29430–29456.
+  2024. Can LLMs speak for diverse people? tuning
+  LLMs via debate to generate controllable controver-     Benedetta Muscato, Beiduo Chen, Gizem Gezici, Bar-
+  sial statements. In Findings of the Association for       bara Plank, and Fosca Giannotti. 2026. Disagreeing
+  Computational Linguistics: ACL 2024, pages 16160–         Rationales: Rethinking Classification and Explain-
+ 16176, Bangkok, Thailand. Association for Compu-           ability Evaluation in Hate Speech Detection. arXiv
+  tational Linguistics.                                     preprint arXiv:2605.31563.
+
+Luyang Lin, Lingzhi Wang, Jinsong Guo, and Kam-           Hadas Orgad, Fazl Barez, Tal Haklay, Isabelle Lee, Mar-
+  Fai Wong. 2025. Investigating bias in LLM-based           ius Mosbach, Anja Reusch, Naomi Saphra, Byron C
+  bias detection: Disparities between LLMs and hu-          Wallace, Sarah Wiegreffe, Eric Wong, Ian Tenney,
+  man perception. In Proceedings of the 31st Inter-         and Mor Geva. 2026. Position: Interpretability Can
+  national Conference on Computational Linguistics,         Be Actionable. In Forty-third International Confer-
+  pages 10634–10649.                                        ence on Machine Learning Position Paper Track.
+
+Manikanta Loya, Divya Sinha, and Richard Futrell.         Vardhan Palod, Upasana Biswas, and Subbarao Kamb-
+ 2023. Exploring the Sensitivity of LLMs’ Decision-         hampati. 2026. Evaluating the False Trust en-
+ Making Capabilities: Insights from Prompt Variation        gendered by LLM Explanations. arXiv preprint
+ and Hyperparameters. In Findings of the Association        arXiv:2605.10930.
+ for Computational Linguistics: EMNLP 2023, pages
+ 3711–3716.                                               Shramay Palta, Peter A. Rankel, Sarah Wiegreffe, and
+                                                            Rachel Rudinger. 2026. Arguments that Alter Minds:
+Qing Lyu, Marianna Apidianaki, and Chris Callison-          LLM Rationales Sway Human (and LLM) Notions of
+  Burch. 2024. Towards Faithful Model Explana-              Plausibility. In Proceedings of the 64th Annual Meet-
+  tion in NLP: A Survey. Computational Linguistics,         ing of the Association for Computational Linguis-
+  50(2):657–723.                                            tics (Volume 1: Long Papers), pages 13132–13152,
+                                                            San Diego, California, United States. Association for
+Andreas Madsen, Sarath Chandar, and Siva Reddy. 2024.       Computational Linguistics.
+  Are Self-Explanations from Large Language Models
+  Faithful? In Findings of the Association for Com-       Arjun Panickssery, Samuel R. Bowman, and Shi Feng.
+  putational Linguistics ACL 2024, pages 295–337,           2024. LLM evaluators recognize and favor their
+  Bangkok, Thailand and virtual meeting. Association        own generations. In Proceedings of the 38th Interna-
+  for Computational Linguistics.                            tional Conference on Neural Information Processing
+                                                            Systems, NIPS ’24, Red Hook, NY, USA. Curran
+Lars Malmqvist. 2025. Sycophancy in large language          Associates Inc.
+  models: Causes and mitigations. In Intelligent
+  Computing-Proceedings of the Computing Confer-          Cecilia Panigutti, Ronan Hamon, Isabelle Hupont,
+  ence, pages 61–74. Springer.                              David Fernandez Llorca, Delia Fano Yela, Henrik
+                                                            Junklewitz, Salvatore Scalzo, Gabriele Mazzini, Ig-
+Harry Mayne, Justin Singh Kang, Dewi Gould, Kannan          nacio Sanchez, Josep Soler Garrido, and 1 others.
+  Ramchandran, Adam Mahdi, and Noah Y. Siegel.              2023. The role of explainable AI in the context of the
+  2026. A Positive Case for Faithfulness: LLM Self-         AI Act. In Proceedings of the 2023 ACM conference
+  Explanations Help Predict Model Behavior. Preprint,       on fairness, accountability, and transparency, pages
+  arXiv:2602.02639.                                         1139–1150.
+Letitia Parcalabescu and Anette Frank. 2024. On mea-          Anandi Dutta, and Subasish Das. 2026. Bridging the
+  suring faithfulness or self-consistency of natural lan-     Black Box: A Survey on Mechanistic Interpretability
+  guage explanations. In Proceedings of the 62nd An-          in AI. ACM Computing Surveys, 58(8):1–35.
+  nual Meeting of the Association for Computational
+  Linguistics (Volume 1: Long Papers), pages 6048–          Gaurang Sriramanan, Siddhant Bharti, Vinu Sankar
+  6089.                                                       Sadasivan, Shoumik Saha, Priyatham Kattakinda,
+                                                              and Soheil Feizi. 2024. LLM-Check: Investigat-
+Debjit Paul, Robert West, Antoine Bosselut, and Boi           ing Detection of Hallucinations in Large Language
+  Faltings. 2024. Making Reasoning Matter: Measur-            Models. Advances in Neural Information Processing
+  ing and Improving Faithfulness of Chain-of-Thought          Systems, 37:34188–34216.
+  Reasoning. In Findings of the Association for Com-
+  putational Linguistics: EMNLP 2024, pages 15012–          Miles Turpin, Julian Michael, Ethan Perez, and
+  15032, Miami, Florida, USA. Association for Com-            Samuel R Bowman. 2023. Language Models Don’t
+  putational Linguistics.                                     Always Say What They Think: Unfaithful Explana-
+                                                              tions in Chain-of-Thought Prompting. Advances in
+Barbara Plank. 2022. The “problem” of human label             Neural Information Processing Systems, 36:74952–
+  variation: On ground truth in data, modeling and            74965.
+  evaluation. In Proceedings of the 2022 conference on
+  empirical methods in natural language processing,         Dennis Ulmer, Alexandra Lorson, Ivan Titov, and Chris-
+  pages 10671–10682.                                          tian Hardmeier. 2026. Anthropomimetic Uncertainty:
+                                                              What Verbalized Uncertainty in Language Models is
+Leonardo Ranaldi. 2025. Survey on the role of mecha-          Missing. Transactions of the Association for Compu-
+  nistic interpretability in generative AI. Big Data and      tational Linguistics, 14:1505–1540.
+  Cognitive Computing, 9(8):193.
+                                                            Anvesh Rao Vijjini, Rakesh R Menon, Jiayi Fu,
+Marco Tulio Ribeiro, Sameer Singh, and Carlos                 Shashank Srivastava, and Snigdha Chaturvedi. 2024.
+ Guestrin. 2016. "Why should I trust you?" Explain-           SOCIALGAZE: Improving the Integration of Human
+ ing the predictions of any classifier. In Proceedings        Social Norms in Large Language Models. In Find-
+ of the 22nd ACM SIGKDD international conference              ings of the Association for Computational Linguistics:
+ on knowledge discovery and data mining, pages 1135–          EMNLP 2024, pages 16487–16506.
+ 1144.
+                                                            Keyu Wang, Jin Li, Shu Yang, Zhuoran Zhang, and
+Giuseppe Romeo and Daniela Conti. 2026. Exploring             Di Wang. 2026. When Truth Is Overridden: Uncov-
+  automation bias in human–AI collaboration: a review         ering the Internal Origins of Sycophancy in Large
+  and implications for explainable AI. Ai & Society,          Language Models. In Proceedings of the AAAI Con-
+  41(1):259–278.                                              ference on Artificial Intelligence, volume 40, pages
+                                                              33566–33574.
+Advait Sarkar. 2024a. AI should challenge, not obey.
+  Communications of the ACM, 67(10):18–21.                  Koki Wataoka, Tsubasa Takahashi, and Ryokan Ri.
+                                                              2024. Self-Preference Bias in LLM-as-a-Judge. In
+Advait Sarkar. 2024b. Large language models cannot            Neurips Safe Generative AI Workshop 2024.
+  explain themselves. In HCXAI workshop, CHI EA
+  ’24, New York, NY, USA. Association for Computing         Jason Wei, Xuezhi Wang, Dale Schuurmans, Maarten
+  Machinery.                                                   Bosma, Fei Xia, Ed Chi, Quoc V Le, Denny Zhou,
+                                                               and 1 others. 2022. Chain-of-Thought Prompting
+Paulo Bruno Serafim, Pierluigi Crescenzi, Gizem Gezici,        Elicits Reasoning in Large Language Models. Ad-
+  Eleonora Cappuccio, Salvatore Rinzivillo, and Fosca          vances in neural information processing systems,
+  Giannotti. 2024. Exploring large language models             35:24824–24837.
+  capabilities to explain decision trees. In HHAI 2024:
+  Hybrid Human AI Systems for the Social Good: Pro-         Katja Mariko Wilde and Franco Rugolon. 2025. Evalu-
+  ceedings of the Third International Conference on           ating Explainability Techniques for Machine Learn-
+  Hybrid Human-Artificial Intelligence, pages 64–72.          ing in Healthcare-A Human-Centered Approach
+  SAGE Publications 1 Oliver’s Yard, 55 City Road,            Through Expert Interviews. In Joint European Con-
+  London, EC1Y 1SP.                                           ference on Machine Learning and Knowledge Dis-
+                                                              covery in Databases, pages 219–234. Springer.
+Paulo Bruno Serafim, Rômulo Férrer Filho, Stenio Fre-
+  itas, Gizem Gezici, Fosca Giannotti, Franco Rai-          Haiyan Zhao, Hanjie Chen, Fan Yang, Ninghao Liu,
+  mondi, and Alexandre Santos. 2025. MAINLE: A                Huiqi Deng, Hengyi Cai, Shuaiqiang Wang, Dawei
+  Multi-Agent, Interactive, Natural Language Local            Yin, and Mengnan Du. 2024. Explainability for large
+  Explainer of Classification Tasks. In Joint European        language models: A survey. ACM Transactions on
+  Conference on Machine Learning and Knowledge                Intelligent Systems and Technology, 15(2):1–38.
+  Discovery in Databases, pages 149–165.
+                                                            Jingming Zhuo, Songyang Zhang, Xinyu Fang,
+Shriyank Somvanshi, Md Monzurul Islam, Amir Rafe,              Haodong Duan, Dahua Lin, and Kai Chen. 2024.
+  Anannya Ghosh Tusti, Arka Chakraborty, Anika Bait-           ProSA: Assessing and understanding the prompt sen-
+  ullah, Tausif Islam Chowdhury, Nawaf Alnawmasi,              sitivity of LLMs. In Findings of the Association
+for Computational Linguistics: EMNLP 2024, pages
+1950–1976.
+

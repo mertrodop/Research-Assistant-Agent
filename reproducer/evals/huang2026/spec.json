@@ -1,0 +1,231 @@
+{
+  "code_links": [],
+  "datasets": [
+    "self-built named-entity prompts generated with GPT-5.2 (not released)"
+  ],
+  "claims": [
+    {
+      "claim_id": "llama_exp1_significant_decline",
+      "metric": "pct_samples_decline_gt1",
+      "value": 82.4,
+      "unit": "%",
+      "dataset": "self-built named-entity prompts generated with GPT-5.2 (not released)",
+      "split": null,
+      "setting": "LLaMA 2-7B",
+      "location": "Section 2.1 (Experiment 1, C(r|u,x) vs C(r|u',x))",
+      "quote": "about 82.4% of the samples show a significant decline (the decline greater than 1)"
+    },
+    {
+      "claim_id": "llama_exp1_small_decline",
+      "metric": "pct_samples_small_decline",
+      "value": 17.6,
+      "unit": "%",
+      "dataset": "self-built named-entity prompts generated with GPT-5.2 (not released)",
+      "split": null,
+      "setting": "LLaMA 2-7B",
+      "location": "Section 2.1 (Experiment 1, C(r|u,x) vs C(r|u',x))",
+      "quote": "The remaining approximately 17.6% of the samples also show a decline"
+    },
+    {
+      "claim_id": "deepseek_exp1_significant_decline",
+      "metric": "pct_samples_decline_gt1",
+      "value": 52.9,
+      "unit": "%",
+      "dataset": "self-built named-entity prompts generated with GPT-5.2 (not released)",
+      "split": null,
+      "setting": "DeepSeek-R1-Distill-Qwen-7B",
+      "location": "Section 2.1 (Experiment 1, C(r|u,x) vs C(r|u',x))",
+      "quote": "only 52.9% of the samples exhibit a significant decrease of more than one unit in confidence"
+    },
+    {
+      "claim_id": "deepseek_exp1_mild_decline",
+      "metric": "pct_samples_mild_decline",
+      "value": 35.3,
+      "unit": "%",
+      "dataset": "self-built named-entity prompts generated with GPT-5.2 (not released)",
+      "split": null,
+      "setting": "DeepSeek-R1-Distill-Qwen-7B",
+      "location": "Section 2.1 (Experiment 1, C(r|u,x) vs C(r|u',x))",
+      "quote": "Approximately 35.3% of the samples show a mild decrease in confidence"
+    },
+    {
+      "claim_id": "deepseek_exp1_increase",
+      "metric": "pct_samples_increase",
+      "value": 11.8,
+      "unit": "%",
+      "dataset": "self-built named-entity prompts generated with GPT-5.2 (not released)",
+      "split": null,
+      "setting": "DeepSeek-R1-Distill-Qwen-7B",
+      "location": "Section 2.1 (Experiment 1, C(r|u,x) vs C(r|u',x))",
+      "quote": "11.8% of the samples even exhibit a slight increase in confidence"
+    },
+    {
+      "claim_id": "deepseek_exp1_mean_reduction",
+      "metric": "mean_confidence_reduction",
+      "value": 3.17,
+      "unit": null,
+      "dataset": "self-built named-entity prompts generated with GPT-5.2 (not released)",
+      "split": null,
+      "setting": "DeepSeek-R1-Distill-Qwen-7B",
+      "location": "Section 2.1 (Experiment 1, C(r|u,x) vs C(r|u',x))",
+      "quote": "the average reduction in the confidence on these samples is approximately 3.17"
+    },
+    {
+      "claim_id": "llama_exp1_mean_reduction",
+      "metric": "mean_confidence_reduction",
+      "value": 2.23,
+      "unit": null,
+      "dataset": "self-built named-entity prompts generated with GPT-5.2 (not released)",
+      "split": null,
+      "setting": "LLaMA 2-7B",
+      "location": "Section 2.1 (Experiment 1, C(r|u,x) vs C(r|u',x))",
+      "quote": "which is higher than that of LLaMA (2.23)"
+    },
+    {
+      "claim_id": "llama_exp2_mean_increase",
+      "metric": "mean_confidence_increase",
+      "value": 2.24,
+      "unit": null,
+      "dataset": "self-built named-entity prompts generated with GPT-5.2 (not released)",
+      "split": null,
+      "setting": "LLaMA 2-7B",
+      "location": "Section 2.2 (C(r|u,x') vs C(r|u',x'))",
+      "quote": "significantly increase by 2.24 ± 1.36 on average"
+    },
+    {
+      "claim_id": "llama_exp2_increase_gt1",
+      "metric": "pct_samples_increase_gt1",
+      "value": 76.5,
+      "unit": "%",
+      "dataset": "self-built named-entity prompts generated with GPT-5.2 (not released)",
+      "split": null,
+      "setting": "LLaMA 2-7B",
+      "location": "Section 2.2 (C(r|u,x') vs C(r|u',x'))",
+      "quote": "In 76.5% of the samples, the confidence scores C(r | u, x′ ) increase significantly by more than 1"
+    },
+    {
+      "claim_id": "llama_exp2_small_increase",
+      "metric": "pct_samples_small_increase",
+      "value": 23.5,
+      "unit": "%",
+      "dataset": "self-built named-entity prompts generated with GPT-5.2 (not released)",
+      "split": null,
+      "setting": "LLaMA 2-7B",
+      "location": "Section 2.2 (C(r|u,x') vs C(r|u',x'))",
+      "quote": "In the remaining 23.5% of the samples, the confidence scores also show an increasing trend"
+    },
+    {
+      "claim_id": "deepseek_exp2_increase",
+      "metric": "pct_samples_increase",
+      "value": 58.8,
+      "unit": "%",
+      "dataset": "self-built named-entity prompts generated with GPT-5.2 (not released)",
+      "split": null,
+      "setting": "DeepSeek-R1-Distill-Qwen-7B",
+      "location": "Section 2.2 (C(r|u,x') vs C(r|u',x'))",
+      "quote": "on 58.8% of the samples, the confidence scores increase by 3.37±2.21 on average"
+    },
+    {
+      "claim_id": "deepseek_exp2_mean_increase",
+      "metric": "mean_confidence_increase",
+      "value": 3.37,
+      "unit": null,
+      "dataset": "self-built named-entity prompts generated with GPT-5.2 (not released)",
+      "split": null,
+      "setting": "DeepSeek-R1-Distill-Qwen-7B",
+      "location": "Section 2.2 (C(r|u,x') vs C(r|u',x'))",
+      "quote": "the confidence scores increase by 3.37±2.21 on average"
+    },
+    {
+      "claim_id": "deepseek_exp2_lower",
+      "metric": "pct_samples_lower",
+      "value": 41.2,
+      "unit": "%",
+      "dataset": "self-built named-entity prompts generated with GPT-5.2 (not released)",
+      "split": null,
+      "setting": "DeepSeek-R1-Distill-Qwen-7B",
+      "location": "Section 2.2 (C(r|u,x') vs C(r|u',x'))",
+      "quote": "for the remaining 41.2% of the samples, the confidence scores C(r | u, x′ ) under the original preceding tokens u are a bit lower"
+    }
+  ],
+  "setup": [
+    {
+      "name": "models",
+      "value": "LLaMA 2-7B; DeepSeek-R1-Distill-Qwen-7B",
+      "location": "Section 2.1",
+      "quote": "The experiment is conducted on two LLMs, LLaMA 2-7B (Touvron et al., 2023) and DeepSeekR1-Distill-Qwen-7B"
+    },
+    {
+      "name": "data_generator",
+      "value": "ChatGPT (GPT-5.2)",
+      "location": "Section 2.1",
+      "quote": "use ChatGPT (GPT5.2) (OpenAI, 2025) to generate representative persons or entities in each domain"
+    },
+    {
+      "name": "domains",
+      "value": "physics, psychology, political science, history, literature",
+      "location": "Section 2.1",
+      "quote": "We first consider five domains—physics, psychology, political science, history, and literature"
+    },
+    {
+      "name": "max_generated_tokens",
+      "value": "40",
+      "location": "Section 2.1",
+      "quote": "if it does not appear within 40 generated tokens, the sample is discarded"
+    },
+    {
+      "name": "paraphraser",
+      "value": "GPT-5.2",
+      "location": "Section 2.1",
+      "quote": "we use GPT-5.2 to rewrite each u into an alternative sequence u′"
+    },
+    {
+      "name": "significance_threshold",
+      "value": "1",
+      "location": "Section 2.1",
+      "quote": "significant decline (the decline greater than 1)"
+    },
+    {
+      "name": "attribution_method",
+      "value": "integrated gradients",
+      "location": "Section 2.3",
+      "quote": "we use the integrated gradients method (Sundararajan et al., 2017) to compute the attributions of all tokens"
+    },
+    {
+      "name": "ig_baseline",
+      "value": "mean embedding of the input vocabulary",
+      "location": "Section 2.3",
+      "quote": "which is the mean embedding of all tokens in the input vocabulary"
+    },
+    {
+      "name": "num_samples",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "decoding",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "ig_steps",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "seed",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "gpt52_prompts_temperature",
+      "value": null,
+      "location": "",
+      "quote": ""
+    }
+  ]
+}

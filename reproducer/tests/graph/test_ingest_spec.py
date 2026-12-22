@@ -67,7 +67,23 @@ def test_paper_source_is_spec_folder_name() -> None:
     ("data", "reason"),
     [
         ("{not json", "invalid ReproSpec"),
-        (_fixture(claims=[]), "invalid ReproSpec"),
+        (
+            _fixture(
+                claims=[
+                    {
+                        "claim_id": "c",
+                        "metric": "m",
+                        "value": 1.0,
+                        "dataset": "d",
+                        "split": None,
+                        "setting": None,
+                        "location": "Table 1",
+                        "quote": None,
+                    }
+                ]
+            ),
+            "invalid ReproSpec",
+        ),  # fmt: skip
         (_fixture(extra_field=1), "invalid ReproSpec"),
         (_fixture(code_links=["https://gitlab.com/a/b"]), "no GitHub repository"),
     ],
@@ -93,3 +109,33 @@ def test_missing_spec_file_fails(tmp_path: Path) -> None:
     out = ingest_spec({"spec_path": str(tmp_path / "nope" / "spec.json")}, {})
     assert out["status"] == "configure_failed"
     assert "cannot read spec" in out["failure_reason"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "outcome", "reasons"),
+    [
+        ({"code_links": []}, "blocked", ("no_code_link",)),
+        ({"claims": []}, "no_reproducible_claims", ("no_reproducible_claims",)),
+        ({"claims": [], "code_links": []}, "no_reproducible_claims",
+         ("no_reproducible_claims", "no_code_link")),
+    ],
+)  # fmt: skip
+def test_empty_links_or_claims_are_triaged_never_configured(
+    tmp_path: Path, changes: dict[str, Any], outcome: str, reasons: tuple[str, ...]
+) -> None:
+    """D58: code_links=[] / claims=[] end the graph at ingest_spec with status triaged: no
+    clone, no configure, no LLM call, nothing written."""
+    out = tmp_path / "runs" / "x"
+    path = _spec_file(tmp_path, _fixture(**changes))
+
+    def no_llm(node: str) -> Any:
+        raise AssertionError("no LLM call expected")
+
+    graph = build_configure_graph({"store": RunStore(out), "llm_for": no_llm, "budget": Budget()})
+    final = graph.invoke({"out_dir": str(out), "spec_path": str(path), "status": "running"})
+    assert final["status"] == "triaged"
+    assert (final["triage"].outcome, final["triage"].reasons) == (outcome, reasons)
+    assert final["failure_reason"].startswith(f"triage: {outcome}")
+    assert "source" not in final and "repo_url" not in final  # configure never ran
+    assert not (out / "repo").exists()
+    assert (out / EVIDENCE_FILE).read_text() == (out / EVENTS_FILE).read_text() == ""

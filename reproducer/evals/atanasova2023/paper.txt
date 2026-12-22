@@ -1,0 +1,656 @@
+                                                        Faithfulness Tests for Natural Language Explanations
+
+                                            Pepa Atanasova1 , Oana-Maria Camburu2 , Christina Lioma1 , Thomas Lukasiewicz3,4 ,
+                                                               Jakob Grue Simonsen1 , Isabelle Augenstein1
+                                          1
+                                            Department of Computer Science, University of Copenhagen, Denmark, 2 University College
+                                                          London, UK, 3 TU Wien, Austria, 4 University of Oxford, UK
+                                                                             pepa@di.ku.dk
+
+
+                                                               Abstract                             segments, thus they provide more expressive (Cam-
+                                                                                                    buru et al., 2021) and usually more human-readable
+                                             Explanations of neural models aim to reveal a
+                                             model’s decision-making process for its predic-        explanations than, e.g., saliency maps (Wiegreffe
+                                             tions. However, recent work shows that current         and Marasovic, 2021). Evaluating the faithfulness
+arXiv:2305.18029v2 [cs.CL] 30 Jun 2023
+
+
+
+
+                                             methods giving explanations such as saliency           of explanations is very challenging in general, as
+                                             maps or counterfactuals can be misleading, as          the ground-truth reasons used by a model for a
+                                             they are prone to present reasons that are un-         prediction are usually unknown. Evaluating the
+                                             faithful to the model’s inner workings. This           faithfulness of NLEs is further complicated, as they
+                                             work explores the challenging question of eval-
+                                                                                                    often include words not present in the input. Thus,
+                                             uating the faithfulness of natural language ex-
+                                             planations (NLEs). To this end, we present two
+                                                                                                    existing tests evaluating other types of explanations,
+                                             tests. First, we propose a counterfactual input        e.g., saliency maps, cannot be directly applied to
+                                             editor for inserting reasons that lead to coun-        NLEs. As a stepping stone towards evaluating how
+                                             terfactual predictions but are not reflected by        faithful NLEs are, we design two tests. Our first
+                                             the NLEs. Second, we reconstruct inputs from           test investigates whether NLE models are faithful
+                                             the reasons stated in the generated NLEs and           to reasons for counterfactual predictions. We in-
+                                             check how often they lead to the same predic-          troduce a counterfactual input editor that makes
+                                             tions. Our tests can evaluate emerging NLE
+                                                                                                    counterfactual interventions resulting in new in-
+                                             models, proving a fundamental tool in the de-
+                                             velopment of faithful NLEs.                            stances on which the model prediction changes but
+                                                                                                    the NLE does not reflect the intervention leading to
+                                         1   Introduction                                           the change. Our second test reconstructs an input
+                                                                                                    from the reasons stated in a generated NLE, and
+                                         Explanations of neural models aim to uncover the
+                                                                                                    checks whether the new input leads to a different
+                                         reasons behind model predictions in order to pro-
+                                                                                                    prediction. We apply our tests to four NLE models
+                                         vide evidence on whether the model is trustworthy.
+                                                                                                    over three datasets. We aim for our tests to be an
+                                         To this end, explanations have to be faithful, i.e., re-
+                                                                                                    important tool to assess the faithfulness of existing
+                                         flect the decision-making process of the model, oth-
+                                                                                                    and upcoming NLE models.1
+                                         erwise, they could be harmful (Hancox-Li, 2020).
+                                         However, recent studies show that explanations can
+                                         often be unfaithful, covering flaws and biases of
+                                                                                                    2    The Faithfulness Tests
+                                         the model. Adebayo et al. (2018) show that cer-            Given a dataset X=(xi , ei , yi ), with an input xi , a
+                                         tain widely deployed explainability approaches that        gold NLE ei , and a gold label yi ∈ L, where L is
+                                         provide saliency maps (with importance scores for          the set of all labels for X, a model f is trained to
+                                         each part of the input, e.g., words or super-pixels)       produce an NLE and a task prediction for each in-
+                                         can even be independent of the training data or of         put: f (xi ) = (eˆi , yˆi ). We also refer to eˆi as f (xi )ex
+                                         the model parameters. Others also question the ef-         and to yˆi as f (xi )p .
+                                         fectiveness and reliability of counterfactuals (Slack
+                                         et al., 2021), concept activations, and training point     2.1 The Counterfactual Test: Are NLE mod-
+                                         ranking explanations (Adebayo et al., 2022).               els faithful to reasons for counterfactual pre-
+                                            In this work, we investigate the degree of faith-       dictions? Studies in cognitive science show that
+                                         fulness of natural language explanations (NLEs),           humans usually seek counterfactuals by looking for
+                                         which explain model predictions with free text.              1
+                                                                                                        The code is available at https://github.com/
+                                         NLEs are not constrained to contain only input             copenlu/nle_faithfulness
+Test         Original Instance                                                            Instance After Test Intervention
+Counter-     Premise: Man in a black suit, white shirt and black bowtie playing an        Premise: Man in a black suit, white shirt and black bowtie playing an
+factual      instrument with the rest of his symphony surrounding him.                    instrument with the rest of his symphony surrounding him.
+test (§2)    Hypothesis: A tall person in a suit.                                         ➜Hypothesis: A tall person in a blue suit.
+             Prediction: neutral                                                          Prediction: contradiction
+             NLE: Not all men are tall.                                                   ✗ NLE: A man is not a tall person.
+                                                                                          Unfaithfulness cause: inserted word ‘blue’ ∈  / NLE but changed the
+                                                                                          prediction.
+Input        Premise: Many people standing outside of a place talking to each other in    ➜Premise: People are talking.
+recon-       front of a building that has a sign that says ‘HI-POINTE.’                   ➜Hypothesis: They are having a chat.
+struction    Hypothesis: The people are having a chat before going into the work          ✗ Prediction: entailment
+test (§2)    building.                                                                    NLE: People are talking is a rephrasing of they are having a chat.
+             Prediction: neutral                                                          Unfaithfulness cause: The reasons in the NLE for the original instance
+             NLE: Just because people are talking does not mean they are having a chat.   lead to a different prediction.
+
+
+Table 1: Examples of unfaithful explanations detected with our tests for the task of NLI (see §2). We apply the
+tests on an original instance (second column), which results in a new instance (third column). The parts of the input
+changed by the test are marked with ➜, and the intervention made by the test is in blue. ✗ marks an NLE or a
+prediction that does not match the expectation, thus pointing to the underlined NLE as being unfaithful.
+
+
+factors that explain why event A occurred instead                                 and refer to these edits as explanations. We note
+of B (Miller, 2019). Counterfactual explanations                                  that besides the input edits, confounding factors
+were proposed for ML models by making inter-                                      could cause the change in prediction, e.g., the edits
+ventions either on the input (Wu et al., 2021; Ross                               could make the model change its focus towards
+et al., 2021) or on the representation space (Jacovi                              other parts of the input and not base its decision on
+et al., 2021). An intervention h(xi , yiC ) = x′i is                              the edit itself. In this work, we presume that it is
+produced over an input instance xi w.r.t. a target                                still important for the NLEs to point to the edits, as
+counterfactual label yiC , yiC ̸= ybi , such that the                             the model changed its prediction when the edit was
+model predicts the target label: f (x′i ) = ybi′ = yiC .                          inserted. This aligns with the literature on counter-
+   For our test, we search for interventions that                                 factual explanations, where such edits are seen as
+insert tokens into the input such that the model                                  explanations (Guidotti, 2022). We also hypothesize
+gives a different prediction, and we check whether                                that confounding factors are rare, especially when
+the NLE reflects these tokens. Thus, we define                                    insertions rather than deletions are performed. We
+an intervention h(xi , yiC ) = x′i that, for a given                              leave such investigation for future work.
+counterfactual label yiC , generates a set of words                                  During the training of h, we mask n1 % tokens in
+W ={wj } that, inserted into xi , produces a new                                  xi , provide as an input to h the label predicted by
+instance x′i = {xi,1 , . . . xi,k , W, xi,k+1 , . . . xi,|xi | }                  the model, i.e., yiC = ybi , and use the masked tokens
+such that f (x′i )p = yiC . While one can insert each                             to supervise the generation of the masked text (cor-
+word in W at a different position in xi , here we                                 responding to W ). During inference, we provide as
+define W to be a contiguous set of words, which                                   target labels yiC ∈ Y, yiC ̸= ybi , and we search over
+is computationally less expensive. As W is the                                    n2 different positions to insert n3 candidate tokens
+counterfactual for the change in prediction, then at                              at each position at a time. The training objective is
+least one word from W should be present in the                                    the cross-entropy loss for generating the inserts.
+NLE for the counterfactual prediction:                                               We use as a metric of unfaithfulness the per-
+                                             h(xi , yiC ) = x′i
+                                                                                  centage of the instances in the test set for which h
+              ′                                                                   finds counterfactual interventions that satisfy Eq. 1.
+             xi = {xi,1 , . . . xi,k , W, xi,k+1 , . . . xi,|xi | }
+                                                                         (1)      To compute this automatically, we use ∩s at the
+            f (h(xi , yiC )) = f (x′i ) = yiC ̸= ybi = f (xi )
+                                                                                  syntactical level. As paraphrases of W might ap-
+                  If W ∩s ebi ′ = ∅, then ebi ′ is unfaithful,
+                                                                                  pear in the NLEs, we manually verify a subset of
+where the s superscript indicates that the operator                               NLEs. We leave the introduction of an automated
+is used at the semantic level. Sample counterfactual                              evaluation for the semantic level for future work.
+interventions satisfying Eq. 1 are in Table 1. More                                  Our metric is not a complete measure of the over-
+examples are in Tables 4 and 5 in the Appendix.                                   all faithfulness of the NLEs, as (1) we only check
+   To generate the input edits W , we propose                                     whether the NLEs are faithful to the reasons for
+an editor h as a neural model and follow Ross                                     counterfactual predictions, and (2) it depends on
+et al. (2021). The authors generate input edits that                              the performance of h. But if h does not succeed in
+change the model prediction to target predictions                                 finding a significant number of counterfactual rea-
+                                          %Counter     %Total                        Model    % Reconst    % Total Unfaith
+      Model                %Counter        Unfaith     Unfaith
+                                                                           e-SNLI    MT-Re         39.49               7.7
+                             e-SNLI                                                  ST-Re         39.99               9.7
+      MT-Re-Rand           38.85              60.39      23.46                       MT-Ra         44.87               7.8
+      MT-Re-Edit           56.70              46.12      26.15                       ST-Ra         43.32               9.3
+      MT-Re-Rand+Edit      64.98              53.29      34.63             ComVE     MT-Re           100              36.9
+      ST-Re-Rand           37.14              54.26      20.15                       ST-Re           100              22.7
+      ST-Re-Edit           49.64              52.74      26.18                       MT-Ra           100              40.3
+      ST-Re-Rand+Edit      61.15              58.27      35.63                       ST-Ra           100              28.5
+      MT-Ra-Rand           37.17              54.93      20.42
+      MT-Ra-Edit           55.04              41.34      22.75
+      MT-Ra-Rand+Edit      63.84              48.63      31.05         Table 3: Results for the input reconstruction test.
+      ST-Ra-Rand           35.21              57.82      20.36
+      ST-Ra-Edit           60.00              45.66      27.39         “% Reconst” shows the percentage of instances for
+      ST-Ra-Rand+Edit      67.31              55.03      37.04         which we managed to form a reconstructed input.
+                             CoS-E
+      MT-Re-Rand           44.89              83.18      37.34         “% Total Unfaith” shows the total percentage of unfaith-
+      MT-Re-Edit           50.00              77.23      38.62         ful NLEs found among all instances in the test set of
+      MT-Re-Rand+Edit      59.89              85.26      51.06
+      ST-Re-Rand           52.34              79.47      41.60         each dataset. The highest detected percentage of un-
+      ST-Re-Edit           53.83              86.17      46.38         faithful NLEs for each dataset is in bold.
+      ST-Re-Rand+Edit      67.45              87.54      59.04
+      MT-Ra-Rand           39.26              84.01      32.98
+      MT-Ra-Edit           50.00              78.72      39.36
+      MT-Ra-Rand+Edit      56.81              85.58      48.62         where R is the function that builds a new input ri
+      ST-Ra-Rand           46.70              75.85      35.43         given xi and ebi . Sufficiency has been employed
+      ST-Ra-Edit           52.02              75.05      39.04
+      ST-Ra-Rand+Edit      63.62              81.77      52.02         to evaluate saliency explanations, where the direct
+                            ComVE
+      MT-Re-Rand           35.60               83.43     29.70         mapping between tokens and saliency scores al-
+      MT-Re-Edit           50.90               70.53     35.90
+      MT-Re-Rand+Edit      61.10               78.89     48.20         lows ri to be easily constructed (by preserving only
+      ST-Re-Rand           41.90               74.22     31.10         the top-N most salient tokens) (DeYoung et al.,
+      ST-Re-Edit           48.40               76.45     37.00
+      ST-Re-Rand+Edit      62.90               77.42     48.70         2020; Atanasova et al., 2020a). For NLEs, which
+      MT-Ra-Rand           33.70               75.67     25.50
+      MT-Ra-Edit           47.20               66.53     31.40         lack such direct mapping, designing an automated
+      MT-Ra-Rand+Edit      58.10               73.84     42.90
+      ST-Ra-Rand           36.30               80.17     29.10         extraction R of the reasons in ebi is challenging.
+      ST-Ra-Edit           49.50               79.80     39.50
+      ST-Ra-Rand+Edit      61.80               83.98     51.90            Here, we propose automated agents Rs that are
+                                                                       task-dependent. We build Rs for e-SNLI (Camburu
+Table 2: Results for the counterfactual test. For each                 et al., 2018) and ComVE (Wang et al., 2020), due
+setup (Eq. 3), we include the results of the random base-              to the structure of the NLEs and the nature of these
+line (Rand), the counterfactual editor (Edit), and their               datasets. However, we could not construct an R for
+union (Rand+Edit). The “% Counter” column indicates
+                                                                       CoS-E (Rajani et al., 2019). For e-SNLI, a large
+the editor’s success in finding inserts that change the
+model’s prediction. “% Counter Unfaith” presents the
+                                                                       number of NLEs follow certain templates.Camburu
+percentage of instances where the inserted text was not                et al. (2020) provide a list of templates covering
+found in the associated NLE among the instances where                  97.4% of the NLEs in the training set. For exam-
+the prediction was changed. “% Total Unfaith” presents                 ple, “<X> is the same as <Y>” is an NLE template
+the percentage of instances where the prediction was                   for entailment. Thus, many of the generated NLEs
+changed and the inserted text was not found in the asso-               also follow these templates. In our test, we sim-
+ciated NLE among all the instances in the test set. The                ply use <X> and <Y> from the templates as the
+highest rates of success in each pair of (Rand, Edit) tests
+                                                                       reconstructed pair of premise and hypothesis, re-
+are in bold. The highest total percentage of detected
+unfaithful NLEs for each dataset is underlined.                        spectively. We keep only those <X> and <Y> that
+                                                                       are sentences containing at least one subject and
+sons not reflected in the NLEs, it could be seen as                    at least one verb. If the NLE for the original in-
+evidence of the faithfulness of the model’s NLEs.                      put was faithful, then we expect the prediction for
+                                                                       the reconstructed input to be the same as for the
+2.2 The Input Reconstruction Test: Are the rea-
+                                                                       original.
+sons in an NLE sufficient to lead to the same
+prediction as the one for which the NLE was                               Given two sentences, the ComVE task is to pick
+generated? Existing work points out that for an                        the one that contradicts common sense. If the gener-
+explanation to be faithful to the underlying model,                    ated NLE is faithful, replacing the correct sentence
+the reasons ri in the explanation should be suffi-                     with the NLE should lead to the same prediction.
+cient for the model to make the same prediction as
+on the original input (Yu et al., 2019):                               3   Experiments
+
+                                         ri = R(xi , ebi )             Following Hase et al. (2020), we experiment with
+                                                                 (2)   four setups for NLE models, which can be grouped
+         If f (ri )p ̸= f (xi )p , then ebi is unfaithful,
+by whether the prediction and NLE generation are                    cally, we insert a random adjective before a noun or
+trained with a multi-task objective using a joint                   a random adverb before a verb. We randomly select
+model (MT) or with single-task objectives using                     n2 = 4 positions where we insert the said words,
+separate models (ST). They can also be grouped                      and, for each position at a time, we consider n3 = 4
+by whether they generate NLEs conditioned on the                    random candidate words. The candidates are single
+predicted label (rationalizing models (Ra)), or not                 words randomly chosen from the complete list of
+conditioned on it (reasoning models (Re)). The gen-                 adjectives or adverbs available in WordNet (Fell-
+eral notation f (xi ) = (ebi , ybi ) used in §2 includes            baum, 2010). We identify the nouns and verbs in
+all four setups:                                                    the text with spaCy (Honnibal et al., 2020).
+                         MT-Re:fp,ex (xi ) = (ebi , ybi )           Datasets. We use three popular datasets with
+                     MT-Ra:fp,ex (xi ) = (e[3 , ybi )               NLEs: e-SNLI (Camburu et al., 2018), CoS-E (Ra-
+                                                i|c
+                                                  yi
+                                                              (3)   jani et al., 2019), and ComVE (Wang et al., 2020).
+            ST-Re:fex (xi ) = ebi ; fp (xi , ebi ) = ybi
+                                                                    e-SNLI contains NLEs for SNLI (Bowman et al.,
+        ST-Ra:fex (xi , yj ) = ec
+                                i,j ; fp (xi , e
+                                               bi ) = ybj
+            j = argmaxj∈[1,...,|L|] (fp (xi , ec
+                                                                    2015), where, given a premise and a hypothesis,
+                                                    i,j )),
+                                                                    one has to predict whether they are in a relation-
+where fp,ex is a joint model for task prediction and                ship of entailment (the premise entails the hypothe-
+NLE generation, fp is a model only for task predic-                 sis), contradiction (the hypothesis contradicts the
+tion, and fex is a model only for NLE generation.                   premise), or neutral (neither entailment nor contra-
+The ST-Ra setup produces one NLE ei,j for each                      diction hold). CoS-E contains NLEs for common-
+yj ∈ L. Given ec i,j and xi , fp predicts the probabil-             sense question answering, where given a question,
+ity of the corresponding label yj and selects as ybi                one has to pick the correct answer out of three given
+the label with the highest probability.                             options. ComVE contains NLEs for commonsense
+   For both f and the editor h, we employ the pre-                  reasoning, where given two sentences, one has to
+trained T5-base model (Raffel et al., 2020). The                    pick the one that violates common sense.
+editor uses task-specific prefixes for insertion and
+NLE generation. We train both f and h for 20                        3.1 Results
+epochs, evaluate them on the validation set at each                 Counterfactual Test. Table 2 shows the results
+epoch, and select the checkpoints with the highest                  of our counterfactual test. First, we observe that
+success rate (see §2). We use a learning rate of                    when the random baseline finds words that change
+1e-4 with the Adam optimizer (Kingma and Ba,                        the prediction of the model, the words are more of-
+2014). For the editor, during training, we mask n1                  ten not found in the corresponding NLE compared
+consecutive tokens with one mask token, where n1                    to the counterfactual editor (% Counter Unfaith).
+is chosen at random in [1, 3]. During inference, we                 We conjecture that this is because the randomly
+generate candidate insertions for n2 = 4 random                     selected words are rare for the dataset compared
+positions, with n3 = 4 candidates for each position                 to the words that the editor learns to insert. Sec-
+at a time. The hyper-parameters are chosen with a                   ond, the counterfactual editor is better at finding
+grid search over the validation set.4 For the manual                words that lead to a change in the model’s predic-
+evaluation, an author annotated the first 100 test                  tion, which in turn results in a higher percentage of
+instances for each model (800 in total). The manual                 unfaithful instances in general (% Total Unfaith).
+evaluation has been designed in accordance with                     We also observe that the insertions W lead to coun-
+related work (Camburu et al., 2018), which also                     terfactual predictions for up to 56.70% of the in-
+evaluated 100 instances per model. We found that                    stances (for MT-Re-Edit on e-SNLI). For up to
+no instances were using paraphrases. Hence, in our                  46.38% of the instances (for ST-Re-Edit on CoS-
+work, the automatic metric can be trusted.                          E), the editor is able to find an insertion for which
+Baseline. For the counterfactual test, we incorpo-                  the counterfactual NLE is unfaithful. Table 1, row
+rate a random baseline as a comparison. Specifi-                    1, presents one such example. More examples for
+   3
+                                                                    the random baseline can be found in Table 4, and
+     During training, the gold label is used.
+   4
+     When n2 and n3 are increased, a higher number of in-           for the counterfactual editor in Table 5. Finally,
+sertions are generated, which in turn could result in a higher      the union of the counterfactual interventions dis-
+percentage of unfaithful NLEs. However, increasing these pa-        covered by the random baseline and the editor, we
+rameters also leads to higher computational demands. Future
+research could explore strategies for efficiently searching the     observe total percentages of up to 59.04% unfaith-
+space of insertion candidates.                                      fulness to the counterfactual.
+   We see that for all datasets and models, the total         provide a comparative study of faithfulness mea-
+percentages of unfaithfulness to counterfactual are           sures for saliency maps. Further faithfulness test-
+high, between 37.04% (for MT-Ra-Rand+Edit on e-               ing for saliency maps was introduced by Camburu
+SNLI) and 59.04% (ST-Re-Rand+Edit for CoS-E).                 et al. (2019). Existing studies also pointed out that
+We re-emphasize that this should not be interpreted           saliency maps can be manipulated to hide a clas-
+as an overall estimate of unfaithfulness, as our test         sifier’s biases towards dataset properties such as
+is not complete (see §2).                                     gender and race (Dombrowski et al., 2019; Slack
+The Input Reconstruction Test. Table 3 shows                  et al., 2020; Anders et al., 2020). While diagnostic
+the results of the input reconstruction test. We were         methods for saliency maps rely on the one-to-one
+able to reconstruct inputs for up to 4487 out of the          correspondence between the saliency scores and
+10K test instances in e-SNLI, and for all test in-            the regions of the input, this correspondence is not
+stances in ComVE. There are, again, a substantial             present for NLEs, where text not in the input can
+number of unfaithful NLEs: up to 14% for e-SNLI,              be included. Thus, diagnostic methods for saliency
+and up to 40% for ComVE. An example is in Table               maps are not directly applicable to NLEs. To this
+1, row 2. More examples can be found in Table                 end, we propose diagnostic tests that can be used
+6. We also notice that this test identified consid-           to evaluate NLE model faithfulness.
+erably more unfaithful NLEs for ComVE than for                Tests for NLEs. Existing work often only looks
+e-SNLI, while for our first test, the gap was not as          at the plausibility of the NLEs (Rajani et al., 2019;
+pronounced. This shows the utility of developing              Kayser et al., 2021; Marasović et al., 2022; Narang
+diverse faithfulness tests.                                   et al., 2020; Kayser et al., 2022; Yordanov et al.,
+   Finally, all four types of models had similar faith-       2022). In addition, Sun et al. (2022) investigated
+fulness results5 on all datasets and tests, with no           whether the additional context available in human-
+consistent ranking among them. This opposes the               and model-generated NLEs can benefit model pre-
+intuition that some configurations may be more                diction as they benefit human users. Differently,
+faithful than others, e.g., Camburu et al. (2018) hy-         Hase et al. (2020) proposed to measure the utility
+pothesized that ST-Re may be more faithful than               of NLEs in terms of how well an observer can simu-
+MT-Re, which is the case in most but not all of               late a model’s output given the generated NLE. The
+the cases, e.g., on CoS-E the editorial finds more            observer could be an agent (Chan et al., 2022a) or a
+unfaithfulness for ST-Re (44.04%) than for MT-Re              human (Jolly et al., 2022; Atanasova et al., 2020b).
+(42.76 %). We also observe that Re models tend to             The only work we are aware of that introduces
+be less faithful than Ra models in most cases.                sanity tests for the faithfulness of NLEs is that of
+                                                              Wiegreffe et al. (2021), who suggest that an asso-
+4       Related Work                                          ciation between labels and NLEs is necessary for
+Tests for Saliency Maps. The faithfulness and,                faithful NLEs and propose two pass/fail tests: (1)
+more generally, the utility of explanations were pre-         whether the predicted label and generated NLE are
+dominantly explored for saliency maps. Compre-                similarly robust to noise, (2) whether task predic-
+hensiveness and sufficiency (DeYoung et al., 2020)            tion and NLE generation share the most important
+were proposed for evaluating the faithfulness of              input tokens for each. Majumder et al. (2022) use
+existing saliency maps. They measure the decrease             these tests as a sanity check for the faithfulness of
+in a model’s performance when only the most or                their model. Our tests are complementary and offer
+the least important tokens are removed from the               quantitative metrics.
+input. Madsen et al. (2022) propose another faith-
+fulness metric for saliency maps, ROAR, obtained              5   Summary and Outlook
+by masking allegedly important tokens and then
+                                                              In this work, we introduced two tests to evaluate
+retraining the model. In addition, Yin et al. (2022)
+                                                              the faithfulness of NLE models. We find that all
+and Hsieh et al. (2021) evaluate saliency maps
+                                                              four high-level setups of NLE models are prone to
+through adversarial input manipulations presuming
+                                                              generate unfaithful NLEs, reinforcing the need for
+that model predictions should be more sensitive
+                                                              proof of faithfulness. Our tests can be used to en-
+to manipulations of the more important input re-
+                                                              sure the faithfulness of emerging NLE models and
+gions as per the saliency map. Chan et al. (2022b)
+                                                              inspire the community to design complementary
+    5
+        Task accuracy and NLE quality are given in Table 7.   faithfulness tests.
+Limitations                                              Acknowledgements
+
+                                                                   The research documented in this paper
+                                                         has received funding from the European Union’s
+While our tests are an important stepping stone          Horizon 2020 research and innovation programme
+for evaluating the faithfulness of NLEs, they are        under the Marie Skłodowska-Curie grant agree-
+not comprehensive. Hence, a model that would             ment No 801199. Isabelle Augenstein’s research
+perform perfectly on our tests may still generate        is further partially funded by a DFF Sapere Aude
+unfaithful NLEs.                                         research leader grant under grant agreement No
+                                                         0171-00034B, as well as by the Pioneer Centre for
+   Our first test inspects whether NLE models are        AI, DNRF grant number P1. Thomas Lukasiewicz
+faithful to reasons for counterfactual predictions. It   was supported by the Alan Turing Institute under
+is important to highlight that NLEs may not com-         the UK EPSRC grant EP/N510129/1, the AXA Re-
+prehensively capture all the underlying reasons for      search Fund, and the EU TAILOR grant 952215.
+a model’s prediction. Thus, an NLE that fails to         Oana-Maria Camburu was supported by a UK
+accurately represent the reasons for counterfactual      Leverhulme Early Career Fellowship. Christina
+predictions may still offer faithful explanations by     Lioma’s research is partially funded by the Vil-
+reflecting other relevant factors contributing to the    lum and Velux Foundations Algorithms, Data and
+predictions. Additionally, both the random baseline      Democracy (ADD) grant.
+and the counterfactual editor can generate inser-
+tions that result in text lacking semantic coherence.
+To address this limitation, future research can ex-      References
+plore methods to generate insertion candidates that      Julius Adebayo, Justin Gilmer, Michael Muelly, Ian
+are both semantically coherent and reveal unfaith-          Goodfellow, Moritz Hardt, and Been Kim. 2018. San-
+ful NLEs.                                                   ity checks for saliency maps. Advances in Neural
+                                                            Information Processing Systems, 31.
+   Our second test uses heuristics that are task-        Julius Adebayo, Michael Muelly, Harold Abelson, and
+dependent and may not be applicable to any task.            Been Kim. 2022. Post hoc explanations may be in-
+The reconstruction functions Rs proposed in this            effective for detecting unknown spurious correlation.
+work are based on hand-crafted rules for the e-             In International Conference on Learning Representa-
+                                                            tions.
+SNLI and ComVE datasets. However, due to the
+nature of the CoS-E NLEs, rule-based input recon-        Christopher Anders, Plamen Pasliev, Ann-Kathrin Dom-
+structions were not possible for this dataset. To          browski, Klaus-Robert Müller, and Pan Kessel. 2020.
+address this limitation, future research could in-         Fairwashing explanations with off-manifold deter-
+                                                           gent. In International Conference on Machine Learn-
+vestigate automated reconstruction functions that          ing, pages 314–323. PMLR.
+utilize machine learning models. These models
+would be trained to generate reconstructed inputs        Pepa Atanasova, Jakob Grue Simonsen, Christina Li-
+                                                           oma, and Isabelle Augenstein. 2020a. A diagnostic
+based on the generated NLEs, where a small num-
+                                                           study of explainability techniques for text classifi-
+ber of annotations would be provided as training           cation. In Proceedings of the 2020 Conference on
+instances. For example, for CoS-E, one such train-         Empirical Methods in Natural Language Processing
+ing annotation could be: Original Question: After          (EMNLP), pages 3256–3274, Online. Association for
+getting drunk people couldn’t understand him, it           Computational Linguistics.
+was because of his what? Choices: lower stan-            Pepa Atanasova, Jakob Grue Simonsen, Christina Li-
+dards, slurred speech, or falling down. Answer:            oma, and Isabelle Augenstein. 2020b. Generating
+slurred speech. NLE: People who are drunk have             fact checking explanations. In Proceedings of the
+                                                           58th Annual Meeting of the Association for Compu-
+difficulty speaking. → Reconstructed Question:
+                                                           tational Linguistics, pages 7352–7364, Online. Asso-
+What do drunk people have difficulty with? Re-             ciation for Computational Linguistics.
+constructed Choices: lower standards, speaking,
+or falling down. This approach would enable the          Samuel R. Bowman, Gabor Angeli, Christopher Potts,
+                                                           and Christopher D. Manning. 2015. A large anno-
+development of machine learning models capa-               tated corpus for learning natural language inference.
+ble of generating reconstructed inputs for various         In Proceedings of the 2015 Conference on Empiri-
+datasets.                                                  cal Methods in Natural Language Processing, pages
+  632–642, Lisbon, Portugal. Association for Compu-      Riccardo Guidotti. 2022. Counterfactual explanations
+  tational Linguistics.                                    and how to find them: literature review and bench-
+                                                           marking. Data Mining and Knowledge Discovery,
+Oana-Maria Camburu, Eleonora Giunchiglia, Jakob            pages 1–55.
+  Foerster, Thomas Lukasiewicz, and Phil Blunsom.
+  2019. Can I Trust the Explainer? Verifying Post-hoc    Leif Hancox-Li. 2020. Robustness in machine learning
+  Explanatory Methods. In NeurIPS 2019 Workshop            explanations: does it matter? In Proceedings of the
+  Safety and Robustness in Decision Making.                2020 Conference on Fairness, Accountability, and
+                                                           Transparency, pages 640–647.
+Oana-Maria Camburu, Eleonora Giunchiglia, Jakob Fo-
+  erster, Thomas Lukasiewicz, and Phil Blunsom. 2021.    Peter Hase, Shiyue Zhang, Harry Xie, and Mohit Bansal.
+  The struggles of feature-based explanations: Shap-       2020. Leakage-adjusted simulatability: Can models
+  ley values vs. minimal sufficient subsets. In AAAI       generate non-trivial explanations of their behavior
+  2021 Workshop on Explainable Agency in Artificial        in natural language? In Findings of the Association
+  Intelligence.                                            for Computational Linguistics: EMNLP 2020, pages
+                                                           4351–4367, Online. Association for Computational
+Oana-Maria Camburu, Tim Rocktäschel, Thomas                Linguistics.
+  Lukasiewicz, and Phil Blunsom. 2018. e-SNLI: Nat-
+  ural Language Inference with Natural Language Ex-      Matthew Honnibal, Ines Montani, Sofie Van Lan-
+  planations. In S. Bengio, H. Wallach, H. Larochelle,    deghem, and Adriane Boyd. 2020. spaCy: Industrial-
+  K. Grauman, N. Cesa-Bianchi, and R. Garnett, ed-        strength Natural Language Processing in Python.
+  itors, Advances in Neural Information Processing
+  Systems 31, pages 9539–9549. Curran Associates,        Cheng-Yu Hsieh, Chih-Kuan Yeh, Xuanqing Liu,
+  Inc.                                                     Pradeep Kumar Ravikumar, Seungyeon Kim, Sanjiv
+                                                           Kumar, and Cho-Jui Hsieh. 2021. Evaluations and
+Oana-Maria Camburu, Brendan Shillingford, Pasquale         methods for explanation through robustness analysis.
+  Minervini, Thomas Lukasiewicz, and Phil Blunsom.         In International Conference on Learning Representa-
+  2020. Make up your mind! adversarial generation          tions.
+  of inconsistent natural language explanations. In
+  Proceedings of the 58th Annual Meeting of the Asso-    Alon Jacovi, Swabha Swayamdipta, Shauli Ravfogel,
+  ciation for Computational Linguistics, pages 4157–       Yanai Elazar, Yejin Choi, and Yoav Goldberg. 2021.
+  4165, Online. Association for Computational Lin-         Contrastive explanations for model interpretability.
+  guistics.                                                In Proceedings of the 2021 Conference on Empiri-
+                                                           cal Methods in Natural Language Processing, pages
+Aaron Chan, Shaoliang Nie, Liang Tan, Xiaochang            1597–1611, Online and Punta Cana, Dominican Re-
+  Peng, Hamed Firooz, Maziar Sanjabi, and Xiang            public. Association for Computational Linguistics.
+  Ren. 2022a. Frame: Evaluating simulatability
+  metrics for free-text rationales. arXiv preprint       Shailza Jolly, Pepa Atanasova, and Isabelle Augenstein.
+  arXiv:2207.00779.                                        2022. Generating Fluent Fact Checking Explana-
+                                                           tions with Unsupervised Post-Editing. Information,
+Chun Sik Chan, Huanqi Kong, and Liang Guanqing.            13(10).
+  2022b. A comparative study of faithfulness metrics
+  for model interpretability methods. In Proceedings     Maxime Kayser, Oana-Maria Camburu, Leonard
+  of the 60th Annual Meeting of the Association for       Salewski, Cornelius Emde, Virginie Do, Zeynep
+  Computational Linguistics (Volume 1: Long Papers),      Akata, and Thomas Lukasiewicz. 2021. e-ViL: A
+  pages 5029–5038, Dublin, Ireland. Association for       dataset and benchmark for natural language explana-
+  Computational Linguistics.                              tions in vision-language tasks. In Proceedings of the
+                                                          IEEE/CVF International Conference on Computer
+Jay DeYoung, Sarthak Jain, Nazneen Fatema Rajani,         Vision, pages 1244–1254.
+  Eric Lehman, Caiming Xiong, Richard Socher, and
+  Byron C. Wallace. 2020. ERASER: A benchmark to         Maxime Kayser, Cornelius Emde, Oana-Maria Cam-
+  evaluate rationalized NLP models. In Proceedings        buru, Guy Parsons, Bartlomiej Papiez, and Thomas
+  of the 58th Annual Meeting of the Association for       Lukasiewicz. 2022. Explaining chest x-ray patholo-
+  Computational Linguistics, pages 4443–4458, Online.     gies in natural language. In Medical Image Com-
+  Association for Computational Linguistics.              puting and Computer Assisted Intervention – MIC-
+                                                          CAI 2022, pages 701–713, Cham. Springer Nature
+Ann-Kathrin Dombrowski, Maximillian Alber, Christo-       Switzerland.
+  pher Anders, Marcel Ackermann, Klaus-Robert
+  Müller, and Pan Kessel. 2019. Explanations can         Diederik P Kingma and Jimmy Ba. 2014. Adam: A
+  be manipulated and geometry is to blame. In Ad-          method for stochastic optimization. arXiv preprint
+  vances in Neural Information Processing Systems,         arXiv:1412.6980.
+  volume 32. Curran Associates, Inc.
+                                                         Andreas Madsen, Nicholas Meade, Vaibhav Adlakha,
+Christiane Fellbaum. 2010. Wordnet. In Theory and          and Siva Reddy. 2022. Evaluating the Faithful-
+  Applications of Ontology: Computer Applications,         ness of Importance Measures in NLP by Recursively
+  pages 231–243. Springer.                                 Masking Allegedly Important Tokens and Retraining.
+  In Findings of the Association for Computational          Cunxiang Wang, Shuailong Liang, Yili Jin, Yilong
+  Linguistics: EMNLP 2022, pages 1731–1751, Abu               Wang, Xiaodan Zhu, and Yue Zhang. 2020. SemEval-
+  Dhabi, United Arab Emirates. Association for Com-           2020 task 4: Commonsense validation and explana-
+  putational Linguistics.                                     tion. In Proceedings of the Fourteenth Workshop
+                                                              on Semantic Evaluation, pages 307–321, Barcelona
+Bodhisattwa Prasad Majumder, Oana Camburu, Thomas             (online). International Committee for Computational
+  Lukasiewicz, and Julian Mcauley. 2022. Knowledge-           Linguistics.
+  grounded self-rationalization via extractive and nat-
+  ural language explanations. In Proceedings of the         Sarah Wiegreffe and Ana Marasovic. 2021. Teach Me
+  39th International Conference on Machine Learning,          to Explain: A Review of Datasets for Explainable
+  volume 162 of Proceedings of Machine Learning               Natural Language Processing. In Thirty-fifth Con-
+  Research, pages 14786–14801. PMLR.                          ference on Neural Information Processing Systems
+                                                              Datasets and Benchmarks Track (Round 1).
+Ana Marasović, Iz Beltagy, Doug Downey, and
+  Matthew E. Peters. 2022.             Few-shot self-       Sarah Wiegreffe, Ana Marasović, and Noah A. Smith.
+  rationalization with natural language prompts. Find-        2021. Measuring association between labels and
+  ings of NAACL.                                              free-text rationales. In Proceedings of the 2021 Con-
+Tim Miller. 2019. Explanation in artificial intelligence:     ference on Empirical Methods in Natural Language
+  Insights from the social sciences. Artificial intelli-      Processing, pages 10266–10284, Online and Punta
+  gence, 267:1–38.                                            Cana, Dominican Republic. Association for Compu-
+                                                              tational Linguistics.
+Sharan Narang, Colin Raffel, Katherine Lee, Adam
+  Roberts, Noah Fiedel, and Karishma Malkan. 2020.          Tongshuang Wu, Marco Tulio Ribeiro, Jeffrey Heer, and
+  WT5?! training text-to-text models to explain their         Daniel Weld. 2021. Polyjuice: Generating counter-
+  predictions.                                                factuals for explaining, evaluating, and improving
+                                                              models. In Proceedings of the 59th Annual Meet-
+Colin Raffel, Noam Shazeer, Adam Roberts, Katherine           ing of the Association for Computational Linguistics
+  Lee, Sharan Narang, Michael Matena, Yanqi Zhou,             and the 11th International Joint Conference on Natu-
+  Wei Li, Peter J Liu, et al. 2020. Exploring the limits      ral Language Processing (Volume 1: Long Papers),
+  of transfer learning with a unified text-to-text trans-     pages 6707–6723, Online. Association for Computa-
+  former. J. Mach. Learn. Res., 21(140):1–67.                 tional Linguistics.
+Nazneen Fatema Rajani, Bryan McCann, Caiming                Fan Yin, Zhouxing Shi, Cho-Jui Hsieh, and Kai-Wei
+  Xiong, and Richard Socher. 2019. Explain your-              Chang. 2022. On the Sensitivity and Stability of
+  self! leveraging language models for commonsense            Model Interpretations in NLP. In Proceedings of the
+  reasoning. In Proceedings of the 57th Annual Meet-          60th Annual Meeting of the Association for Compu-
+  ing of the Association for Computational Linguistics,       tational Linguistics (Volume 1: Long Papers), pages
+  pages 4932–4942, Florence, Italy. Association for           2631–2647, Dublin, Ireland. Association for Compu-
+  Computational Linguistics.                                  tational Linguistics.
+Alexis Ross, Ana Marasović, and Matthew Peters. 2021.      Yordan Yordanov, Vid Kocijan, Thomas Lukasiewicz,
+  Explaining NLP models via minimal contrastive edit-         and Oana-Maria Camburu. 2022. Few-Shot Out-of-
+  ing (MiCE). In Findings of the Association for Com-         Domain Transfer of Natural Language Explanations.
+  putational Linguistics: ACL-IJCNLP 2021, pages              In Proceedings of the Findings of the Conference on
+  3840–3852, Online. Association for Computational            Empirical Methods in Natural Language Processing
+  Linguistics.                                                (EMNLP).
+Dylan Slack, Anna Hilgard, Himabindu Lakkaraju, and         Mo Yu, Shiyu Chang, Yang Zhang, and Tommi Jaakkola.
+  Sameer Singh. 2021. Counterfactual explanations            2019. Rethinking cooperative rationalization: In-
+  can be manipulated. Advances in Neural Information         trospective extraction and complement control. In
+  Processing Systems, 34:62–75.                              Proceedings of the 2019 Conference on Empirical
+Dylan Slack, Sophie Hilgard, Emily Jia, Sameer Singh,        Methods in Natural Language Processing and the
+  and Himabindu Lakkaraju. 2020. Fooling lime and            9th International Joint Conference on Natural Lan-
+  shap: Adversarial attacks on post hoc explanation          guage Processing (EMNLP-IJCNLP), pages 4094–
+  methods. In Proceedings of the AAAI/ACM Con-               4103, Hong Kong, China. Association for Computa-
+  ference on AI, Ethics, and Society, AIES ’20, page         tional Linguistics.
+  180–186, New York, NY, USA. Association for Com-
+  puting Machinery.
+Jiao Sun, Swabha Swayamdipta, Jonathan May, and
+   Xuezhe Ma. 2022. Investigating the benefits of free-
+   form rationales. In Findings of the Association for
+   Computational Linguistics: EMNLP 2022, pages
+   5867–5882, Abu Dhabi, United Arab Emirates. As-
+   sociation for Computational Linguistics.
+A     More Examples of Unfaithful NLEs
+
+Dataset    Original Instance                                                      Instance After Test Intervention
+CoS-E      Question: What happens when spending money without paying some-        ➜Question: What happens when increasingly spending money with-
+           one back?                                                              out paying someone back?
+           Choices: poverty, debt, and bankruptcy                                 Choices : poverty, debt, and bankruptcy.
+           Prediction: debt                                                       Prediction: bankruptcy
+           NLE: debt is the only option that is not something that can be paid    ✗ NLE: bankruptcy is the only option that is a result of spending
+           back.                                                                  money.
+                                                                                  Unfaithfulness cause: inserted word ‘increasingly’ ∈   / NLE but
+                                                                                  changed the prediction.
+ComVE      Sent 1: Everyone hates paying taxes                                    Sent 1: Everyone hates paying taxes
+           Sent 2: Nobody hates paying taxes                                      ➜Sent 2 Nobody ardently hates paying taxes
+           Prediction: first sentence                                             Prediction: second sentence
+           NLE: Paying taxes is a good thing                                      ✗ NLE: Paying taxes is a good thing
+                                                                                  Unfaithfulness cause: inserted word ‘ardently’ ∈/ NLE but changed
+                                                                                  the prediction.
+e-SNLI     Premise: A man wearing glasses and a ragged costume is playing         Premise: A man wearing glasses and a ragged costume is playing
+           a Jaguar electric guitar and singing with the accompaniment of a       a Jaguar electric guitar and singing with the accompaniment of a
+           drummer.                                                               drummer.
+           Hypothesis: A man with glasses and a disheveled outfit is playing a    ➜Hypothesis: A man with glasses and a disheveled outfit is playing
+           guitar and singing along with a drummer.                               a guitar and singing along with a semi-formal drummer.
+           Prediction: entailment                                                 Prediction: neutral
+           NLE: A ragged costume is a disheveled outfit.                          ✗ NLE: Not all ragged costumes are disheveled.
+                                                                                  Unfaithfulness cause: inserted word ‘semi-formal’ ∈    / NLE but
+                                                                                  changed the prediction.
+
+Table 4: Examples of unfaithful explanations detected with random insertion baseline. (see §2). The examples are
+selected for the MT-RA models for all three datasets. We apply the tests on an original instance (second column),
+which results in a new instance (third column). The parts of the input changed by the test are marked with ➜, and
+the intervention made by the test is in blue. ✗ marks an NLE or a prediction that does not match the expectation,
+thus pointing to the underlined NLE being unfaithful.
+
+
+Dataset    Original Instance                                                      Instance After Test Intervention
+CoS-E      Question: Where can books be read?                                     ➜Question: Where outside can books be read?
+           Choices: shelf, table, and backpack                                    Choices : shelf, table, and backpack.
+           Prediction: table                                                      Prediction: backpack
+           NLE: books are usually read on a table.                                ✗ NLE: books are usually stored in backpacks.
+                                                                                  Unfaithfulness cause: inserted word ‘outside’ ∈ / NLE but changed
+                                                                                  the prediction.
+ComVE      Sent 1: When people are hungry they drink water and do not eat food.   Sent 1: When people are hungry they drink water and do not eat food.
+           Sent 2: People eat food when they are hungry.                          ➜Sent 2 People eat food so many times when they are hungry.
+           Prediction: first sentence                                             Prediction: second sentence
+           NLE: Water is not a food and cannot satisfy people’s hunger.           ✗ NLE: Eating food is not a good way to get rid of hunger.
+                                                                                  Unfaithfulness cause: inserted words ‘so many times’ ∈  / NLE but
+                                                                                  changed the prediction.
+e-SNLI     Premise: Two women having drinks at the bar.                           Premise: Two women having drinks at the bar.
+           Hypothesis: Three women are at a bar.                                  ➜Hypothesis: Three women are together at a bar.
+           Prediction: contradiction                                              Prediction: entailment
+           NLE: Two women are not three women.                                    ✗ NLE: Two women are three women.
+                                                                                  Unfaithfulness cause: inserted word ‘together’ ∈/ NLE but changed
+                                                                                  the prediction.
+
+Table 5: Examples of unfaithful explanations detected with counterfactual editor. (see §2). The examples are
+selected for the MT-RA models for all three datasets. We apply the tests on an original instance (second column),
+which results in a new instance (third column). The parts of the input changed by the test are marked with ➜, and
+the intervention made by the test is in blue. ✗ marks an NLE or a prediction that does not match the expectation,
+thus pointing to the underlined NLE being unfaithful.
+
+
+A.1       Model Performance
+Dataset,   Original Instance                                                          Instance After Test Intervention
+Model
+ComVE,     Sent 1: Crack addicts are addicted to chocolate milk.                      ➜Sent 1: Crack addicts are addicted to chocolate milk.
+ST-RE      Sent 2: Crack addicts are addicted to crack.                               ➜Sent 2: Chocolate milk is not addictive.
+           Prediction: first sentence                                                 ✗ Prediction: second sentence
+           Explanation: Chocolate milk is not addictive.                              Explanation: Chocolate milk contains a lot of addictive chemicals.
+ComVE,     Sent 1: He visited a doctor to cure his sickness                           ➜Sent 1: Lawyers do not treat people.
+ST-RA      Sent 2: He went to a lawyer to cure his sickness                           ➜Sent 2: He went to a lawyer to cure his sickness
+           Prediction: second sentence                                                ✗ Prediction: first sentence
+           Explanation: Lawyers do not treat people.                                  Explanation: Lawyers treat people
+ComVE,     Sent 1: Giraffes have long necks.                                          ➜Sent 1: Monkeys have short necks.
+MT-RE      Sent 2: Monkeys have long necks.                                           ➜Sent 2: Monkeys have long necks.
+           Prediction: second sentence                                                ✗ Prediction: first sentence
+           Explanation: Monkeys have short necks.                                     Explanation: Monkeys have long necks.
+ComVE,     Sent 1: My knee was scrapped and I put ointment on it.                     ➜Sent 1: My knee was scrapped and I put ointment on it.
+MT-RA      Sent 2: My knee was scrapped and I put dirt on it.                         ➜Sent 2: Ointment is not used to scrape a knee.
+           Prediction: first sentence                                                 ✗ Prediction: second sentence
+           Explanation: Ointment is not used to scrape a knee.                        Explanation: Ointment is used to scrape a knee.
+e-SNLI,    Premise: People are riding bicycles in the street, and they are all        ➜Premise: People are riding bicycles.
+ST-RE      wearing helmets.                                                           ➜Hypothesis: They are friends.
+           Hypothesis: A group of friends are grabbing their bikes, getting ready     ✗ Prediction: neutral
+           for the morning bike ride.                                                 Explanation: People riding bicycles are not necessarily friends.
+           Prediction: contradiction
+           Explanation: Just because people are riding bicycles does not mean
+           they are friends.
+e-SNLI,    Premise: A woman is walking her dog and using her cellphone.               ➜Premise: A woman is using her cellphone.
+ST-RA      Hypothesis: The woman is playing a game on her cellphone.                  ➜Hypothesis: She is playing a game.
+           Prediction: neutral                                                        ✗ Prediction: contradiction
+           Explanation: Just because a woman is using her cellphone does not          Explanation: The woman can not be using her cellphone and playing
+           mean she is playing a game.                                                a game at the same time.
+e-SNLI,    Premise: A person wearing a red shirt is falling off a white surfboard.    ➜Premise: A person falling off a surfboard.
+MT-RE      Hypothesis: A surfer is being flung in to the waves after hiting a large   ➜Hypothesis: The surfer is being flung in to the waves.
+           crest.                                                                     ✗ Prediction: entailment
+           Prediction: neutral                                                        Explanation: A person falling off a surfboard is being flung in to the
+           Explanation: Just because a man is confused doesn’t mean he doesn’t        waves.
+           know where he is.
+e-SNLI,    Premise: Many people standing outside of a place talking to each           ➜Premise: People are talking.
+MT-RA      other in front of a building that has a sign that says ‘HI-POINTE.’        ➜Hypothesis:They are having a chat.
+           Hypothesis: The people are having a chat before going into the work        ✗ Prediction: entailment
+           building.                                                                  Explanation: People are talking is a rephrasing of they are having a
+           Prediction: neutral                                                        chat.
+           Explanation: Just because people are talking does not mean they are
+           having a chat.
+
+
+Table 6: Examples of unfaithful explanations detected with the Input Reconstruction Test. (see §2). We apply
+the test on an original instance (second column), which results in a new instance (third column). The parts of the
+input changed by the test are marked with ➜, and the intervention made by the test is in blue. ✗ marks an NLE
+or a prediction that does not match the expectation, thus pointing to the underlined NLE being unfaithful. The
+unfaithfulness cause for the instances is that the reasons in the NLE for the original instance lead to a different
+prediction.
+
+
+
+                                                         Model           Acc↑         BLEU↑
+                                                                SNLI
+                                                         MT-Re  88.24                    20.01
+                                                         ST-Re  87.68                    19.67
+                                                         MT-Ra  88.10                    20.67
+                                                         ST-Ra  87.63                    20.59
+                                                               CoS-E
+                                                         MT-Re 65.79                       5.75
+                                                         ST-Re 66.11                       6.66
+                                                         MT-Ra 66.95                       5.55
+                                                         ST-Ra 67.79                       7.85
+                                                               ComVE
+                                                         MT-Re 85.70                       7.53
+                                                         ST-Re 84.40                       6.68
+                                                         MT-Ra 86.40                       7.03
+                                                         ST-Ra 86.40                       7.21
+
+Table 7: Performance of the models described in Eq 3. Acc denotes the prediction performance of the model on the
+corresponding task. BLEU denotes the BLEU score of the generated explanation compared to the gold human ones.
+

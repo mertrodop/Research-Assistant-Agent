@@ -206,7 +206,8 @@ def spec_to_evidence(
                 source=source,
                 locator=claim.location,
                 content=claim.model_dump(mode="json", exclude={"location"}),
-                confidence="observed",
+                # D58: a value read off a figure (quote None) is derived, not observed
+                confidence="derived" if claim.from_figure else "observed",
                 authority="paper",
             )
         )

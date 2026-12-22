@@ -46,7 +46,29 @@ class ResultClaim(_Frozen):
     split: str | None
     setting: str | None
     location: str
-    quote: str
+    # D58: None only for a value read off a figure (location "Figure ..." / "Fig. ..."): it is
+    # recorded as derived evidence and a run against it is at most inferred (value_from_figure)
+    quote: str | None
+
+    @property
+    def from_figure(self) -> bool:
+        return self.quote is None
+
+    @model_validator(mode="after")
+    def _quote_or_figure(self) -> Self:
+        if self.quote is None and not is_figure_location(self.location):
+            raise ValueError(
+                f"claim {self.claim_id!r}: quote=None is allowed only for a value read off a "
+                f"figure (location starting 'Figure' or 'Fig.'), got location {self.location!r}"
+            )
+        return self
+
+
+FIGURE_PREFIXES = ("Figure", "Fig.")
+
+
+def is_figure_location(location: str) -> bool:
+    return location.strip().startswith(FIGURE_PREFIXES)
 
 
 class SetupField(_Frozen):
@@ -61,9 +83,11 @@ class SetupField(_Frozen):
 
 
 class ReproSpec(_Frozen):
-    code_links: tuple[str, ...] = Field(min_length=1)
+    # D58: empty code_links / claims are valid; they route to triage (blocked: no_code_link /
+    # no_reproducible_claims), never to configure or an LLM (domain/triage.py)
+    code_links: tuple[str, ...]
     datasets: tuple[str, ...]
-    claims: tuple[ResultClaim, ...] = Field(min_length=1)
+    claims: tuple[ResultClaim, ...]
     setup: tuple[SetupField, ...]
 
     @model_validator(mode="after")
@@ -1297,7 +1321,7 @@ class ClaimMap(_Frozen):
                 return None
             return opt
 
-        claim_text = (claim.setting or "", claim.dataset, claim.quote)
+        claim_text = (claim.setting or "", claim.dataset, claim.quote or "")
         dests: Counter[str | None] = Counter()
         for ca in self.claim_args:
             opt = option(ca.flag, "claim_args")

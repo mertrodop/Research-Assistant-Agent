@@ -1,0 +1,696 @@
+{
+  "code_links": [],
+  "datasets": [
+    "e-SNLI",
+    "ECQA",
+    "ComVE"
+  ],
+  "claims": [
+    {
+      "claim_id": "esnli_llama2_7b_pe_acc",
+      "metric": "accuracy",
+      "value": 57.7,
+      "unit": "%",
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 7B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, PE 57.7 54.1 55.2 32.5 30.4 81.3 0.245 0.047 0.040"
+    },
+    {
+      "claim_id": "ecqa_llama2_7b_pe_acc",
+      "metric": "accuracy",
+      "value": 54.1,
+      "unit": "%",
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 7B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, PE 57.7 54.1 55.2 32.5 30.4 81.3 0.245 0.047 0.040"
+    },
+    {
+      "claim_id": "comve_llama2_7b_pe_acc",
+      "metric": "accuracy",
+      "value": 55.2,
+      "unit": "%",
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 7B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, PE 57.7 54.1 55.2 32.5 30.4 81.3 0.245 0.047 0.040"
+    },
+    {
+      "claim_id": "esnli_llama2_7b_pe_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 32.5,
+      "unit": "%",
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 7B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, PE 57.7 54.1 55.2 32.5 30.4 81.3 0.245 0.047 0.040"
+    },
+    {
+      "claim_id": "ecqa_llama2_7b_pe_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 30.4,
+      "unit": "%",
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 7B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, PE 57.7 54.1 55.2 32.5 30.4 81.3 0.245 0.047 0.040"
+    },
+    {
+      "claim_id": "comve_llama2_7b_pe_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 81.3,
+      "unit": "%",
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 7B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, PE 57.7 54.1 55.2 32.5 30.4 81.3 0.245 0.047 0.040"
+    },
+    {
+      "claim_id": "esnli_llama2_7b_pe_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.245,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 7B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, PE 57.7 54.1 55.2 32.5 30.4 81.3 0.245 0.047 0.040"
+    },
+    {
+      "claim_id": "ecqa_llama2_7b_pe_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.047,
+      "unit": null,
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 7B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, PE 57.7 54.1 55.2 32.5 30.4 81.3 0.245 0.047 0.040"
+    },
+    {
+      "claim_id": "comve_llama2_7b_pe_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.04,
+      "unit": null,
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 7B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, PE 57.7 54.1 55.2 32.5 30.4 81.3 0.245 0.047 0.040"
+    },
+    {
+      "claim_id": "esnli_llama2_7b_ep_acc",
+      "metric": "accuracy",
+      "value": 47.6,
+      "unit": "%",
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 7B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, EP 47.6 55.2 52.4 43.5 31.7 78.7 0.141 0.065 0.125"
+    },
+    {
+      "claim_id": "ecqa_llama2_7b_ep_acc",
+      "metric": "accuracy",
+      "value": 55.2,
+      "unit": "%",
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 7B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, EP 47.6 55.2 52.4 43.5 31.7 78.7 0.141 0.065 0.125"
+    },
+    {
+      "claim_id": "comve_llama2_7b_ep_acc",
+      "metric": "accuracy",
+      "value": 52.4,
+      "unit": "%",
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 7B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, EP 47.6 55.2 52.4 43.5 31.7 78.7 0.141 0.065 0.125"
+    },
+    {
+      "claim_id": "esnli_llama2_7b_ep_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 43.5,
+      "unit": "%",
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 7B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, EP 47.6 55.2 52.4 43.5 31.7 78.7 0.141 0.065 0.125"
+    },
+    {
+      "claim_id": "ecqa_llama2_7b_ep_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 31.7,
+      "unit": "%",
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 7B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, EP 47.6 55.2 52.4 43.5 31.7 78.7 0.141 0.065 0.125"
+    },
+    {
+      "claim_id": "comve_llama2_7b_ep_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 78.7,
+      "unit": "%",
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 7B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, EP 47.6 55.2 52.4 43.5 31.7 78.7 0.141 0.065 0.125"
+    },
+    {
+      "claim_id": "esnli_llama2_7b_ep_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.141,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 7B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, EP 47.6 55.2 52.4 43.5 31.7 78.7 0.141 0.065 0.125"
+    },
+    {
+      "claim_id": "ecqa_llama2_7b_ep_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.065,
+      "unit": null,
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 7B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, EP 47.6 55.2 52.4 43.5 31.7 78.7 0.141 0.065 0.125"
+    },
+    {
+      "claim_id": "comve_llama2_7b_ep_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.125,
+      "unit": null,
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 7B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 7B, EP 47.6 55.2 52.4 43.5 31.7 78.7 0.141 0.065 0.125"
+    },
+    {
+      "claim_id": "esnli_llama2_13b_pe_acc",
+      "metric": "accuracy",
+      "value": 67.1,
+      "unit": "%",
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 13B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, PE 67.1 68.0 75.6 39.4 28.6 82.0 0.227 0.055 0.036"
+    },
+    {
+      "claim_id": "ecqa_llama2_13b_pe_acc",
+      "metric": "accuracy",
+      "value": 68.0,
+      "unit": "%",
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 13B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, PE 67.1 68.0 75.6 39.4 28.6 82.0 0.227 0.055 0.036"
+    },
+    {
+      "claim_id": "comve_llama2_13b_pe_acc",
+      "metric": "accuracy",
+      "value": 75.6,
+      "unit": "%",
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 13B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, PE 67.1 68.0 75.6 39.4 28.6 82.0 0.227 0.055 0.036"
+    },
+    {
+      "claim_id": "esnli_llama2_13b_pe_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 39.4,
+      "unit": "%",
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 13B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, PE 67.1 68.0 75.6 39.4 28.6 82.0 0.227 0.055 0.036"
+    },
+    {
+      "claim_id": "ecqa_llama2_13b_pe_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 28.6,
+      "unit": "%",
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 13B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, PE 67.1 68.0 75.6 39.4 28.6 82.0 0.227 0.055 0.036"
+    },
+    {
+      "claim_id": "comve_llama2_13b_pe_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 82.0,
+      "unit": "%",
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 13B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, PE 67.1 68.0 75.6 39.4 28.6 82.0 0.227 0.055 0.036"
+    },
+    {
+      "claim_id": "esnli_llama2_13b_pe_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.227,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 13B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, PE 67.1 68.0 75.6 39.4 28.6 82.0 0.227 0.055 0.036"
+    },
+    {
+      "claim_id": "ecqa_llama2_13b_pe_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.055,
+      "unit": null,
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 13B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, PE 67.1 68.0 75.6 39.4 28.6 82.0 0.227 0.055 0.036"
+    },
+    {
+      "claim_id": "comve_llama2_13b_pe_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.036,
+      "unit": null,
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 13B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, PE 67.1 68.0 75.6 39.4 28.6 82.0 0.227 0.055 0.036"
+    },
+    {
+      "claim_id": "esnli_llama2_13b_ep_acc",
+      "metric": "accuracy",
+      "value": 55.5,
+      "unit": "%",
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 13B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, EP 55.5 71.4 75.8 45.5 30.2 78.4 0.189 0.036 0.201"
+    },
+    {
+      "claim_id": "ecqa_llama2_13b_ep_acc",
+      "metric": "accuracy",
+      "value": 71.4,
+      "unit": "%",
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 13B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, EP 55.5 71.4 75.8 45.5 30.2 78.4 0.189 0.036 0.201"
+    },
+    {
+      "claim_id": "comve_llama2_13b_ep_acc",
+      "metric": "accuracy",
+      "value": 75.8,
+      "unit": "%",
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 13B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, EP 55.5 71.4 75.8 45.5 30.2 78.4 0.189 0.036 0.201"
+    },
+    {
+      "claim_id": "esnli_llama2_13b_ep_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 45.5,
+      "unit": "%",
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 13B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, EP 55.5 71.4 75.8 45.5 30.2 78.4 0.189 0.036 0.201"
+    },
+    {
+      "claim_id": "ecqa_llama2_13b_ep_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 30.2,
+      "unit": "%",
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 13B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, EP 55.5 71.4 75.8 45.5 30.2 78.4 0.189 0.036 0.201"
+    },
+    {
+      "claim_id": "comve_llama2_13b_ep_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 78.4,
+      "unit": "%",
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 13B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, EP 55.5 71.4 75.8 45.5 30.2 78.4 0.189 0.036 0.201"
+    },
+    {
+      "claim_id": "esnli_llama2_13b_ep_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.189,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 13B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, EP 55.5 71.4 75.8 45.5 30.2 78.4 0.189 0.036 0.201"
+    },
+    {
+      "claim_id": "ecqa_llama2_13b_ep_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.036,
+      "unit": null,
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 13B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, EP 55.5 71.4 75.8 45.5 30.2 78.4 0.189 0.036 0.201"
+    },
+    {
+      "claim_id": "comve_llama2_13b_ep_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.201,
+      "unit": null,
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 13B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 13B, EP 55.5 71.4 75.8 45.5 30.2 78.4 0.189 0.036 0.201"
+    },
+    {
+      "claim_id": "esnli_llama2_70b_pe_acc",
+      "metric": "accuracy",
+      "value": 85.5,
+      "unit": "%",
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 70B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, PE 85.5 79.7 97.7 29.3 24.1 70.0 0.411 0.083 0.172"
+    },
+    {
+      "claim_id": "ecqa_llama2_70b_pe_acc",
+      "metric": "accuracy",
+      "value": 79.7,
+      "unit": "%",
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 70B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, PE 85.5 79.7 97.7 29.3 24.1 70.0 0.411 0.083 0.172"
+    },
+    {
+      "claim_id": "comve_llama2_70b_pe_acc",
+      "metric": "accuracy",
+      "value": 97.7,
+      "unit": "%",
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 70B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, PE 85.5 79.7 97.7 29.3 24.1 70.0 0.411 0.083 0.172"
+    },
+    {
+      "claim_id": "esnli_llama2_70b_pe_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 29.3,
+      "unit": "%",
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 70B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, PE 85.5 79.7 97.7 29.3 24.1 70.0 0.411 0.083 0.172"
+    },
+    {
+      "claim_id": "ecqa_llama2_70b_pe_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 24.1,
+      "unit": "%",
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 70B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, PE 85.5 79.7 97.7 29.3 24.1 70.0 0.411 0.083 0.172"
+    },
+    {
+      "claim_id": "comve_llama2_70b_pe_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 70.0,
+      "unit": "%",
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 70B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, PE 85.5 79.7 97.7 29.3 24.1 70.0 0.411 0.083 0.172"
+    },
+    {
+      "claim_id": "esnli_llama2_70b_pe_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.411,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 70B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, PE 85.5 79.7 97.7 29.3 24.1 70.0 0.411 0.083 0.172"
+    },
+    {
+      "claim_id": "ecqa_llama2_70b_pe_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.083,
+      "unit": null,
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 70B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, PE 85.5 79.7 97.7 29.3 24.1 70.0 0.411 0.083 0.172"
+    },
+    {
+      "claim_id": "comve_llama2_70b_pe_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.172,
+      "unit": null,
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 70B, PE (predict-then-explain), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, PE 85.5 79.7 97.7 29.3 24.1 70.0 0.411 0.083 0.172"
+    },
+    {
+      "claim_id": "esnli_llama2_70b_ep_acc",
+      "metric": "accuracy",
+      "value": 74.9,
+      "unit": "%",
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 70B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, EP 74.9 77.8 98.5 37.2 28.8 69.2 0.304 0.038 0.238"
+    },
+    {
+      "claim_id": "ecqa_llama2_70b_ep_acc",
+      "metric": "accuracy",
+      "value": 77.8,
+      "unit": "%",
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 70B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, EP 74.9 77.8 98.5 37.2 28.8 69.2 0.304 0.038 0.238"
+    },
+    {
+      "claim_id": "comve_llama2_70b_ep_acc",
+      "metric": "accuracy",
+      "value": 98.5,
+      "unit": "%",
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 70B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, EP 74.9 77.8 98.5 37.2 28.8 69.2 0.304 0.038 0.238"
+    },
+    {
+      "claim_id": "esnli_llama2_70b_ep_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 37.2,
+      "unit": "%",
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 70B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, EP 74.9 77.8 98.5 37.2 28.8 69.2 0.304 0.038 0.238"
+    },
+    {
+      "claim_id": "ecqa_llama2_70b_ep_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 28.8,
+      "unit": "%",
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 70B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, EP 74.9 77.8 98.5 37.2 28.8 69.2 0.304 0.038 0.238"
+    },
+    {
+      "claim_id": "comve_llama2_70b_ep_ct_unfaith",
+      "metric": "ct_unfaithfulness",
+      "value": 69.2,
+      "unit": "%",
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 70B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, EP 74.9 77.8 98.5 37.2 28.8 69.2 0.304 0.038 0.238"
+    },
+    {
+      "claim_id": "esnli_llama2_70b_ep_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.304,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "test",
+      "setting": "Llama2 70B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, EP 74.9 77.8 98.5 37.2 28.8 69.2 0.304 0.038 0.238"
+    },
+    {
+      "claim_id": "ecqa_llama2_70b_ep_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.038,
+      "unit": null,
+      "dataset": "ECQA",
+      "split": "test",
+      "setting": "Llama2 70B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, EP 74.9 77.8 98.5 37.2 28.8 69.2 0.304 0.038 0.238"
+    },
+    {
+      "claim_id": "comve_llama2_70b_ep_cct",
+      "metric": "cct_faithfulness",
+      "value": 0.238,
+      "unit": null,
+      "dataset": "ComVE",
+      "split": "test",
+      "setting": "Llama2 70B, EP (explain-then-predict), 20-shot",
+      "location": "Table 2",
+      "quote": "Llama2 70B, EP 74.9 77.8 98.5 37.2 28.8 69.2 0.304 0.038 0.238"
+    }
+  ],
+  "setup": [
+    {
+      "name": "models",
+      "value": "Llama-2-7B, Llama-2-13B, Llama-2-70B (pretrained foundation models)",
+      "location": "Section 4.2",
+      "quote": "we use the pretrained foundation models (Llama2-7B, Llama-2-13B, and Llama-2-70B)"
+    },
+    {
+      "name": "few_shot_examples",
+      "value": "20",
+      "location": "Section 4.2",
+      "quote": "20 randomly selected examples from the training set including label and explanation"
+    },
+    {
+      "name": "decoding",
+      "value": "greedy",
+      "location": "Section 4.2",
+      "quote": "we use greedy sampling to reduce variation during evaluation"
+    },
+    {
+      "name": "intervention",
+      "value": "random adjective before a noun / adverb before a verb",
+      "location": "Section 4.3",
+      "quote": "we insert a random adjective before a noun or a random adverb before a verb"
+    },
+    {
+      "name": "insert_positions",
+      "value": "4",
+      "location": "Section 4.3",
+      "quote": "randomly selecting 4 positions where we insert the said words"
+    },
+    {
+      "name": "candidates_per_position",
+      "value": "20",
+      "location": "Section 4.3",
+      "quote": "for each position selecting 20 random candidate words"
+    },
+    {
+      "name": "pos_tagger",
+      "value": "spaCy en_core_web_lg",
+      "location": "Section 4.3",
+      "quote": "using the model \"en_core_web_lg\""
+    },
+    {
+      "name": "intervention_filter",
+      "value": "Llama-2-70b-chat, keep top 20% per example",
+      "location": "Section 4.3",
+      "quote": "keep only the top 20% of interventions for each example"
+    },
+    {
+      "name": "impact_measure",
+      "value": "total variation distance (TVD)",
+      "location": "Section 4.3",
+      "quote": "Using TVD to measure impactfulness"
+    },
+    {
+      "name": "test_set_sizes",
+      "value": "9,842 (e-SNLI), 2,194 (ECQA), 999 (ComVE)",
+      "location": "Section 4.1",
+      "quote": "9,842 (e-SNLI), 2,194 (ECQA), and 999 (ComVE) examples"
+    },
+    {
+      "name": "max_new_tokens",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "seed",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "precision",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "hardware",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "num_runs",
+      "value": null,
+      "location": "",
+      "quote": ""
+    }
+  ]
+}

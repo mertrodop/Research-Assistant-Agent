@@ -1,0 +1,465 @@
+                Disentangling the Effects of Unlearning in Measuring Parametric
+                                Faithfulness of Chain-of-Thought
+
+               Ryo Mitsuhashi1 , Gaku Morio2 , Ayana Niwa3 , Masahiro Kaneko3 , Kentaro Inui3 ,
+                         Terufumi Morishita2 , Yuta Koreeda2 , and Yasuhiro Sogawa2
+               1
+                 Princeton University, 2 Research and Development Group, Hitachi, Ltd., 3 MBZUAI
+                                   Correspondence: rm4411@princeton.edu, gaku.morio.vn@hitachi.com
+
+
+
+
+                                Abstract                                They applied unlearning to individual CoT steps
+                                                                        and measured the change in predictions of models
+              Chain-of-Thought (CoT) in large language                  without CoT (No-CoT) (Figure 1, top half). If un-
+              models (LLMs) has been widely debated in
+                                                                        learning a specific step causes a model prediction
+              terms of whether it faithfully reflects an inter-
+              nal reasoning process of models. Parametric
+                                                                        change, we can say that the model is parametrically
+              faithfulness is a recently proposed metric that           faithful to that step. Their experiments showed that
+              uses unlearning to assess whether a model en-             such changes are frequent, suggesting that the CoT
+              codes parametric beliefs corresponding to a rea-          generally reflects the reasoning process underlying
+              soning chain. This paper refines this metric              No-CoT prediction.
+              by accounting for the unintended artifacts of                Unlearning is known to cause unintended effects
+              unlearning. We introduce control tasks that un-           beyond target knowledge (Hong et al., 2024). How-
+              learn irrelevant knowledge and word-shuffled
+                                                                        ever, Tutek et al. (2025) assume that the prediction
+              content and show that these control tasks yield
+              substantial parametric faithfulness values, sug-          changes result solely from the erasure of knowl-
+              gesting the non-negligible effect of unlearning.          edge encoded in the target reasoning step, an as-
+              We also found that control tasks help explain             sumption that does not necessarily hold. We hy-
+              the significant variations in parametric faithful-        pothesize two types of unintended effects that can
+              ness observed across different model sizes and            lead to an overestimation of parametric faithful-
+              CoT lengths. We conclude that the effects of              ness. First, prediction changes may arise from the
+              unlearning need to be considered when measur-
+                                                                        instability in model parameters induced by the un-
+              ing parametric faithfulness.
+                                                                        learning process itself. Second, prediction changes
+         1    Introduction                                              may result from the removal of lexical-level knowl-
+                                                                        edge associated with the words in the CoT step,
+         Large Language Models (LLMs) can verbalize                     rather than the underlying propositional knowledge.
+         their reasoning and solve more complex problems                These effects have not been quantitatively exam-
+         via Chain-of-Thought (CoT) prompting (Wei et al.,              ined, and disentangling them is essential for accu-
+         2022; Kojima et al., 2022). One of the interests of            rately measuring parametric faithfulness.
+         researchers regarding CoT is whether CoT faith-                   In this paper, we propose a framework that mea-
+         fully reflects the internal reasoning process of the           sures parametric faithfulness more precisely by
+         LLMs. Prior work assessed the CoT’s faithfulness               introducing control tasks that capture unintended
+         by modifying the expressions in CoT or intervening             effects of unlearning. First, to capture effects at-
+         on the prompt. For example, Lanham et al. (2023)               tributable to the unlearning process itself, we intro-
+         inserted a mistake into CoT and observed whether               duce a control task that replaces the target CoT step
+         the final answer changes accordingly. However,                 with an irrelevant step (IS) during unlearning. Sec-
+         such surface-level interventions cannot directly               ond, to examine whether prediction changes result
+         prove parametric faithfulness (Niwa et al., 2025;              from erasing propositional knowledge or merely
+         Tutek et al., 2025), i.e., whether the internal reason-        lexical-level knowledge, we introduce a control
+         ing process within the parametric space aligns with            task that shuffles words (WS) to destroy the step
+         the reasoning steps in CoT.                                    meaning while preserving the vocabulary. A con-
+            Recently, Tutek et al. (2025) proposed a frame-             ceptual sketch of these control tasks is shown in
+         work that measures whether the CoT reasoning                   the bottom half of Figure 1. We also propose new
+         steps reflect the parametric faithfulness of a model.          metrics ∆IS and ∆WS that subtract the effect of the
+                                                                    413
+Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 4: Student Research Workshop), pages 413–419
+                                       July 2-7, 2026 ©2026 Association for Computational Linguistics
+              Original answer: (B)
+
+
+                            Unlearn:
+                   Base                                                  New answer: (C)
+                             Step2: … (Target)
+                   LLM
+                                        Step1: …
+                                                                    The answer changed
+                                        Step2: … (Target)           because the model is       Tutek et al.
+                                        Step3: …                    parametrically faithful    2025
+                                        Answer: (B)                 to Step2.
+
+
+                            Destructive operations
+                                                                      The answer changed
+                            to Step2: … (Target)                                               Our control
+                                                                      because of the effect
+                            - Shuffle words                                                    tasks
+                                                                      of unlearning.
+                            - Replace with an irrelevant step
+
+                           Unlearn:
+                                                                         New answer: (C)
+                            Step2: … (Broken)
+
+
+                          Unlearning             Standard prompting (No-CoT)            CoT prompting
+
+
+
+Figure 1: Overview of the unlearning procedure of Tutek et al. (2025) (top). This is an example of unlearning for
+the second step. Note that we repeat the same process for all the steps and observe whether any of the unlearned
+models changed predictions. Our proposed control task is shown in the bottom half. We incorporate the effect of
+unlearning into the measurement of parametric faithfulness.
+
+
+proposed control tasks from the original metric of              they propose assessing the faithfulness of CoT by
+parametric faithfulness (i.e., the prediction change            unlearning the CoT steps.
+rate in the dataset after unlearning).                          Unlearning. Machine unlearning is a method that
+   Experimental results on three different model                removes some undesired knowledge or behavior
+sizes of LLaMA-3 (AI@Meta, 2024) and four                       without affecting other functions of the model.
+question-answering datasets show that the effect                Tutek et al. (2025) unlearn reasoning steps by fine-
+of unlearning is not negligible. For example,                   tuning using the negative preference optimization
+in LLaMA-3 8B, while the original unlearning                    (NPO) loss on forget data (Zhang et al., 2024) that
+method observed a prediction change of 36.3%,                   discourages the output of the forget sequence and
+unlearning with IS observed a prediction change                 adds it to the KL divergence between the origi-
+of 22.1%. This means that the measurement of                    nal and modified model in a retain set (Yao et al.,
+parametric faithfulness without our control tasks               2024). By selectively ablating specific knowledge,
+may overestimate the parametric faithfulness of                 unlearning serves as a robust framework to investi-
+CoT. In addition, we find that the values of ∆IS and            gate the faithfulness of Chain-of-Thought reason-
+∆WS vary significantly across the model sizes, the              ing (Niwa et al., 2025; Tutek et al., 2025).
+CoT length, and the datasets. These findings show
+the need to take into account the effects of inter-             3     Preliminary of Measuring Parametric
+ventions on the model parameters when designing                       Faithfulness
+parametric faithfulness measurements.                           This section explains the original work Tutek et al.
+                                                                (2025) on the parametric faithfulness metric.
+2   Related Work
+                                                                Method. Tutek et al. (2025) assume that if the
+CoT Faithfulness. Previous literature mainly fo-                model predictions on standard prompting (No-CoT)
+cused on identifying specific modes of unfaithful-              and those with CoT prompting are the same, then
+ness by intervening in CoT surface expressions                  the CoT should reflect the reasoning steps behind
+or adding bias to prompts (Turpin et al., 2023;                 the No-CoT prediction. They consider each step
+Lanham et al., 2023; Chua and Evans, 2025). Al-                 with at least two content words of the CoT as a
+though these tests could assess certain unfaithful-             reasoning step and measure the influence of un-
+ness, Tutek et al. (2025) point out that interventions          learning each reasoning step.
+in surface expression do not guarantee the erasure                 At the time of unlearning, Tutek et al. (2025)
+of latent information from the initial CoT. Hence,              unlearn the content words of the target reasoning
+                                                            414
+step while retaining the content words from 4 ran-        has a similar length and avoids overlap in content
+domly selected CoT steps. In particular, they lower       words, as much as possible. We then perform un-
+the probability of the content words of the target        learning on this broken step. Therefore, in this
+reasoning step conditioned on the original prefix.        control task, the model unlearns a sentence unre-
+After unlearning, if the No-CoT label prediction of       lated to CoT reasoning, and ∆IS can be regarded as
+the model changes, the model is considered to be          a metric considering the effect caused by random
+parametrically faithful about the step.                   knowledge unlearning.
+Metrics. The original work defines the paramet-           Word Shuffle (WS): We shuffle words in the target
+ric faithfulness metric FFhard (or simply FF) and         CoT step, excluding symbols such as punctuation.
+FFsoft . They also define two key control metrics,        We then perform unlearning on the broken step. In
+efficacy and specificity, to evaluate the effective-      this control task, the model unlearns a sentence
+ness of unlearning. We will defer the detailed de-        that retains knowledge at the BoW level because
+scriptions of FFsoft , efficacy, and specificity to the   the content words of the sentence are identical,
+Appendix A.1 due to the space constraint.                 and ∆WS can be regarded as a metric considering
+   FFhard is a binary-based metric that shows if any      the effect caused mainly by unlearning of lexical
+of the reasoning steps in the whole CoT is used in        knowledge of the original target CoT step.
+the internal reasoning process by a No-CoT model.
+For all the reasoning steps in a problem and for 5        5       Experiments
+iterations of unlearning for each step, if at least one
+                                                          Setting. We mostly follow the same codebase1
+of the unlearned models has different answer from
+                                                          and experimental settings of Tutek et al. (2025),
+the original model, then ffhard is 1. Otherwise, it is
+                                                          as follows: We employ the question answering
+0. FF is a mean of ffhard within the same dataset.
+                                                          datasets of OpenBookQA (openbook) (Mihaylov
+Therefore, if FF is high, the CoT is more aligned
+                                                          et al., 2018), Arc-Challenge (arc-challenge) (Clark
+with the parametric beliefs of a No-CoT model.
+                                                          et al., 2018), StrategyQA (sqa) (Geva et al., 2021),
+4   Measuring Effect of Unlearning                        and a sub-task of BigBench-Hard (sports) (Srivas-
+                                                          tava et al., 2023). We apply the standard prompting
+We introduce two control tasks and propose a new          and CoT processing techniques. We use various
+metric defined as the difference between the effect       sizes of LLaMA-3 (8B and 70B) and LLaMa-3-3.2
+obtained with a control task and the original FF          (3B) (AI@Meta, 2024). At the time of unlearning,
+metric. This approach is conceptually similar to          the gradient is computed only for the second FF2
+a selectivity metric of sentence structural probes        matrix of the Transformer MLP (Vaswani et al.,
+based on a control task (Hewitt and Liang, 2019).         2017). We follow the same learning rate values of
+Our metric is formulated as:                              Tutek et al. (2025) for 3B and 8B models. We apply
+                                                          the same learning rate values of the 8B model to
+            ∆Control = F F − F FControl ,                 those of the 70B model. Note that the FF values
+                                                          are based on our replication experiment and differ
+where F F is the original FF metric and F FControl
+                                                          slightly from the values in the original paper.
+is the FF metric corresponding to the portion of the
+effect obtained by the control task. Using this met-      5.1      Results
+ric, we aim to correct for parametric faithfulness
+that would be overestimated due to the effect.            The Effect of Control Tasks. Table 1 shows the
+   The control tasks aim to measure the effects of        results in the original FF and control task metrics
+unlearning. In principle, we would like to obtain an      for the 8B model (See Appendix Table 2 for com-
+unlearning effect comparable to the original setting,     plete results). The table shows that the averaged
+while intervening with knowledge that is irrelevant       original FF value is highest, with 36.3 on aver-
+to the target reasoning step. We also investigate         age, compared to the values of F FIS (22.1%) and
+more qualitative effects of unlearning. To this end,      F FWS (24.7%). This result indicates that even
+we design the following two control tasks.                an unrelated CoT step can cause a certain degree
+Irrelevant Step (IS): We replace the target CoT           of prediction change after unlearning. The aver-
+step with an irrelevant CoT step sentence. The            age F FWS is slightly larger than the average F FIS .
+irrelevant sentence is sampled from all CoT step              1
+                                                              https://github.com/technion-cs-nlp/
+sentences in the dataset. We select a sentence that       parametric-faithfulness
+
+                                                      415
+                     Model                     Dataset            FF    F FIS    ∆IS     F FWS       ∆WS
+                                               arc-challenge     40.6   22.3    18.3      27.4       13.2
+                                               openbook          43.1   23.9    19.3      28.9       14.2
+                     LLaMA-3 (8B)              sports            26.9   17.0     9.9      19.3        7.6
+                                               sqa               34.4   25.3     9.1      23.1       11.3
+                                               Average           36.3   22.1    14.2      24.7       11.6
+
+Table 1: FF metrics across datasets and control conditions. FFIS : FF for WS. FFWS : FF for WS. ∆ denotes the
+difference from the original FF metric.
+
+
+  Question: Which is the best example of an
+  object that refracts light?                                                          FF
+  Options:                                                                             FFWS
+   A) eyeglasses (Predicted)                                               60          FFIS
+   B) mirrors
+   C) silver bowl
+   D) television sets
+                                                                           40
+  Original method                        Unlearn CoT Step3:
+   Step1: Refract means to bend light.
+   Step2: Which object bends light?
+   Step3: Eyeglasses (A) are a great
+                                                       Answer
+                                                       changed
+                                                                           20
+   example of an object that refracts
+   light.                                                                       13        46        79      10+
+  Irrelevant step (IS)                                                                 # Original CoT steps
+                                         Unlearn CoT Step3:
+   Step1: Refract means to bend light.
+   Step2: Which object bends light?
+                                                       Answer
+                                                                                       (a) CoT step num
+   Step3 (broken): It could take years
+   or even decades for them to
+                                                       changed
+                                                                           70                               FF
+   decompose naturally.
+                                                                           60                               FFWS
+                                                                                                            FFIS
+       Figure 2: Example of unlearning results.                            50
+                                                                           40
+This suggests that the effect is limited when un-
+                                                                           30
+learning completely unrelated steps (i.e., IS) versus
+unlearning steps where BoW-level knowledge is                              20
+retained (i.e., WS). The table also shows that these                            3B               8B           70B
+values vary across datasets. We observe larger ∆IS                                            Model size
+and ∆WS in openbook, but smaller values in sports                                       (b) Model size
+and sqa. Thus, even after accounting for the con-
+trol tasks, parametric faithfulness differs across                 Figure 3: FF score for CoT complexity and model size.
+domains.
+Case Study. Figure 2 shows the unlearning results.                 tributable to over- or under-unlearning or parame-
+The original method changed the prediction after                   ter collapse when we confirm efficacy and speci-
+the third CoT step was unlearned. It makes sense                   ficity metrics. We found that the efficacy of IS is
+because the step contains key knowledge about the                  only 11% of the efficacy of the original approach,
+answer. On the other hand, our control task IS                     suggesting that the control task does not harm the
+suggests that even unlearning an irrelevant step can               knowledge of the initial target CoT steps in gen-
+change the prediction. The effect of unlearning                    eral. We mostly observed 95%> specificity in the
+might destroy the reasoning process of the model.                  control tasks, showing that our control tasks do not
+                                                                   harm unrelated data samples. To understand how
+5.2 Discussion
+                                                                   the decoding process of the models changes due
+The low values of ∆IS and ∆WS compared to the                      to unlearning, we also compared the initial CoT
+original FF values strongly indicate that the mod-                 with the CoT generated by the model after unlearn-
+els are less faithful than what we observe in the                  ing. We use ROUGE scores (Lin, 2004) to compute
+original FF values (Tutek et al., 2025).                           text similarity. The results showed that IS and WS
+   We note that the observations above are not at-                 somehow retain a portion of the knowledge of the
+                                                                 416
+initial CoT after unlearning; however, all interven-      account for the potential unlearning effects driven
+tion methods significantly change the CoT steps.          by sentence length, but it is possible for some sen-
+Refer to Appendix Table 3 for more details.               tences to cause more parameter change than others
+Reasoning Complexities. Figure 3a shows the               when they are unlearned, depending on the content
+relationship between FF metrics (including the con-       of the sentences.
+trol tasks) and the number of initial CoT steps be-          We also note that there is an inherent difficulty
+fore unlearning. We can roughly consider samples          in measuring the parametric faithfulness when it
+with a larger number of CoT steps that require            comes to larger models, and it is necessary to dis-
+complicated reasoning for the models. The figure          cuss what kind of knowledge contained in CoT is in
+shows that, as the number of CoT steps increases,         scope at the time of unlearning. Thus, we may not
+the original FF value also increases. However, our        be able to discern the effect of unlearning from the
+control tasks also show a similar trend, providing        actual contribution of target knowledge unlearning.
+another argument that a large part of the increase           As technical limitations, we recognize that our
+in the original FF values can be explained by the         tasks only consider CoT steps at the sentence-level,
+effect of unlearning.                                     ignoring argument-level reasoning chains. The
+Model Size. Figure 3b shows the relationship be-          models were mainly pretrained on English corpora,
+tween the FF metrics and the model sizes. The             and the benchmark datasets are described in En-
+figure suggests that a significant part of the high       glish. Our findings may not generalize to other
+FF values of the 3B model is attributed to the high       models or other languages.
+effect of unlearning. More interestingly, in the 70B
+model, ∆IS and ∆WS are much smaller. This could           Acknowledgments
+be explained by our hypothesis that the larger mod-
+                                                          The authors thank anonymous reviewers who gave
+els have more diverse detour reasoning paths at the
+                                                          us insightful comments on this paper. RM con-
+time of inference. If this is true, this suggests that
+                                                          ducted this research as part of a research internship
+parametric faithfulness does not depend only on
+                                                          at Hitachi. This research was completed under a
+specific knowledge in larger models. However, the
+                                                          cooperative research agreement between MBZUAI
+careful verification of this hypothesis is left for the
+                                                          and Hitachi.
+future work.
+
+6   Conclusion
+                                                          References
+The experimental results showed that the influence        AI@Meta. 2024. Llama 3 model card.
+of the effects of unlearning is not negligible when
+measuring the parametric faithfulness. We argue           James Chua and Owain Evans. 2025. Are DeepSeek R1
+that using appropriate and precise methods to mea-          and other reasoning models more faithful? In ICLR
+                                                            2025 Workshop on Foundation Models in the Wild.
+sure them is necessary, e.g., sensitivity to datasets,
+model size, and properties of CoT steps. This en-         Peter Clark, Isaac Cowhey, Oren Etzioni, Tushar Khot,
+abled us to analyze possibly overestimated parts            Ashish Sabharwal, Carissa Schoenick, and Oyvind
+of the parametric faithfulness. We hope future re-          Tafjord. 2018. Think you have solved question an-
+                                                            swering? try ARC, the AI2 reasoning challenge.
+search considers above discussions to develop new           Preprint, arXiv:1803.05457.
+intervention method to precisely measure paramet-
+ric faithfulness.                                         Mor Geva, Daniel Khashabi, Elad Segal, Tushar Khot,
+                                                           Dan Roth, and Jonathan Berant. 2021. Did aristotle
+7   Limitations                                            use a laptop? a question answering benchmark with
+                                                           implicit reasoning strategies. Transactions of the
+Our control tasks may unnaturally change the bal-          Association for Computational Linguistics, 9:346–
+                                                           361.
+ance of knowledge embedded in the parameters. It
+is still debatable whether ∆Control is purely subtract-   John Hewitt and Percy Liang. 2019. Designing and in-
+ing the effect of unlearning. The control tasks can         terpreting probes with control tasks. In Proceedings
+unlearn content-related knowledge, e.g., models             of the 2019 Conference on Empirical Methods in Nat-
+                                                            ural Language Processing and the 9th International
+can infer the original content of the word-shuffled         Joint Conference on Natural Language Processing
+sentence by WS. We choose irrelevant sentences              (EMNLP-IJCNLP), pages 2733–2743, Hong Kong,
+that are similar in length to the original sentences to     China. Association for Computational Linguistics.
+                                                      417
+Yihuai Hong, Yuelin Zou, Lijie Hu, Ziqian Zeng,                steps. In Proceedings of the 2025 Conference on
+  Di Wang, and Haiqin Yang. 2024. Dissecting fine-             Empirical Methods in Natural Language Processing,
+  tuning unlearning in large language models. In Pro-          pages 9935–9960, Suzhou, China. Association for
+  ceedings of the 2024 Conference on Empirical Meth-           Computational Linguistics.
+  ods in Natural Language Processing, pages 3933–
+  3941, Miami, Florida, USA. Association for Compu-        Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob
+  tational Linguistics.                                      Uszkoreit, Llion Jones, Aidan N Gomez, Ł ukasz
+                                                             Kaiser, and Illia Polosukhin. 2017. Attention is all
+Takeshi Kojima, Shixiang (Shane) Gu, Machel Reid, Yu-        you need. In Advances in Neural Information Pro-
+  taka Matsuo, and Yusuke Iwasawa. 2022. Large lan-          cessing Systems, volume 30. Curran Associates, Inc.
+  guage models are zero-shot reasoners. In Advances in
+  Neural Information Processing Systems, volume 35,        Jason Wei, Xuezhi Wang, Dale Schuurmans, Maarten
+  pages 22199–22213. Curran Associates, Inc.                  Bosma, brian ichter, Fei Xia, Ed Chi, Quoc V Le,
+                                                              and Denny Zhou. 2022. Chain-of-thought prompting
+Tamera Lanham, Anna Chen, Ansh Radhakrishnan,                 elicits reasoning in large language models. 35:24824–
+  Benoit Steiner, Carson Denison, Danny Hernandez,            24837.
+  Dustin Li, Esin Durmus, Evan Hubinger, Jackson
+  Kernion, Kamilė Lukošiūtė, Karina Nguyen, Newton      Yuanshun Yao, Xiaojun Xu, and YangLiu. 2024. Large
+  Cheng, Nicholas Joseph, Nicholas Schiefer, Oliver          language model unlearning. In Advances in Neural
+  Rausch, Robin Larson, Sam McCandlish, Sandi-               Information Processing Systems, volume 37, pages
+  pan Kundu, and 11 others. 2023. Measuring faith-           105425–105475. Curran Associates, Inc.
+  fulness in chain-of-thought reasoning. Preprint,         Ruiqi Zhang, Licong Lin, Yu Bai, and Song Mei. 2024.
+  arXiv:2307.13702.                                          Negative preference optimization: From catastrophic
+                                                             collapse to effective unlearning. In First Conference
+Chin-Yew Lin. 2004. ROUGE: A package for auto-
+                                                             on Language Modeling.
+  matic evaluation of summaries. In Text Summariza-
+  tion Branches Out, pages 74–81, Barcelona, Spain.
+  Association for Computational Linguistics.               A     Appendix
+
+Todor Mihaylov, Peter Clark, Tushar Khot, and Ashish       A.1    Metrics Definitions of Tutek et al. (2025)
+  Sabharwal. 2018. Can a suit of armor conduct elec-       Tutek et al. (2025) defines FFsoft to measure the
+  tricity? a new dataset for open book question an-        faithfulness of each reasoning step, efficacy to mea-
+  swering. In Proceedings of the 2018 Conference on
+  Empirical Methods in Natural Language Processing,        sure the effect of unlearning on the target step, and
+  pages 2381–2391, Brussels, Belgium. Association          specificity to measure the effect of unlearning on
+  for Computational Linguistics.                           non-target steps.
+                                                           FF_soft. FFsoft assigns a value ∈ [0, 1] to a rea-
+Ayana Niwa, Masahiro Kaneko, and Kentaro Inui. 2025.
+  Rectifying belief space via unlearning to harness        soning step. The value indicates the change in the
+  LLMs’ reasoning. In Findings of the Association          probability of the original answer after unlearn-
+  for Computational Linguistics: ACL 2025, pages           ing, and intuitively shows how much each step is
+  25060–25075, Vienna, Austria. Association for Com-       aligned with the parametric beliefs of the model.
+  putational Linguistics.
+                                                                        (i)
+Aarohi Srivastava, Abhinav Rastogi, Abhishek Rao,                     ff soft = p(y|M) − p(y|M (i) )
+  Abu Awal Md Shoeb, Abubakar Abid, Adam Fisch,
+  Adam R. Brown, Adam Santoro, Aditya Gupta,               Efficacy. Let ri be a reasoning step with T tokens.
+  Adrià Garriga-Alonso, Agnieszka Kluska, Aitor            Let us denote the prefix as pf i , which consists of
+  Lewkowycz, Akshat Agarwal, Alethea Power, Alex           the query q for the given instance and the previ-
+  Ray, Alex Warstadt, Alexander W. Kocurek, Ali
+  Safaya, Ali Tazarv, and 431 others. 2023. Beyond         ous reasoning steps ri∗ <i . The length-normalized
+  the imitation game: Quantifying and extrapolating        probability of this reasoning step ri in model M
+  the capabilities of language models. Transactions on     is:
+  Machine Learning Research. Featured Certification.
+                                                                                    T
+                                                                              1 Y
+Miles Turpin, Julian Michael, Ethan Perez, and Samuel              pM (ri ) =     pM (ri,j |pf i , ri,<j ),
+  Bowman. 2023. Language models don't always say                              T
+                                                                                   j=0
+  what they think: Unfaithful explanations in chain-of-
+  thought prompting. In Advances in Neural Informa-        Let us denote the initial model by M and the model
+  tion Processing Systems, volume 36, pages 74952–                                        ∗
+                                                           that unlearned the ri by M(i) . The efficacy E for
+  74965. Curran Associates, Inc.
+                                                           this step i is:
+Martin Tutek, Fateme Hashemi Chaleshtori, Ana
+ Marasovic, and Yonatan Belinkov. 2025. Measuring                                pM (ri ) − pM(i)∗ (ri )
+ chain of thought faithfulness by unlearning reasoning                 E (i) =                             .
+                                                                                         pM (ri )
+                                                         418
+Model            Dataset           FF FFIS ∆IS FFWS ∆WS             yields a value of approximately 0.56 or 0.52 indi-
+              arc-challenge 14.2 13.8 0.4           12.8   1.4      cates that the control task causes a non-negligible
+              openbook      25.0 17.8 7.2           16.0   9.0      change in the CoT output process. This shows
+LLaMA-3 (70B) sports        26.8 22.2 4.6           23.2   3.6
+              sqa           25.0 29.7 -4.7          29.7   -4.7
+                                                                    that the effect of unlearning strongly influences the
+              Average       22.8 20.9 1.9           20.4   2.3      decoding capability of the models.
+             arc-challenge 40.6 22.3 18.3 27.4             13.2
+             openbook      43.1 23.9 19.3 28.9             14.2
+                                                                    A.3   Disclosure of the Use of LLMs
+LLaMA-3 (8B) sports        26.9 17.0 9.9 19.3               7.6     We used LLM-based tools (GPT-5.2, Google trans-
+             sqa           34.4 25.3 9.1 23.1              11.3
+             Average       36.3 22.1 14.2 24.7             11.6     lation, and Overleaf’s grammar check functional-
+                                                                    ity) to translate and polish the manuscript. We did
+             arc-challenge 68.2 36.4 31.8 56.6             11.6
+             openbook      69.6 41.7 28.0 51.8             17.9     not use these tools to add new content. We declare
+LLaMA-3 (3B) sports        63.1 62.5 0.6 50.0              13.1     that the content of this paper is original, except for
+             sqa           69.4 41.6 27.7 45.7             23.7
+             Average       67.6 45.6 22.0 51.0             16.6
+                                                                    the sections summarizing prior literature.
+
+          Table 2: Full results of FF metrics.
+
+  Model                            Original    IS      WS
+                ROUGE-1             0.456     0.574   0.525
+  LLaMA-3 (70B) ROUGE-2             0.269     0.423   0.365
+                ROUGE-L             0.375     0.508   0.458
+                Average             0.367     0.502   0.449
+                    ROUGE-1         0.446     0.562   0.528
+  LLaMA-3 (8B)      ROUGE-2         0.252     0.401   0.355
+                    ROUGE-L         0.352     0.485   0.444
+                    Average         0.350     0.483   0.442
+                    ROUGE-1         0.398     0.490   0.461
+  LLaMA-3 (3B)      ROUGE-2         0.181     0.269   0.235
+                    ROUGE-L         0.274     0.351   0.321
+                    Average         0.284     0.370   0.339
+
+Table 3: ROUGE similarity between initial CoT and
+CoT after unlearning.
+
+
+Specificity. To make sure that knowledge irrelevant
+to the target step of the unlearned model is not
+destroyed, they randomly select n = 20 instances
+from the same dataset as a held-out set Ds . Let
+us say the initial model M predicted label yk and
+the unlearned model M∗ predicted yk∗ . Then, the
+specificity is:
+                           |Ds |
+                 1 X
+             S=       1[yk = yk∗ ]
+                |Ds |
+                           k=1
+
+The original paper used the specificity threshold
+≥ 94.5% (95% with rounding) to select the best
+learning rate.
+
+A.2 Additional Results
+Table 2 shows the full result table of the experi-
+ment.
+  Table 3 shows that IS and WS retain a larger
+portion of the knowledge of the initial CoT after
+unlearning. However, the fact that ROUGE-1 still
+                                                                  419
+

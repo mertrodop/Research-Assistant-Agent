@@ -1,0 +1,141 @@
+                                       The Thirty-Eighth AAAI Conference on Artificial Intelligence (AAAI-24)
+
+
+
+
+       Automated Assessment of Fidelity and Interpretability: An Evaluation
+      Framework for Large Language Models’ Explanations (Student Abstract)
+                      Mu-Tien Kuo1, 2 , Chih-Chung Hsueh1, 2 , Richard Tzong-Han Tsai2, 3
+                                                       1
+                                                   Chingshin Academy, Taiwan
+                              2
+                               Research Center for Humanities and Social Sciences, Academia Sinica
+                        3
+                          Dept. of Computer Science and Engineering, National Central University, Taiwan
+                                 {11035018, 11035038}@st.chjhs.tp.edu.tw, thtsai@g.ncu.edu.tw
+
+                            Abstract
+  As Large Language Models (LLMs) become more preva-
+  lent in various fields, it is crucial to rigorously assess the
+  quality of their explanations. Our research introduces a task-
+  agnostic framework for evaluating free-text rationales, draw-
+  ing on insights from both linguistics and machine learning.
+  We evaluate two dimensions of explainability: fidelity and
+  interpretability. For fidelity, we propose methods suitable for
+  proprietary LLMs where direct introspection of internal fea-
+  tures is unattainable. For interpretability, we use language
+  models instead of human evaluators, addressing concerns
+  about subjectivity and scalability in evaluations. We apply our                               Figure 1: Framework Overview
+  framework to evaluate GPT-3.5 and the impact of prompts on
+  the quality of its explanations. In conclusion, our framework
+  streamlines the evaluation of explanations from LLMs, pro-
+  moting the development of safer models.                                     with human evaluations (Clinciu, Eshghi, and Hastie 2021).
+                                                                              The use of human annotators is not ideal, as they can be ex-
+                                                                              pensive and may introduce a significant level of subjectivity
+                        Introduction                                          (Lertvittayakumjorn and Toni 2019; Atanasova et al. 2020).
+As Large Language Models (LLMs) gain traction, it is of                          Our study seeks to address these issues by proposing a
+increasing paramount to evaluate their explanations’ quality.                 task-agnostic automated framework that evaluates both fi-
+A well-crafted explanation hinges on two elements: fidelity,                  delity and interpretability. Our proposed fidelity evaluation
+which refers to a truthful representation of the model’s inner-               only requires perturbations to input text, coping with pro-
+workings, and interpretability, which pertains to the ease                    prietary LLMs’ opaqueness. Similarly, our interpretability
+with which humans can comprehend it (Gilpin et al. 2018).                     evaluation leverages LMs to replace human annotators, re-
+Our work focuses on evaluating free-text rationales, which                    ducing subjectivity and cost. In sum, our framework en-
+are model-generated natural language explanations and the                     hances the efficacy and practicality of evaluating LLM ex-
+predominant format of LLMs’ explanations. Although eval-                      planations, ensuring their reliability in diverse applications.
+uation methods for rationales have considerable develop-
+ment, there are sizeable limitations on applying prior meth-                                                    Metrics
+ods to SOTA LLMs. Traditional fidelity evaluations often
+assumed full access to the model, enabling commonly used                      Measuring Fidelity
+methods such as extracting rationale salience maps via gra-                   Fidelity pertains to how accurately an explanation represents
+dients (Atanasova et al. 2020) and distorting encoded inputs                  a model’s actual behavior (Gilpin et al. 2018). Two primary
+(Wiegreffe, Marasović, and Smith 2021). However, the con-                    components of fidelity are Faithfulness and Utility. Faithful-
+straints on contemporary proprietary LLMs, including lim-                     ness (F) is defined as the extent to which an explanation mir-
+ited access to model weights and encoded input modifica-                      rors the internal workings of the model. Notably, a common
+tions, have rendered these methods less feasible. Previous                    notion of which is that an interpretation system is unfaithful
+methods on evaluating interpretability also raise concerns.                   if it offers varying interpretations for similar input-decision
+The traditional practice of comparing machine-generated                       pairs (Jacovi and Goldberg 2020). Given the limitations of
+explanations to human-written ones is inherently flawed                       accessing closed-source models, we propose a ”textual per-
+as this measures only narrow aspects of text (Wiegreffe,                      turbation” approach, modifying the original input text in
+Marasović, and Smith 2021) and show minimal correlation                      ways the model should remain robust against, then evaluat-
+Copyright © 2024, Association for the Advancement of Artificial               ing the explanations’ consistency. Stable explanations across
+Intelligence (www.aaai.org). All rights reserved.                             perturbations suggest they accurately reflect the model’s pri-
+
+
+
+
+                                                                      23554
+                                    The Thirty-Eighth AAAI Conference on Artificial Intelligence (AAAI-24)
+
+
+mary decision factors. Utility (U) measures an explanation’s                      Prompt      Shots          F    U     RC     CF     CS
+effectiveness by evaluating its informativeness and brevity.                                    0       0.61     0.26   0.79   0.91   0.47
+                                                                                     CoT
+To assess utility, we use the forward simulatability metric,                                    4       0.67     0.24   0.62   0.89   0.45
+evaluating informativeness based on how well an auxiliary                                       0       0.44     0.26    0.8   0.91   0.47
+                                                                                   F-CoT
+model can forecast a model’s decision based on its expla-                                       4       0.5      0.24   0.81   0.89   0.46
+nation, and brevity by observing the performance drop of
+the auxiliary model when various amounts of explanation                                 Table 1: GPT-3.5’s Explanation Quality
+information are removed. Utility is then derived from these
+calculations, capturing both the depth and succinctness.
+                                                                           ments at the expense of faithfulness, demonstrating GPT-
+                                                                           3.5’s misunderstanding of fidelity and the limitations of di-
+Measuring Interpretability
+                                                                           rectly prompting the model for faithfulness.
+Interpretability gauges how easily a user can understand a
+model’s rationale. Instead of focusing on subjective aspects                                            Conclusion
+such as plausibility, this work addresses interpretability in              In this study, we introduced a task-agnostic framework for
+the lens of cognitive linguistics. More specifically, we di-               evaluating the quality of free-text rationales in terms of both
+vide interpretability into three main cognitive dimensions                 fidelity and interpretability. Our methods can evaluate pro-
+following the notions proposed by Ylikoski and Kuorikoski                  prietary LLMs that limit user access, and our automated in-
+(2010). Our methodology formulates evaluation into com-                    terpretability assessment does not require prior human an-
+ponents that effectively leverage LMs’ strengths, thereby fa-              notations nor annotator involvement. We apply our frame-
+cilitating their substitution for human evaluators.                        work in evaluating GPT-3.5’s explanations, finding fidelity
+   Rationale Coherence (RC) emphasizes the logical con-                    decrements when prompted to produce explanations that are
+sistency within an explanation, as inconsistencies lead to                 faithful, caused by a misinterpretation of faithfulness.
+confusion and doubts towards its credibility. To measure
+this, explanations are divided into sentences, and an exter-                                            References
+nal model (like an LM fine-tuned for Natural Language In-
+ference) is used to spot contradictions between these sen-                 Alaparthi, V. S.; Pawar, A. A.; Suneera, C. M.; and Prakash,
+tences. Cognitive Fluency (CF), on the other hand, assesses                J. 2022. Rating Ease of Readability using Transformers. In
+how closely an explanation’s logic aligns with common hu-                  ICCAE.
+man thought patterns (Unkelbach 2006). We score CF with                    Atanasova, P.; Simonsen, J. G.; Lioma, C.; and Augenstein,
+LLMs due to their proven performance in benchmarks eval-                   I. 2020. A Diagnostic Study of Explainability Techniques
+uating the understanding of human-like rationale such as                   for Text Classification. In EMNLP.
+DROP (Dua et al. 2019) and ability to forecast over human                  Clinciu, M.-A.; Eshghi, A.; and Hastie, H. 2021. A Study of
+preference of explanations (Wiegreffe et al. 2022). The main               Automatic Metrics for the Evaluation of Natural Language
+difference between CF and plausibility is that CF aligns with              Explanations. In EACL.
+general human cognitive structures while plausibility can be               Dua, D.; Wang, Y.; Dasigi, P.; Stanovsky, G.; Singh, S.;
+influenced by individual beliefs and experiences. Lastly, as               and Gardner, M. 2019. DROP: A Reading Comprehension
+difficult language (such as complex vocabulary or nonstan-                 Benchmark Requiring Discrete Reasoning Over Paragraphs.
+dard sentence structure) hinders interpretability, Cognitive               In NAACL.
+Salience (CS) evaluates the readability and complexity of
+                                                                           Gilpin, L. H.; Bau, D.; Yuan, B. Z.; Bajwa, A.; Specter, M.;
+the language in the explanation. To assess CS, we employ
+                                                                           and Kagal, L. 2018. Explaining explanations: An overview
+transformer-based encoders due to their ability to accurately
+                                                                           of interpretability of machine learning. In IEEE DSAA.
+evaluate text difficulty (Alaparthi et al. 2022).
+                                                                           Jacovi, A.; and Goldberg, Y. 2020. Towards Faithfully Inter-
+                                                                           pretable NLP Systems: How Should We Define and Evaluate
+               Experiments & Results                                       Faithfulness? In ACL.
+In our experiments, we focus on the task of Stance                         Lertvittayakumjorn, P.; and Toni, F. 2019. Human-grounded
+Detection, which entails determining a sentence’s stance                   Evaluations of Explanation Methods for Text Classification.
+(favor/against/none) towards a target. Given GPT-3.5’s                     In EMNLP-IJCNLP.
+widespread usage, we assess its explanation quality. Our de-               Unkelbach, C. 2006. The learned interpretation of cognitive
+sign includes two prompts that direct the model to predict                 fluency. Psychological Science, 17(4): 339–345.
+a tweet’s stance towards a target and elucidate its decision:
+one encourages the model to use Chain-of-Thought (CoT),                    Wiegreffe, S.; Hessel, J.; Swayamdipta, S.; Riedl, M.; and
+while the other incorporates a specific instruction request-               Choi, Y. 2022. Reframing Human-AI Collaboration for Gen-
+ing faithful explanations which are ”true to what I think” (F-             erating Free-Text Explanations. In NAACL.
+CoT). In summary, GPT-3.5’s explanations exhibit moderate                  Wiegreffe, S.; Marasović, A.; and Smith, N. A. 2021. Mea-
+fidelity and satisfactory interpretability scores. Though CoT              suring Association Between Labels and Free-Text Ratio-
+prompts yield more accurate explanations, the intermediate                 nales. In EMNLP.
+steps sometimes include irrelevant evidence to the model’s                 Ylikoski, P.; and Kuorikoski, J. 2010. Dissecting explana-
+final label. Contrastively, F-CoT produces cohesive argu-                  tory power. Philosophical studies, 148: 201–219.
+
+
+
+
+                                                                   23555
+

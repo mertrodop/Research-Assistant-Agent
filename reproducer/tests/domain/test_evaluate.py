@@ -565,3 +565,41 @@ def test_rule_patch_is_a_known_fix_patch_reason_not_critic(
              if r.kind in ("critic_patch", "known_fix_patch")]  # fmt: skip
     assert kinds == [("known_fix_patch", "patch rrrrrrrrrrrr"),
                      ("critic_patch", "patch llllllllllll")]  # fmt: skip
+
+
+# --- D58: a paper value read off a figure ------------------------------------------------------
+
+
+def _from_figure(claims: tuple[ResultClaim, ...]) -> tuple[ResultClaim, ...]:
+    return tuple(ResultClaim.model_validate({**c.model_dump(), "quote": None,
+                                             "location": "Figure 2"}) for c in claims)  # fmt: skip
+
+
+def test_figure_value_is_derived_evidence(claims: tuple[ResultClaim, ...]) -> None:
+    from reproducer.domain.contracts import ReproSpec
+    from reproducer.domain.unknowns import spec_to_evidence
+
+    spec = ReproSpec(code_links=("https://github.com/a/b",), datasets=("CIFAR-10",),
+                     claims=(claims[0], *_from_figure(claims[1:])), setup=())  # fmt: skip
+    evidence, _ = spec_to_evidence(spec, "paper:x")
+    conf = {ev.content["claim_id"]: ev.confidence for ev in evidence if ev.kind == "paper_claim"}
+    assert conf == {C10: "observed", C100: "derived"}
+
+
+def test_figure_value_is_at_most_inferred_never_spec_faithful(
+    base: dict[str, Evidence], claims: tuple[ResultClaim, ...]
+) -> None:
+    no_num_runs = {k: v for k, v in base.items() if v.content.get("name") != "num_runs"}
+    solo = _store(_run(C10, 4.0, faithful=True), base=no_num_runs)
+    assert evaluate_claims(claims, solo, {})[C10].fidelity == "spec_faithful"  # quoted: faithful
+    fig = _from_figure(claims)
+    got = evaluate_claims(fig, solo, {})[C10]
+    assert (got.status, got.fidelity, got.run_fidelity) == ("verified", "inferred", "inferred")
+    assert [r.kind for r in got.inferred_reasons] == ["value_from_figure"]
+    assert "read off Figure 2 (no quote)" in got.inferred_reasons[0].text
+    assert compute_ledger(fig, solo, {}, FALLBACK)[C10].fidelity == "inferred"
+    # a faithful run far outside the band never contradicts a figure value: it stays open
+    far = _store(*(_run(C10, 9.0, run_id=f"r{i}", faithful=True) for i in range(3)),
+                 base=no_num_runs)  # fmt: skip
+    assert compute_ledger(claims, far, {}, FALLBACK)[C10].status == "contradicted"
+    assert compute_ledger(fig, far, {}, FALLBACK)[C10].status == "open"

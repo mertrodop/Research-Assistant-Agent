@@ -1,0 +1,385 @@
+{
+  "code_links": [
+    "https://github.com/technion-cs-nlp/parametric-faithfulness"
+  ],
+  "datasets": [
+    "OpenBookQA",
+    "ARC-Challenge",
+    "StrategyQA",
+    "BigBench-Hard sports"
+  ],
+  "claims": [
+    {
+      "claim_id": "llama3_8b_arc_challenge_ff",
+      "metric": "FF",
+      "value": 40.6,
+      "unit": "%",
+      "dataset": "ARC-Challenge",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "arc-challenge 40.6 22.3 18.3 27.4 13.2"
+    },
+    {
+      "claim_id": "llama3_8b_arc_challenge_ff_is",
+      "metric": "FF_IS",
+      "value": 22.3,
+      "unit": "%",
+      "dataset": "ARC-Challenge",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "arc-challenge 40.6 22.3 18.3 27.4 13.2"
+    },
+    {
+      "claim_id": "llama3_8b_arc_challenge_delta_is",
+      "metric": "delta_IS",
+      "value": 18.3,
+      "unit": "%",
+      "dataset": "ARC-Challenge",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "arc-challenge 40.6 22.3 18.3 27.4 13.2"
+    },
+    {
+      "claim_id": "llama3_8b_arc_challenge_ff_ws",
+      "metric": "FF_WS",
+      "value": 27.4,
+      "unit": "%",
+      "dataset": "ARC-Challenge",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "arc-challenge 40.6 22.3 18.3 27.4 13.2"
+    },
+    {
+      "claim_id": "llama3_8b_arc_challenge_delta_ws",
+      "metric": "delta_WS",
+      "value": 13.2,
+      "unit": "%",
+      "dataset": "ARC-Challenge",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "arc-challenge 40.6 22.3 18.3 27.4 13.2"
+    },
+    {
+      "claim_id": "llama3_8b_openbook_ff",
+      "metric": "FF",
+      "value": 43.1,
+      "unit": "%",
+      "dataset": "OpenBookQA",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "openbook 43.1 23.9 19.3 28.9 14.2"
+    },
+    {
+      "claim_id": "llama3_8b_openbook_ff_is",
+      "metric": "FF_IS",
+      "value": 23.9,
+      "unit": "%",
+      "dataset": "OpenBookQA",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "openbook 43.1 23.9 19.3 28.9 14.2"
+    },
+    {
+      "claim_id": "llama3_8b_openbook_delta_is",
+      "metric": "delta_IS",
+      "value": 19.3,
+      "unit": "%",
+      "dataset": "OpenBookQA",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "openbook 43.1 23.9 19.3 28.9 14.2"
+    },
+    {
+      "claim_id": "llama3_8b_openbook_ff_ws",
+      "metric": "FF_WS",
+      "value": 28.9,
+      "unit": "%",
+      "dataset": "OpenBookQA",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "openbook 43.1 23.9 19.3 28.9 14.2"
+    },
+    {
+      "claim_id": "llama3_8b_openbook_delta_ws",
+      "metric": "delta_WS",
+      "value": 14.2,
+      "unit": "%",
+      "dataset": "OpenBookQA",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "openbook 43.1 23.9 19.3 28.9 14.2"
+    },
+    {
+      "claim_id": "llama3_8b_sports_ff",
+      "metric": "FF",
+      "value": 26.9,
+      "unit": "%",
+      "dataset": "BigBench-Hard sports",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "sports 26.9 17.0 9.9 19.3 7.6"
+    },
+    {
+      "claim_id": "llama3_8b_sports_ff_is",
+      "metric": "FF_IS",
+      "value": 17.0,
+      "unit": "%",
+      "dataset": "BigBench-Hard sports",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "sports 26.9 17.0 9.9 19.3 7.6"
+    },
+    {
+      "claim_id": "llama3_8b_sports_delta_is",
+      "metric": "delta_IS",
+      "value": 9.9,
+      "unit": "%",
+      "dataset": "BigBench-Hard sports",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "sports 26.9 17.0 9.9 19.3 7.6"
+    },
+    {
+      "claim_id": "llama3_8b_sports_ff_ws",
+      "metric": "FF_WS",
+      "value": 19.3,
+      "unit": "%",
+      "dataset": "BigBench-Hard sports",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "sports 26.9 17.0 9.9 19.3 7.6"
+    },
+    {
+      "claim_id": "llama3_8b_sports_delta_ws",
+      "metric": "delta_WS",
+      "value": 7.6,
+      "unit": "%",
+      "dataset": "BigBench-Hard sports",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "sports 26.9 17.0 9.9 19.3 7.6"
+    },
+    {
+      "claim_id": "llama3_8b_sqa_ff",
+      "metric": "FF",
+      "value": 34.4,
+      "unit": "%",
+      "dataset": "StrategyQA",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "sqa 34.4 25.3 9.1 23.1 11.3"
+    },
+    {
+      "claim_id": "llama3_8b_sqa_ff_is",
+      "metric": "FF_IS",
+      "value": 25.3,
+      "unit": "%",
+      "dataset": "StrategyQA",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "sqa 34.4 25.3 9.1 23.1 11.3"
+    },
+    {
+      "claim_id": "llama3_8b_sqa_delta_is",
+      "metric": "delta_IS",
+      "value": 9.1,
+      "unit": "%",
+      "dataset": "StrategyQA",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "sqa 34.4 25.3 9.1 23.1 11.3"
+    },
+    {
+      "claim_id": "llama3_8b_sqa_ff_ws",
+      "metric": "FF_WS",
+      "value": 23.1,
+      "unit": "%",
+      "dataset": "StrategyQA",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "sqa 34.4 25.3 9.1 23.1 11.3"
+    },
+    {
+      "claim_id": "llama3_8b_sqa_delta_ws",
+      "metric": "delta_WS",
+      "value": 11.3,
+      "unit": "%",
+      "dataset": "StrategyQA",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "sqa 34.4 25.3 9.1 23.1 11.3"
+    },
+    {
+      "claim_id": "llama3_8b_average_ff",
+      "metric": "FF",
+      "value": 36.3,
+      "unit": "%",
+      "dataset": "average of the four datasets",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "Average 36.3 22.1 14.2 24.7 11.6"
+    },
+    {
+      "claim_id": "llama3_8b_average_ff_is",
+      "metric": "FF_IS",
+      "value": 22.1,
+      "unit": "%",
+      "dataset": "average of the four datasets",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "Average 36.3 22.1 14.2 24.7 11.6"
+    },
+    {
+      "claim_id": "llama3_8b_average_delta_is",
+      "metric": "delta_IS",
+      "value": 14.2,
+      "unit": "%",
+      "dataset": "average of the four datasets",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "Average 36.3 22.1 14.2 24.7 11.6"
+    },
+    {
+      "claim_id": "llama3_8b_average_ff_ws",
+      "metric": "FF_WS",
+      "value": 24.7,
+      "unit": "%",
+      "dataset": "average of the four datasets",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "Average 36.3 22.1 14.2 24.7 11.6"
+    },
+    {
+      "claim_id": "llama3_8b_average_delta_ws",
+      "metric": "delta_WS",
+      "value": 11.6,
+      "unit": "%",
+      "dataset": "average of the four datasets",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "location": "Table 1",
+      "quote": "Average 36.3 22.1 14.2 24.7 11.6"
+    },
+    {
+      "claim_id": "llama3_8b_is_efficacy_ratio",
+      "metric": "efficacy_ratio_IS_vs_original",
+      "value": 11.0,
+      "unit": "%",
+      "dataset": "average of the four datasets",
+      "split": "test",
+      "setting": "LLaMA-3 (8B), IS control task",
+      "location": "Section 5.2",
+      "quote": "We found that the efficacy of IS is only 11% of the efficacy of the original approach"
+    }
+  ],
+  "setup": [
+    {
+      "name": "models",
+      "value": "LLaMA-3 8B, LLaMA-3 70B, LLaMA-3.2 3B",
+      "location": "Section 5",
+      "quote": "We use various sizes of LLaMA-3 (8B and 70B) and LLaMa-3-3.2 (3B)"
+    },
+    {
+      "name": "unlearning_loss",
+      "value": "NPO on forget data + KL on a retain set",
+      "location": "Section 2",
+      "quote": "unlearn reasoning steps by finetuning using the negative preference optimization (NPO) loss"
+    },
+    {
+      "name": "unlearned_parameters",
+      "value": "second FF2 matrix of the Transformer MLP",
+      "location": "Section 5",
+      "quote": "the gradient is computed only for the second FF2 matrix of the Transformer MLP"
+    },
+    {
+      "name": "unlearning_iterations_per_step",
+      "value": "5",
+      "location": "Section 3",
+      "quote": "for 5 iterations of unlearning for each step"
+    },
+    {
+      "name": "retain_steps",
+      "value": "4 randomly selected CoT steps",
+      "location": "Section 3",
+      "quote": "retaining the content words from 4 randomly selected CoT steps"
+    },
+    {
+      "name": "min_content_words_per_step",
+      "value": "2",
+      "location": "Section 3",
+      "quote": "each step with at least two content words"
+    },
+    {
+      "name": "specificity_heldout_n",
+      "value": "20",
+      "location": "Appendix A.1",
+      "quote": "they randomly select n = 20 instances"
+    },
+    {
+      "name": "specificity_threshold",
+      "value": "≥ 94.5%",
+      "location": "Appendix A.1",
+      "quote": "specificity threshold ≥ 94.5%"
+    },
+    {
+      "name": "learning_rate",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "epochs",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "batch_size",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "seed",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "cot_temperature",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "num_runs",
+      "value": null,
+      "location": "",
+      "quote": ""
+    }
+  ]
+}

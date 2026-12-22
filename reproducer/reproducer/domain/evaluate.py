@@ -84,6 +84,7 @@ ReasonKind = Literal[
     "metric_protocol_changed",  # a lesson changed how the metric is read (plan deviation)
     "test_set_selection",  # ... to which=best that the repo does not itself report
     "resume_trim_unavailable",  # a resumed run whose earlier log has no "Epoch N" headers
+    "value_from_figure",  # D58: the paper value was read off a figure (no quote)
 ]
 METRIC_PROTOCOL_FIELD = "metric_protocol:"  # run_plan deviation notes of such a change
 Verdict = Literal["within_tolerance", "outside_tolerance", "no_completed_run"]
@@ -447,6 +448,14 @@ def inferred_reasons(
 
     out += resumed_reasons(run)
 
+    if claim.from_figure:  # D58
+        fig = [ev.evidence_id for ev in evidence.values() if ev.kind == "paper_claim"
+               and ev.content.get("claim_id") == claim.claim_id]  # fmt: skip
+        out.append(InferredReason(kind="value_from_figure",
+                                  text=f"paper value {claim.value:g} read off {claim.location} "
+                                       "(no quote): derived, not observed",
+                                  evidence_ids=tuple(fig[-1:])))  # fmt: skip
+
     tol = stored_tolerance_evidence(evidence, claim)
     if tol is not None and is_default_tolerance(tol):
         out.append(InferredReason(kind="tolerance_default",
@@ -708,6 +717,7 @@ def evaluate_claims(
                 _run_faithful(best.content) or best.evidence_id in confirmed
             ) and protocol_faithful(len(completed), paper_num_runs(evidence))
             faithful = faithful and not is_default_tolerance(evidence[tol_id])
+            faithful = faithful and not claim.from_figure  # D58
             faithful = faithful and not (
                 best.content.get("shared_files_patched")
                 or best.content.get("eval_code_patched")
@@ -718,12 +728,14 @@ def evaluate_claims(
         why_open = None
         if entry.status == "open":
 
-            def counts(ev: Evidence) -> bool:  # spec-faithful, as the ledger counts runs
+            def counts(ev: Evidence, from_figure: bool = claim.from_figure) -> bool:
+                # spec-faithful, as the ledger counts runs
                 c = ev.content
                 return ((_run_faithful(c) or ev.evidence_id in confirmed)
                         and not (c.get("shared_files_patched") or c.get("eval_code_patched")
                                  or c.get("resumed_from"))
-                        and ev.evidence_id not in retracted)  # fmt: skip
+                        and ev.evidence_id not in retracted
+                        and not from_figure)  # D58  # fmt: skip
 
             vals = [(v, counts(ev)) for ev in completed
                     if (v := run_value(ev.content, claim.metric)) is not None]  # fmt: skip

@@ -53,6 +53,78 @@
       "baseline": null,
       "repeats": [],
       "include_in_report": false
+    },
+    {
+      "name": "atanasova2023",
+      "spec": "evals/atanasova2023/spec.json",
+      "note": "Faithfulness Tests for NLEs (Atanasova et al., ACL 2023 Findings), arXiv 2305.18029; code copenlu/nle_faithfulness",
+      "agent": "runs/atanasova2023",
+      "baseline": null,
+      "repeats": [],
+      "include_in_report": true
+    },
+    {
+      "name": "siegel2024",
+      "spec": "evals/siegel2024/spec.json",
+      "note": "The Probabilities Also Matter (Siegel et al., ACL 2024), arXiv 2404.03189; no code link (triage: blocked)",
+      "agent": "runs/siegel2024",
+      "baseline": null,
+      "repeats": [],
+      "include_in_report": true
+    },
+    {
+      "name": "kuo2024",
+      "spec": "evals/kuo2024/spec.json",
+      "note": "Automated Assessment of Fidelity and Interpretability (Kuo et al., AAAI-24 student abstract), ojs.aaai.org article 30470; no code, GPT-3.5 (triage: blocked)",
+      "agent": "runs/kuo2024",
+      "baseline": null,
+      "repeats": [],
+      "include_in_report": true
+    },
+    {
+      "name": "huang2026",
+      "spec": "evals/huang2026/spec.json",
+      "note": "Challenging the Explanation Based on Preceding Tokens (Huang et al., ACL 2026 short), aclanthology 2026.acl-short.52; no code, data not released (triage: blocked)",
+      "agent": "runs/huang2026",
+      "baseline": null,
+      "repeats": [],
+      "include_in_report": true
+    },
+    {
+      "name": "herrewijnen2026",
+      "spec": "evals/herrewijnen2026/spec.json",
+      "note": "From Plausible to Actionable: a position on LLM self-explanations, arXiv 2607.15957; position paper, no claims (triage: no_reproducible_claims)",
+      "agent": "runs/herrewijnen2026",
+      "baseline": null,
+      "repeats": [],
+      "include_in_report": true
+    },
+    {
+      "name": "tanneru2024",
+      "spec": "evals/tanneru2024/spec.json",
+      "note": "On the Hardness of Faithful CoT Reasoning in LLMs (Ley, Tanneru et al.); workshop version openreview 3h0kZdPhAC returned 403, arXiv 2406.10625v2 used; no code (triage: blocked)",
+      "agent": "runs/tanneru2024",
+      "baseline": null,
+      "repeats": [],
+      "include_in_report": true
+    },
+    {
+      "name": "mitsuhashi2026",
+      "spec": "evals/mitsuhashi2026/spec.json",
+      "note": "Disentangling the Effects of Unlearning in Parametric Faithfulness (Mitsuhashi et al., ACL 2026 SRW), aclanthology 2026.acl-srw.36; borrowed codebase technion-cs-nlp/parametric-faithfulness (Tutek et al.)",
+      "agent": "runs/mitsuhashi2026",
+      "baseline": null,
+      "repeats": [],
+      "include_in_report": true
+    },
+    {
+      "name": "heyen2024",
+      "spec": "evals/heyen2024/spec.json",
+      "note": "The Effect of Model Size on LLM Post-hoc Explainability via LIME (Heyen et al., ICLR 2024 SeT LLM workshop), arXiv 2405.05348; code henningheyen/Scalability-Of-LLM-Posthoc-Explanations",
+      "agent": "runs/heyen2024",
+      "baseline": null,
+      "repeats": [],
+      "include_in_report": true
     }
   ]
 }

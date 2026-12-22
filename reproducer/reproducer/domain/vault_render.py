@@ -529,7 +529,8 @@ class _Ctx:
         f = lambda v: self.fmt(cid, v)  # noqa: E731
         bound = _tol_bound(e)
         body = [f"# {text(cid)}", "", f"Paper: {link(paper_path(self.paper), self.paper)}", ""]
-        body += [f"> {text(claim.quote)}", "", f"- Location: {text(claim.location)}"]
+        quote = claim.quote if claim.quote is not None else "(value read off the figure; no quote)"
+        body += [f"> {text(quote)}", "", f"- Location: {text(claim.location)}"]
         body.append(f"- Metric: {code(claim.metric)}{unit}; dataset {text(claim.dataset)}"
                     f", split {text(claim.split or '-')}")  # fmt: skip
         body.append(f"- Setting: {text(claim.setting or '-')}")

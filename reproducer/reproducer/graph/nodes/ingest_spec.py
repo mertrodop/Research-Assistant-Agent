@@ -22,6 +22,7 @@ from pydantic import ValidationError
 from reproducer.domain.contracts import ReproSpec
 from reproducer.domain.evidence import canonical_json
 from reproducer.domain.spec_version import spec_digest, spec_version_evidence
+from reproducer.domain.triage import triage_spec
 from reproducer.domain.unknowns import spec_to_evidence
 from reproducer.graph.nodes.configure import parse_github_url
 
@@ -64,7 +65,8 @@ def _failed(reason: str) -> dict[str, Any]:
 
 def ingest_spec(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, Any]:
     """Graph node. Invalid/unreadable spec or no GitHub code_link -> status
-    configure_failed with failure_reason (the graph then ends: nothing is cloned)."""
+    configure_failed with failure_reason (the graph then ends: nothing is cloned). D58: a spec
+    with code_links=[] or claims=[] -> status triaged (domain/triage.py), same end."""
     spec_path = state.get("spec_path")
     if not spec_path:
         return {}
@@ -76,6 +78,10 @@ def ingest_spec(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, 
         spec = ReproSpec.model_validate_json(raw)
     except ValidationError as e:
         return _failed(f"invalid ReproSpec {spec_path}: {e}")
+    if (t := triage_spec(spec)) is not None:  # D58: never configure, never an LLM
+        return {"status": "triaged", "spec": spec, "paper_source": paper_source_for(spec_path),
+                "triage": t, "failure_reason": f"triage: {t.outcome} "
+                                               f"({', '.join(t.reasons)}): {t.text}"}  # fmt: skip
     url = first_github_link(spec.code_links) or first_local_link(
         spec.code_links, Path(spec_path).resolve().parent
     )

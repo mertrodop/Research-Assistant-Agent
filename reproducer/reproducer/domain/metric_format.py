@@ -25,7 +25,8 @@ def metric_decimals(claim: ResultClaim) -> int:
     """Decimal places the paper reports the claim value with: taken from the value as written
     in the claim quote (so "4.10" -> 2 although the float is 4.1); if the quote never writes
     it, from the float itself (3.99 -> 2)."""
-    written = {len(m[1] or "") for m in _NUM_RE.finditer(claim.quote) if float(m[0]) == claim.value}
+    quote = claim.quote or ""
+    written = {len(m[1] or "") for m in _NUM_RE.finditer(quote) if float(m[0]) == claim.value}
     if written:
         return min(max(written), MAX_DECIMALS)
     return _repr_decimals(claim.value)

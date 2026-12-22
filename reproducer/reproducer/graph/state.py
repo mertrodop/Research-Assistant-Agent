@@ -16,6 +16,7 @@ from typing_extensions import NotRequired
 
 from reproducer.domain.contracts import ReproSpec
 from reproducer.domain.evidence import Evidence
+from reproducer.domain.triage import Triage
 from reproducer.domain.unknowns import Assumption, UnknownOpened, UnknownResolved
 
 if TYPE_CHECKING:
@@ -25,7 +26,8 @@ if TYPE_CHECKING:
     from reproducer.providers.store import RunStore
 
 UnknownEventT = UnknownOpened | UnknownResolved | Assumption
-ConfigureStatus = Literal["running", "configured", "configure_failed"]
+# triaged (D58): the spec has no code link or no claim; the graph ends before configure
+ConfigureStatus = Literal["running", "configured", "configure_failed", "triaged"]
 MAX_CONFIGURE_ATTEMPTS = 1  # M1: one pass; the M2 critic loop raises this
 
 
@@ -92,6 +94,7 @@ class ConfigureState(TypedDict, total=False):
     # produced by the graph
     spec: ReproSpec  # set by ingest_spec
     paper_source: str  # "paper:<spec folder name>", set by ingest_spec
+    triage: Triage  # D58: set by ingest_spec when the spec has no code link / no claim
     failure_reason: str  # ingest_spec failed (graph ends before configure) or, from persist,
     # "subtask <kind> failed: <first line of its last error>"
     source: str
@@ -129,6 +132,7 @@ SetupStatus = Literal[
     "capped",  # unfixable, a cap reached (incl. the critic token budget), or the critic gave up
     "llm_unavailable",  # critic backend down / not configured: retryable, claims stay open
     "configure_failed",
+    "triaged",  # D58: no code link / no claim (domain/triage.py): never configured
     "env_failed",
     "data_failed",
     "smoke_failed",  # nothing to smoke (no verified example command, image missing)

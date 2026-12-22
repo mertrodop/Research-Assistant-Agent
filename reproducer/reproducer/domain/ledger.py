@@ -81,7 +81,7 @@ _PM_RE = re.compile(rf"(?<![\d.])({_NUM})\s*(?:±|\+/-|\+-|\\pm)\s*({_NUM})(?![\
 def sigma_from_quote(claim: ResultClaim) -> float | None:
     """The "± x" right after the claim value in the claim quote; None if the value never
     carries one, or if several occurrences of the value carry different sigmas."""
-    sigmas = {float(m[2]) for m in _PM_RE.finditer(claim.quote) if float(m[1]) == claim.value}
+    sigmas = {float(m[2]) for m in _PM_RE.finditer(claim.quote or "") if float(m[1]) == claim.value}
     return sigmas.pop() if len(sigmas) == 1 else None
 
 
@@ -739,6 +739,9 @@ def compute_ledger(
     is never contradicted: it stays open (status_reason TOLERANCE_DEFAULT_MISS); works on old
     stores.
 
+    D58: a claim whose value was read off a figure (quote None) has no spec-faithful run: it
+    is verified at most as inferred and never contradicted.
+
     Smoke blocking is per paper/repo; scope by repo@commit when multiple code_links are
     supported.
     """
@@ -780,9 +783,13 @@ def compute_ledger(
                     (r, abs(ours - claim.value), within_tolerance(ours, claim.value, tol))
                 )
 
-        def faithful(r: _Run) -> bool:  # a shared-file / eval-code patch: at most inferred
+        from_figure = claim.from_figure  # D58: a figure value is at most inferred
+
+        def faithful(r: _Run, from_figure: bool = from_figure) -> bool:
+            # a shared-file / eval-code patch: at most inferred
             return ((r.faithful or r.evidence_id in confirmed_runs) and not r.shared_patched
-                    and not r.resumed and r.evidence_id not in retracted)  # fmt: skip
+                    and not r.resumed and r.evidence_id not in retracted
+                    and not from_figure)  # fmt: skip
 
         attempts = {r.view.run_id or r.evidence_id for r in runs if not r.interrupted}
 

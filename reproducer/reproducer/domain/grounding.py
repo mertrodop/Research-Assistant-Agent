@@ -108,11 +108,25 @@ def evidence_texts(content: Mapping[str, Any]) -> list[str]:
     return out
 
 
+LIGATURES = {"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl"}
+# PDF text extraction keeps a ligature glyph, spells it out, or drops its second letter
+# ("fdelity" for "fidelity"): all three fold to the same form, on both sides of a comparison
+_LIGATURE_SEQ = re.compile(r"f(?:f[il]|[fil])")
+
+
+def fold_ligatures(text: str) -> str:
+    """Ligature glyphs spelled out, then every fi / fl / ff / ffi / ffl folded to "f"."""
+    for glyph, letters in LIGATURES.items():
+        text = text.replace(glyph, letters)
+    return _LIGATURE_SEQ.sub("f", text)
+
+
 def quote_in_evidence(quote: str, content: Mapping[str, Any]) -> bool:
     """The quote occurs VERBATIM (whitespace-normalized, case-sensitive) in one of the record's
-    source texts (evidence_texts). An empty quote never does."""
-    q = normalize_ws(quote)
-    return bool(q) and any(q in normalize_ws(t) for t in evidence_texts(content))
+    source texts (evidence_texts). An empty quote never does. Ligatures are folded on both
+    sides first (fold_ligatures: ﬁ = fi = the dropped "f"); nothing else is relaxed."""
+    q = fold_ligatures(normalize_ws(quote))
+    return bool(q) and any(q in fold_ligatures(normalize_ws(t)) for t in evidence_texts(content))
 
 
 def _normalize_with_map(text: str) -> tuple[str, list[int]]:

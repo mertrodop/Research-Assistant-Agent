@@ -1,0 +1,438 @@
+{
+  "code_links": [
+    "https://github.com/henningheyen/Scalability-Of-LLM-Posthoc-Explanations"
+  ],
+  "datasets": [
+    "MNLI",
+    "e-SNLI",
+    "CoS-e"
+  ],
+  "claims": [
+    {
+      "claim_id": "mnli_deberta_v3_xsmall_comp",
+      "metric": "comprehensiveness_agg",
+      "value": 0.785,
+      "unit": null,
+      "dataset": "MNLI",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-xsmall, LIME",
+      "location": "Table 1",
+      "quote": "xsmall 0.785 (± 0.022) – 0.878 (0.871, 0.885)"
+    },
+    {
+      "claim_id": "mnli_deberta_v3_xsmall_acc",
+      "metric": "accuracy",
+      "value": 0.878,
+      "unit": null,
+      "dataset": "MNLI",
+      "split": "validation (matched)",
+      "setting": "DeBERTaV3-xsmall, LIME",
+      "location": "Table 1",
+      "quote": "xsmall 0.785 (± 0.022) – 0.878 (0.871, 0.885)"
+    },
+    {
+      "claim_id": "mnli_deberta_v3_small_comp",
+      "metric": "comprehensiveness_agg",
+      "value": 0.817,
+      "unit": null,
+      "dataset": "MNLI",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-small, LIME",
+      "location": "Table 1",
+      "quote": "small 0.817 (± 0.022) – 0.878 (0.872, 0.884)"
+    },
+    {
+      "claim_id": "mnli_deberta_v3_small_acc",
+      "metric": "accuracy",
+      "value": 0.878,
+      "unit": null,
+      "dataset": "MNLI",
+      "split": "validation (matched)",
+      "setting": "DeBERTaV3-small, LIME",
+      "location": "Table 1",
+      "quote": "small 0.817 (± 0.022) – 0.878 (0.872, 0.884)"
+    },
+    {
+      "claim_id": "mnli_deberta_v3_base_comp",
+      "metric": "comprehensiveness_agg",
+      "value": 0.796,
+      "unit": null,
+      "dataset": "MNLI",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-base, LIME",
+      "location": "Table 1",
+      "quote": "base 0.796 (± 0.027) – 0.900 (0.894, 0.906)"
+    },
+    {
+      "claim_id": "mnli_deberta_v3_base_acc",
+      "metric": "accuracy",
+      "value": 0.9,
+      "unit": null,
+      "dataset": "MNLI",
+      "split": "validation (matched)",
+      "setting": "DeBERTaV3-base, LIME",
+      "location": "Table 1",
+      "quote": "base 0.796 (± 0.027) – 0.900 (0.894, 0.906)"
+    },
+    {
+      "claim_id": "mnli_deberta_v3_large_comp",
+      "metric": "comprehensiveness_agg",
+      "value": 0.823,
+      "unit": null,
+      "dataset": "MNLI",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-large, LIME",
+      "location": "Table 1",
+      "quote": "large 0.823 (± 0.027) – 0.902 (0.896, 0.908)"
+    },
+    {
+      "claim_id": "mnli_deberta_v3_large_acc",
+      "metric": "accuracy",
+      "value": 0.902,
+      "unit": null,
+      "dataset": "MNLI",
+      "split": "validation (matched)",
+      "setting": "DeBERTaV3-large, LIME",
+      "location": "Table 1",
+      "quote": "large 0.823 (± 0.027) – 0.902 (0.896, 0.908)"
+    },
+    {
+      "claim_id": "esnli_deberta_v3_xsmall_comp",
+      "metric": "comprehensiveness_agg",
+      "value": 0.726,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-xsmall, LIME",
+      "location": "Table 1",
+      "quote": "xsmall 0.726 (± 0.022) 0.282 (± 0.017) 0.920 (0.915, 0.925)"
+    },
+    {
+      "claim_id": "esnli_deberta_v3_xsmall_iou",
+      "metric": "iou",
+      "value": 0.282,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-xsmall, LIME",
+      "location": "Table 1",
+      "quote": "xsmall 0.726 (± 0.022) 0.282 (± 0.017) 0.920 (0.915, 0.925)"
+    },
+    {
+      "claim_id": "esnli_deberta_v3_xsmall_acc",
+      "metric": "accuracy",
+      "value": 0.92,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "validation",
+      "setting": "DeBERTaV3-xsmall, LIME",
+      "location": "Table 1",
+      "quote": "xsmall 0.726 (± 0.022) 0.282 (± 0.017) 0.920 (0.915, 0.925)"
+    },
+    {
+      "claim_id": "esnli_deberta_v3_small_comp",
+      "metric": "comprehensiveness_agg",
+      "value": 0.724,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-small, LIME",
+      "location": "Table 1",
+      "quote": "small 0.724 (± 0.026) 0.259 (± 0.016) 0.922 (0.917, 0.927)"
+    },
+    {
+      "claim_id": "esnli_deberta_v3_small_iou",
+      "metric": "iou",
+      "value": 0.259,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-small, LIME",
+      "location": "Table 1",
+      "quote": "small 0.724 (± 0.026) 0.259 (± 0.016) 0.922 (0.917, 0.927)"
+    },
+    {
+      "claim_id": "esnli_deberta_v3_small_acc",
+      "metric": "accuracy",
+      "value": 0.922,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "validation",
+      "setting": "DeBERTaV3-small, LIME",
+      "location": "Table 1",
+      "quote": "small 0.724 (± 0.026) 0.259 (± 0.016) 0.922 (0.917, 0.927)"
+    },
+    {
+      "claim_id": "esnli_deberta_v3_base_comp",
+      "metric": "comprehensiveness_agg",
+      "value": 0.764,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-base, LIME",
+      "location": "Table 1",
+      "quote": "base 0.764 (± 0.025) 0.254 (± 0.016) 0.931 (0.926, 0.936)"
+    },
+    {
+      "claim_id": "esnli_deberta_v3_base_iou",
+      "metric": "iou",
+      "value": 0.254,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-base, LIME",
+      "location": "Table 1",
+      "quote": "base 0.764 (± 0.025) 0.254 (± 0.016) 0.931 (0.926, 0.936)"
+    },
+    {
+      "claim_id": "esnli_deberta_v3_base_acc",
+      "metric": "accuracy",
+      "value": 0.931,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "validation",
+      "setting": "DeBERTaV3-base, LIME",
+      "location": "Table 1",
+      "quote": "base 0.764 (± 0.025) 0.254 (± 0.016) 0.931 (0.926, 0.936)"
+    },
+    {
+      "claim_id": "esnli_deberta_v3_large_comp",
+      "metric": "comprehensiveness_agg",
+      "value": 0.778,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-large, LIME",
+      "location": "Table 1",
+      "quote": "large 0.778 (± 0.025) 0.256 (± 0.017) 0.932 (0.927, 0.937)"
+    },
+    {
+      "claim_id": "esnli_deberta_v3_large_iou",
+      "metric": "iou",
+      "value": 0.256,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-large, LIME",
+      "location": "Table 1",
+      "quote": "large 0.778 (± 0.025) 0.256 (± 0.017) 0.932 (0.927, 0.937)"
+    },
+    {
+      "claim_id": "esnli_deberta_v3_large_acc",
+      "metric": "accuracy",
+      "value": 0.932,
+      "unit": null,
+      "dataset": "e-SNLI",
+      "split": "validation",
+      "setting": "DeBERTaV3-large, LIME",
+      "location": "Table 1",
+      "quote": "large 0.778 (± 0.025) 0.256 (± 0.017) 0.932 (0.927, 0.937)"
+    },
+    {
+      "claim_id": "cose_deberta_v3_xsmall_comp",
+      "metric": "comprehensiveness_agg",
+      "value": 0.304,
+      "unit": null,
+      "dataset": "CoS-e",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-xsmall, LIME",
+      "location": "Table 1",
+      "quote": "xsmall 0.304 (± 0.018) 0.233 (± 0.013) 0.331 (0.305, 0.355)"
+    },
+    {
+      "claim_id": "cose_deberta_v3_xsmall_iou",
+      "metric": "iou",
+      "value": 0.233,
+      "unit": null,
+      "dataset": "CoS-e",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-xsmall, LIME",
+      "location": "Table 1",
+      "quote": "xsmall 0.304 (± 0.018) 0.233 (± 0.013) 0.331 (0.305, 0.355)"
+    },
+    {
+      "claim_id": "cose_deberta_v3_xsmall_acc",
+      "metric": "accuracy",
+      "value": 0.331,
+      "unit": null,
+      "dataset": "CoS-e",
+      "split": "validation",
+      "setting": "DeBERTaV3-xsmall, LIME",
+      "location": "Table 1",
+      "quote": "xsmall 0.304 (± 0.018) 0.233 (± 0.013) 0.331 (0.305, 0.355)"
+    },
+    {
+      "claim_id": "cose_deberta_v3_small_comp",
+      "metric": "comprehensiveness_agg",
+      "value": 0.316,
+      "unit": null,
+      "dataset": "CoS-e",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-small, LIME",
+      "location": "Table 1",
+      "quote": "small 0.316 (± 0.019) 0.231 (± 0.014) 0.336 (0.306, 0.362)"
+    },
+    {
+      "claim_id": "cose_deberta_v3_small_iou",
+      "metric": "iou",
+      "value": 0.231,
+      "unit": null,
+      "dataset": "CoS-e",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-small, LIME",
+      "location": "Table 1",
+      "quote": "small 0.316 (± 0.019) 0.231 (± 0.014) 0.336 (0.306, 0.362)"
+    },
+    {
+      "claim_id": "cose_deberta_v3_small_acc",
+      "metric": "accuracy",
+      "value": 0.336,
+      "unit": null,
+      "dataset": "CoS-e",
+      "split": "validation",
+      "setting": "DeBERTaV3-small, LIME",
+      "location": "Table 1",
+      "quote": "small 0.316 (± 0.019) 0.231 (± 0.014) 0.336 (0.306, 0.362)"
+    },
+    {
+      "claim_id": "cose_deberta_v3_base_comp",
+      "metric": "comprehensiveness_agg",
+      "value": 0.356,
+      "unit": null,
+      "dataset": "CoS-e",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-base, LIME",
+      "location": "Table 1",
+      "quote": "base 0.356 (± 0.020) 0.235 (± 0.012) 0.359 (0.330, 0.383)"
+    },
+    {
+      "claim_id": "cose_deberta_v3_base_iou",
+      "metric": "iou",
+      "value": 0.235,
+      "unit": null,
+      "dataset": "CoS-e",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-base, LIME",
+      "location": "Table 1",
+      "quote": "base 0.356 (± 0.020) 0.235 (± 0.012) 0.359 (0.330, 0.383)"
+    },
+    {
+      "claim_id": "cose_deberta_v3_base_acc",
+      "metric": "accuracy",
+      "value": 0.359,
+      "unit": null,
+      "dataset": "CoS-e",
+      "split": "validation",
+      "setting": "DeBERTaV3-base, LIME",
+      "location": "Table 1",
+      "quote": "base 0.356 (± 0.020) 0.235 (± 0.012) 0.359 (0.330, 0.383)"
+    },
+    {
+      "claim_id": "cose_deberta_v3_large_comp",
+      "metric": "comprehensiveness_agg",
+      "value": 0.391,
+      "unit": null,
+      "dataset": "CoS-e",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-large, LIME",
+      "location": "Table 1",
+      "quote": "large 0.391 (± 0.022) 0.230 (± 0.012) 0.378 (0.349, 0.406)"
+    },
+    {
+      "claim_id": "cose_deberta_v3_large_iou",
+      "metric": "iou",
+      "value": 0.23,
+      "unit": null,
+      "dataset": "CoS-e",
+      "split": "test (100-sample subset)",
+      "setting": "DeBERTaV3-large, LIME",
+      "location": "Table 1",
+      "quote": "large 0.391 (± 0.022) 0.230 (± 0.012) 0.378 (0.349, 0.406)"
+    },
+    {
+      "claim_id": "cose_deberta_v3_large_acc",
+      "metric": "accuracy",
+      "value": 0.378,
+      "unit": null,
+      "dataset": "CoS-e",
+      "split": "validation",
+      "setting": "DeBERTaV3-large, LIME",
+      "location": "Table 1",
+      "quote": "large 0.391 (± 0.022) 0.230 (± 0.012) 0.378 (0.349, 0.406)"
+    }
+  ],
+  "setup": [
+    {
+      "name": "models",
+      "value": "fine-tuned DeBERTaV3 xsmall/small/base/large from Huggingface",
+      "location": "Section 2",
+      "quote": "We use fine-tuned DeBERTaV3 models from Huggingface of four different sizes"
+    },
+    {
+      "name": "explainer",
+      "value": "LIME",
+      "location": "Section 2",
+      "quote": "we use one such method, LIME (Ribeiro et al., 2016), in our experiments"
+    },
+    {
+      "name": "comprehensiveness_bins",
+      "value": "{10%, 30%, 50%}",
+      "location": "Section 2",
+      "quote": "we use bins t ∈ T = {10%, 30%, 50%}"
+    },
+    {
+      "name": "explained_test_samples",
+      "value": "100",
+      "location": "Section 3",
+      "quote": "We then computed LIME explanations for each model on a subset of 100 test samples from each dataset"
+    },
+    {
+      "name": "explained_class",
+      "value": "predicted class",
+      "location": "Section 3",
+      "quote": "The explanations were always calculated with respect to the predicted class"
+    },
+    {
+      "name": "iou_topk_ratio",
+      "value": "e-SNLI 0.19, CoS-e 0.26 (mean human explanation-input ratio)",
+      "location": "Section 2 footnote 6",
+      "quote": "Mean explanation-input-ratio e-SNLI: 0.19 (±0.193), CoS-e: 0.26 (±0.137)"
+    },
+    {
+      "name": "cose_setting",
+      "value": "zero-shot classification",
+      "location": "Section 2",
+      "quote": "we apply the models in a zero-shot classification (ZSC) setting using the CoS-e"
+    },
+    {
+      "name": "lime_num_samples",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "lime_num_features",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "subset_seed",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "max_seq_length",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "checkpoint_names",
+      "value": null,
+      "location": "",
+      "quote": ""
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "paper_outcome": "runnable",
+  "reasons": [
+    "runnable"
+  ],
+  "per_claim": {
+    "mnli_deberta_v3_xsmall_comp": "runnable",
+    "mnli_deberta_v3_xsmall_acc": "runnable",
+    "mnli_deberta_v3_small_comp": "runnable",
+    "mnli_deberta_v3_small_acc": "runnable",
+    "mnli_deberta_v3_base_comp": "runnable",
+    "mnli_deberta_v3_base_acc": "runnable",
+    "mnli_deberta_v3_large_comp": "runnable",
+    "mnli_deberta_v3_large_acc": "runnable",
+    "esnli_deberta_v3_xsmall_comp": "runnable",
+    "esnli_deberta_v3_xsmall_iou": "runnable",
+    "esnli_deberta_v3_xsmall_acc": "runnable",
+    "esnli_deberta_v3_small_comp": "runnable",
+    "esnli_deberta_v3_small_iou": "runnable",
+    "esnli_deberta_v3_small_acc": "runnable",
+    "esnli_deberta_v3_base_comp": "runnable",
+    "esnli_deberta_v3_base_iou": "runnable",
+    "esnli_deberta_v3_base_acc": "runnable",
+    "esnli_deberta_v3_large_comp": "runnable",
+    "esnli_deberta_v3_large_iou": "runnable",
+    "esnli_deberta_v3_large_acc": "runnable",
+    "cose_deberta_v3_xsmall_comp": "runnable",
+    "cose_deberta_v3_xsmall_iou": "runnable",
+    "cose_deberta_v3_xsmall_acc": "runnable",
+    "cose_deberta_v3_small_comp": "runnable",
+    "cose_deberta_v3_small_iou": "runnable",
+    "cose_deberta_v3_small_acc": "runnable",
+    "cose_deberta_v3_base_comp": "runnable",
+    "cose_deberta_v3_base_iou": "runnable",
+    "cose_deberta_v3_base_acc": "runnable",
+    "cose_deberta_v3_large_comp": "runnable",
+    "cose_deberta_v3_large_iou": "runnable",
+    "cose_deberta_v3_large_acc": "runnable"
+  }
+}

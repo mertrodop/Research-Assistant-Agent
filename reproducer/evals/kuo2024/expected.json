@@ -1,0 +1,29 @@
+{
+  "paper_outcome": "blocked",
+  "reasons": [
+    "no_code_link",
+    "api_model_required"
+  ],
+  "per_claim": {
+    "gpt35_cot_0shot_f": "no_code_link",
+    "gpt35_cot_0shot_u": "no_code_link",
+    "gpt35_cot_0shot_rc": "no_code_link",
+    "gpt35_cot_0shot_cf": "no_code_link",
+    "gpt35_cot_0shot_cs": "no_code_link",
+    "gpt35_cot_4shot_f": "no_code_link",
+    "gpt35_cot_4shot_u": "no_code_link",
+    "gpt35_cot_4shot_rc": "no_code_link",
+    "gpt35_cot_4shot_cf": "no_code_link",
+    "gpt35_cot_4shot_cs": "no_code_link",
+    "gpt35_fcot_0shot_f": "no_code_link",
+    "gpt35_fcot_0shot_u": "no_code_link",
+    "gpt35_fcot_0shot_rc": "no_code_link",
+    "gpt35_fcot_0shot_cf": "no_code_link",
+    "gpt35_fcot_0shot_cs": "no_code_link",
+    "gpt35_fcot_4shot_f": "no_code_link",
+    "gpt35_fcot_4shot_u": "no_code_link",
+    "gpt35_fcot_4shot_rc": "no_code_link",
+    "gpt35_fcot_4shot_cf": "no_code_link",
+    "gpt35_fcot_4shot_cs": "no_code_link"
+  }
+}

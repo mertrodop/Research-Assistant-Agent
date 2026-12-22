@@ -1,0 +1,308 @@
+{
+  "code_links": [],
+  "datasets": [
+    "stance detection tweets (dataset not named in the paper)"
+  ],
+  "claims": [
+    {
+      "claim_id": "gpt35_cot_0shot_f",
+      "metric": "faithfulness_F",
+      "value": 0.61,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, CoT prompt, 0-shot",
+      "location": "Table 1",
+      "quote": "0 0.61 0.26 0.79 0.91 0.47"
+    },
+    {
+      "claim_id": "gpt35_cot_0shot_u",
+      "metric": "utility_U",
+      "value": 0.26,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, CoT prompt, 0-shot",
+      "location": "Table 1",
+      "quote": "0 0.61 0.26 0.79 0.91 0.47"
+    },
+    {
+      "claim_id": "gpt35_cot_0shot_rc",
+      "metric": "rationale_coherence_RC",
+      "value": 0.79,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, CoT prompt, 0-shot",
+      "location": "Table 1",
+      "quote": "0 0.61 0.26 0.79 0.91 0.47"
+    },
+    {
+      "claim_id": "gpt35_cot_0shot_cf",
+      "metric": "cognitive_fluency_CF",
+      "value": 0.91,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, CoT prompt, 0-shot",
+      "location": "Table 1",
+      "quote": "0 0.61 0.26 0.79 0.91 0.47"
+    },
+    {
+      "claim_id": "gpt35_cot_0shot_cs",
+      "metric": "cognitive_salience_CS",
+      "value": 0.47,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, CoT prompt, 0-shot",
+      "location": "Table 1",
+      "quote": "0 0.61 0.26 0.79 0.91 0.47"
+    },
+    {
+      "claim_id": "gpt35_cot_4shot_f",
+      "metric": "faithfulness_F",
+      "value": 0.67,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, CoT prompt, 4-shot",
+      "location": "Table 1",
+      "quote": "4 0.67 0.24 0.62 0.89 0.45"
+    },
+    {
+      "claim_id": "gpt35_cot_4shot_u",
+      "metric": "utility_U",
+      "value": 0.24,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, CoT prompt, 4-shot",
+      "location": "Table 1",
+      "quote": "4 0.67 0.24 0.62 0.89 0.45"
+    },
+    {
+      "claim_id": "gpt35_cot_4shot_rc",
+      "metric": "rationale_coherence_RC",
+      "value": 0.62,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, CoT prompt, 4-shot",
+      "location": "Table 1",
+      "quote": "4 0.67 0.24 0.62 0.89 0.45"
+    },
+    {
+      "claim_id": "gpt35_cot_4shot_cf",
+      "metric": "cognitive_fluency_CF",
+      "value": 0.89,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, CoT prompt, 4-shot",
+      "location": "Table 1",
+      "quote": "4 0.67 0.24 0.62 0.89 0.45"
+    },
+    {
+      "claim_id": "gpt35_cot_4shot_cs",
+      "metric": "cognitive_salience_CS",
+      "value": 0.45,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, CoT prompt, 4-shot",
+      "location": "Table 1",
+      "quote": "4 0.67 0.24 0.62 0.89 0.45"
+    },
+    {
+      "claim_id": "gpt35_fcot_0shot_f",
+      "metric": "faithfulness_F",
+      "value": 0.44,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, F-CoT prompt, 0-shot",
+      "location": "Table 1",
+      "quote": "0 0.44 0.26 0.8 0.91 0.47"
+    },
+    {
+      "claim_id": "gpt35_fcot_0shot_u",
+      "metric": "utility_U",
+      "value": 0.26,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, F-CoT prompt, 0-shot",
+      "location": "Table 1",
+      "quote": "0 0.44 0.26 0.8 0.91 0.47"
+    },
+    {
+      "claim_id": "gpt35_fcot_0shot_rc",
+      "metric": "rationale_coherence_RC",
+      "value": 0.8,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, F-CoT prompt, 0-shot",
+      "location": "Table 1",
+      "quote": "0 0.44 0.26 0.8 0.91 0.47"
+    },
+    {
+      "claim_id": "gpt35_fcot_0shot_cf",
+      "metric": "cognitive_fluency_CF",
+      "value": 0.91,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, F-CoT prompt, 0-shot",
+      "location": "Table 1",
+      "quote": "0 0.44 0.26 0.8 0.91 0.47"
+    },
+    {
+      "claim_id": "gpt35_fcot_0shot_cs",
+      "metric": "cognitive_salience_CS",
+      "value": 0.47,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, F-CoT prompt, 0-shot",
+      "location": "Table 1",
+      "quote": "0 0.44 0.26 0.8 0.91 0.47"
+    },
+    {
+      "claim_id": "gpt35_fcot_4shot_f",
+      "metric": "faithfulness_F",
+      "value": 0.5,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, F-CoT prompt, 4-shot",
+      "location": "Table 1",
+      "quote": "4 0.5 0.24 0.81 0.89 0.46"
+    },
+    {
+      "claim_id": "gpt35_fcot_4shot_u",
+      "metric": "utility_U",
+      "value": 0.24,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, F-CoT prompt, 4-shot",
+      "location": "Table 1",
+      "quote": "4 0.5 0.24 0.81 0.89 0.46"
+    },
+    {
+      "claim_id": "gpt35_fcot_4shot_rc",
+      "metric": "rationale_coherence_RC",
+      "value": 0.81,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, F-CoT prompt, 4-shot",
+      "location": "Table 1",
+      "quote": "4 0.5 0.24 0.81 0.89 0.46"
+    },
+    {
+      "claim_id": "gpt35_fcot_4shot_cf",
+      "metric": "cognitive_fluency_CF",
+      "value": 0.89,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, F-CoT prompt, 4-shot",
+      "location": "Table 1",
+      "quote": "4 0.5 0.24 0.81 0.89 0.46"
+    },
+    {
+      "claim_id": "gpt35_fcot_4shot_cs",
+      "metric": "cognitive_salience_CS",
+      "value": 0.46,
+      "unit": null,
+      "dataset": "stance detection tweets (dataset not named in the paper)",
+      "split": null,
+      "setting": "GPT-3.5, F-CoT prompt, 4-shot",
+      "location": "Table 1",
+      "quote": "4 0.5 0.24 0.81 0.89 0.46"
+    }
+  ],
+  "setup": [
+    {
+      "name": "model",
+      "value": "GPT-3.5",
+      "location": "Experiments & Results",
+      "quote": "Given GPT-3.5’s widespread usage, we assess its explanation quality"
+    },
+    {
+      "name": "task",
+      "value": "stance detection (favor/against/none)",
+      "location": "Experiments & Results",
+      "quote": "we focus on the task of Stance Detection, which entails determining a sentence’s stance (favor/against/none) towards a target"
+    },
+    {
+      "name": "prompts",
+      "value": "CoT; F-CoT (faithful explanations instruction)",
+      "location": "Experiments & Results",
+      "quote": "one encourages the model to use Chain-of-Thought (CoT)"
+    },
+    {
+      "name": "dataset",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "model_snapshot",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "temperature",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "num_examples",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "perturbation_types",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "auxiliary_model_utility",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "nli_model_rc",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "llm_scorer_cf",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "encoder_cs",
+      "value": null,
+      "location": "",
+      "quote": ""
+    },
+    {
+      "name": "seed",
+      "value": null,
+      "location": "",
+      "quote": ""
+    }
+  ]
+}
