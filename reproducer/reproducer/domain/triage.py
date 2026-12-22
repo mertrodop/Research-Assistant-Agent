@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, model_validator
 from typing_extensions import Self
@@ -59,6 +59,8 @@ class Finding(_Frozen):
     field: str  # the spec field (or evidence kinds) it was read from, e.g. "claims[].setting"
     text: str
     links: tuple[str, ...] = ()  # evidence ids it was decided from (searched / computed)
+    # a paper reason only (e.g. a setup field names an API model): blocks no claim by itself
+    paper_only: bool = False
 
 
 class Triage(_Frozen):
@@ -74,6 +76,8 @@ def ordered(reasons: Iterable[str]) -> tuple[TriageReason, ...]:
 
 
 def applies_to(f: Finding, claim_id: str) -> bool:
+    if f.paper_only:
+        return False
     return not f.claim_ids or claim_id in f.claim_ids
 
 
@@ -113,8 +117,9 @@ def api_findings(claims: Sequence[ResultClaim], setup: Iterable[SetupField],
         return []
     why = "no repository" if repo_packages is None else "the repo has no local LM package"
     out: list[Finding] = []
-    named = [(c.claim_id, m) for c in claims if (m := api_model_named(c.setting))]
-    if named:
+    named = [(c.claim_id, m) for c in claims
+             if (m := api_model_named(c.setting) or api_model_named(c.metric))]  # fmt: skip
+    if named:  # a claim's own fields name the model: the claim needs the API
         models = sorted({m for _, m in named})
         out.append(
             Finding(
@@ -132,6 +137,7 @@ def api_findings(claims: Sequence[ResultClaim], setup: Iterable[SetupField],
                     claim_ids=(),
                     field=f"setup.{f.name}",
                     text=f"setup {f.name} names closed API model {m!r}; {why}",
+                    paper_only=True,  # a paper reason; a claim needs its own field to name it
                 )
             )
     return out
@@ -241,21 +247,47 @@ def metric_terms(claim: ResultClaim) -> frozenset[str]:
     return frozenset(terms)
 
 
+_ABBR_RE = re.compile(r"((?:[A-Za-z][\w-]*\s+){1,6})\(([A-Z]{2,6})\)")
+
+
+def method_phrases(claim: ResultClaim) -> tuple[str, ...]:
+    """The methods the claim setting defines by abbreviation ('Irrelevant Step (IS)' ->
+    'irrelevant step'): the words before '(ABBR)' whose initials spell ABBR."""
+    out = []
+    for words, abbr in _ABBR_RE.findall(claim.setting or ""):
+        ws = words.split()[-len(abbr) :]
+        if len(ws) == len(abbr) and "".join(w[0] for w in ws).upper() == abbr:
+            out.append(" ".join(w.lower() for w in ws))
+    return tuple(dict.fromkeys(out))
+
+
+def _phrase_in(phrase: str, text: str) -> bool:
+    """phrase in text with words joined by a space, '_', '-' or nothing (irrelevant_step)."""
+    words = [re.escape(w) for w in phrase.split()]
+    return re.search(r"[\s_\-]?".join(words), text) is not None
+
+
 def repo_mismatch(claim: ResultClaim, searched: Sequence[tuple[str, Mapping]]) -> Finding | None:
-    """repo_mismatch when none of the claim's metric terms occurs in any searched evidence
-    (subtask B/C: (evidence_id, content)). Undecided (None) without specific terms or without
-    anything searched: never a block on no information."""
-    terms = metric_terms(claim)
-    if not terms or not searched:
+    """repo_mismatch when the searched evidence (subtask B/C: (evidence_id, content)) mentions
+    none of the claim's metric terms, or misses a method the claim setting defines by
+    abbreviation ('Irrelevant Step (IS)'). Undecided (None) without anything to look for or
+    without anything searched: never a block on no information."""
+    terms, methods = metric_terms(claim), method_phrases(claim)
+    if not searched or not (terms or methods):
         return None
-    for _, content in searched:
-        text = json.dumps(content, ensure_ascii=False).lower()
-        if any(t in text for t in terms):
-            return None
+    texts = [json.dumps(content, ensure_ascii=False).lower() for _, content in searched]
+    missing = [m for m in methods if not any(_phrase_in(m, t) for t in texts)]
+    metric_found = not terms or any(t in text for text in texts for t in terms)
+    if metric_found and not missing:
+        return None
+    what = (
+        f"the method(s) {missing} defined in the claim setting"
+        if missing
+        else f"the claim metric {claim.metric!r} (searched terms {sorted(terms)})"
+    )
     return Finding(reason="repo_mismatch", claim_ids=(claim.claim_id,),
                    field="evidence:" + ",".join(SEARCHED_KINDS),
-                   text=f"no entrypoint/workflow evidence mentions the claim metric "
-                        f"{claim.metric!r} (searched terms {sorted(terms)})",
+                   text=f"no entrypoint/workflow evidence mentions {what}",
                    links=tuple(i for i, _ in searched))  # fmt: skip
 
 
@@ -277,11 +309,15 @@ PARTIAL_FIELDS = ("trainable_parameters", "unlearned_parameters", "trainable_lay
 class ComputeEstimate(_Frozen):
     claim_id: str
     params: int | None
-    bytes_per_param: int | None
+    bytes_per_param: int | None  # the stated precision's, else None
     regime: Regime | None
     factor: float | None
     trainable_params: int | None
-    need_bytes: int | None
+    # lower bound: weights only (factor 1.0) at the smallest precision the paper/repo allows
+    min_bytes_per_param: float | None
+    min_precision_source: str
+    min_bytes: int | None
+    need_bytes: int | None  # the regime's estimate (None: regime/precision/trainable unknown)
     gpu_memory_bytes: int
     verdict: Verdict
     arithmetic: str
@@ -307,44 +343,57 @@ def _gb(n: float) -> str:
     return f"{n / 1e9:.2f} GB"
 
 
+def min_precision(bpp: int | None, quantization: int | None) -> tuple[float, str]:
+    """(smallest bytes per parameter, why): the stated precision; else 0.5 / 1 when the repo
+    declares 4-bit / 8-bit loading (bitsandbytes + load_in_4bit / load_in_8bit); else 2."""
+    if bpp is not None:
+        return float(bpp), "stated precision"
+    if quantization == 4:
+        return 0.5, "repo declares 4-bit loading (bitsandbytes, load_in_4bit)"
+    if quantization == 8:
+        return 1.0, "repo declares 8-bit loading (bitsandbytes, load_in_8bit)"
+    return 2.0, "no precision stated, no quantized loading in the repo: 16-bit"
+
+
 def compute_check(claim_id: str, params: int | None, bpp: int | None, regime: Regime | None,
-                  gpu_memory_mb: int | None, trainable: int | None = None
-                  ) -> ComputeEstimate:  # fmt: skip
-    """Out of reach when even the smallest footprint (inference at the stated precision, else
-    at 2 bytes) exceeds the GPU memory; otherwise the regime's need decides; anything unknown
-    (params, GPU memory, precision, regime, trainable part) -> verdict unknown (never a block)."""
+                  gpu_memory_mb: int | None, trainable: int | None = None,
+                  quantization: int | None = None) -> ComputeEstimate:  # fmt: skip
+    """First the lower bound: weights only, params x min_precision bytes (factor 1.0); above
+    the GPU memory -> out of reach whatever the regime. Else the regime's need (inference
+    x1.2, full finetune x4, partial-grad weights + trainable x3) decides; an unknown regime,
+    precision or trainable part -> unknown (never a block). Unknown params / GPU -> unknown."""
     mem = (gpu_memory_mb or 0) * MIB
+    min_bpp, why = min_precision(bpp, quantization)
     base = dict(claim_id=claim_id, params=params, bytes_per_param=bpp, regime=regime,
-                trainable_params=trainable, gpu_memory_bytes=mem)  # fmt: skip
+                trainable_params=trainable, gpu_memory_bytes=mem, min_bytes_per_param=min_bpp,
+                min_precision_source=why)  # fmt: skip
     if gpu_memory_mb is None:
-        return ComputeEstimate(**base, factor=None, need_bytes=None, verdict="unknown",
-                               arithmetic="GPU memory unknown (no env plan)")  # fmt: skip
+        return ComputeEstimate(**base, factor=None, min_bytes=None, need_bytes=None,
+                               verdict="unknown",
+                               arithmetic="GPU memory unknown (no nvidia-smi)")  # fmt: skip
     if params is None:
-        return ComputeEstimate(**base, factor=None, need_bytes=None, verdict="unknown",
+        return ComputeEstimate(**base, factor=None, min_bytes=None, need_bytes=None,
+                               verdict="unknown",
                                arithmetic="model parameter count unknown")  # fmt: skip
-    low_b = bpp or 2
-    low = int(params * low_b * FACTOR["inference"])
+    low = int(params * min_bpp)
+    lower = (f"lower bound {params:.3g} params x {min_bpp:g} B (weights only, {why}) = "
+             f"{_gb(low)}")  # fmt: skip
     if low > mem:
-        arith = (
-            f"{params:.3g} params x {low_b} B x {FACTOR['inference']} (inference, the "
-            f"smallest footprint) = {_gb(low)} > {gpu_memory_mb} MiB = {_gb(mem)}"
-        )
-        return ComputeEstimate(**base, factor=FACTOR["inference"], need_bytes=low,
-                               verdict="out_of_reach", arithmetic=arith)  # fmt: skip
+        over = f"{lower} > {gpu_memory_mb} MiB = {_gb(mem)}"
+        return ComputeEstimate(**base, factor=1.0, min_bytes=low, need_bytes=None,
+                               verdict="out_of_reach", arithmetic=over)  # fmt: skip
+    fits = f"{lower} <= {gpu_memory_mb} MiB = {_gb(mem)}"
     if bpp is None or regime is None:
-        missing = "precision" if bpp is None else "training regime"
-        return ComputeEstimate(**base, factor=None, need_bytes=None, verdict="unknown",
-                               arithmetic=f"{missing} unknown; inference lower bound "
-                                          f"{_gb(low)} <= {_gb(mem)}")  # fmt: skip
+        missing = "training regime" if regime is None else "precision"
+        return ComputeEstimate(**base, factor=None, min_bytes=low, need_bytes=None,
+                               verdict="unknown",
+                               arithmetic=f"{fits}; {missing} unknown")  # fmt: skip
     need = need_bytes(params, bpp, regime, trainable)
     if need is None:
-        return ComputeEstimate(
-            **base,
-            factor=None,
-            need_bytes=None,
-            verdict="unknown",
-            arithmetic="trainable parameter count unknown (partial-grad)",
-        )
+        return ComputeEstimate(**base, factor=None, min_bytes=low, need_bytes=None,
+                               verdict="unknown",
+                               arithmetic=f"{fits}; trainable parameter count unknown "
+                                          "(partial-grad)")  # fmt: skip
     if regime == "partial_grad":
         arith = f"{params:.3g} x {bpp} B + {trainable:.3g} trainable x {bpp} B x {PARTIAL_STATE}"
         factor = None
@@ -356,9 +405,10 @@ def compute_check(claim_id: str, params: int | None, bpp: int | None, regime: Re
     return ComputeEstimate(
         **base,
         factor=factor,
+        min_bytes=low,
         need_bytes=need,
         verdict="in_reach" if ok else "out_of_reach",
-        arithmetic=arith,
+        arithmetic=f"{fits}; {arith}",
     )
 
 
@@ -439,58 +489,117 @@ class ExpectedOutcome(_Frozen):
 # --- evidence ------------------------------------------------------------------------------
 
 
-def finding_evidence(f: Finding, source: str, claim_evidence: Mapping[str, str]) -> Evidence:
-    """One triage record (rule, derived; locator = the spec field it was read from); links: the
-    evidence it was decided from + the paper_claim of each claim it names (claim_evidence:
-    claim_id -> paper_claim id)."""
+def finding_evidence(
+    f: Finding, source: str, claim_evidence: Mapping[str, str], spec_digest: str | None
+) -> Evidence:
+    """One triage record (rule, derived; locator = the spec field it was read from), stamped
+    with the spec it was decided under; links: the evidence it was decided from + the
+    paper_claim of each claim it names (claim_evidence: claim_id -> paper_claim id)."""
     links = tuple(dict.fromkeys((*f.links, *(claim_evidence[c] for c in f.claim_ids
                                              if c in claim_evidence))))  # fmt: skip
-    return make_evidence(kind="triage", source=source, locator=f.field,
-                         content={"reason": f.reason, "claim_ids": list(f.claim_ids),
-                                  "field": f.field, "text": f.text},
+    content: dict[str, Any] = {
+        "reason": f.reason,
+        "claim_ids": list(f.claim_ids),
+        "field": f.field,
+        "text": f.text,
+        "spec_digest": spec_digest,
+    }
+    if f.paper_only:
+        content["paper_only"] = True
+    return make_evidence(kind="triage", source=source, locator=f.field, content=content,
                          confidence="derived", authority="rule", links=links)  # fmt: skip
 
 
-def outcome_evidence(t: Triage, source: str, finding_ids: Sequence[str]) -> Evidence:
-    """The paper-level triage outcome (locator paper_outcome): {outcome, reasons, text}."""
+def outcome_evidence(
+    outcome: PaperOutcome,
+    reasons: Sequence[str],
+    text: str,
+    source: str,
+    spec_digest: str | None,
+    links: Sequence[str] = (),
+    supersedes: str | None = None,
+) -> Evidence:
+    """The paper-level outcome (locator paper_outcome) of the spec with this digest:
+    {outcome, reasons, text, spec_digest, supersedes (the previous outcome record)}. Written
+    at every ingest whose spec differs from the latest outcome's (also runnable: no reason),
+    so the latest outcome record names the current spec."""
     return make_evidence(kind="triage", source=source, locator=OUTCOME_LOCATOR,
-                         content={"outcome": t.outcome, "reasons": list(t.reasons),
-                                  "text": t.text},
-                         confidence="derived", authority="rule",
-                         links=tuple(finding_ids))  # fmt: skip
+                         content={"outcome": outcome, "reasons": list(reasons), "text": text,
+                                  "spec_digest": spec_digest, "supersedes": supersedes},
+                         confidence="derived", authority="rule", links=tuple(links))  # fmt: skip
 
 
-def triage_evidence(t: Triage, source: str, claim_evidence: Mapping[str, str]) -> list[Evidence]:
-    """Every finding's record, then the paper outcome record linking them."""
-    found = [finding_evidence(f, source, claim_evidence) for f in t.findings]
-    return [*found, outcome_evidence(t, source, [e.evidence_id for e in found])]
-
-
-def stored_findings(records: Iterable[Evidence]) -> list[tuple[str, Finding]]:
-    """(evidence id, finding) of every stored triage finding (file order)."""
-    out = []
-    for ev in records:
-        if ev.kind == "triage" and ev.locator != OUTCOME_LOCATOR:
-            c = ev.content
-            out.append((ev.evidence_id, Finding(reason=c["reason"],
-                                                claim_ids=tuple(c.get("claim_ids") or ()),
-                                                field=str(c.get("field", ev.locator)),
-                                                text=str(c.get("text", "")),
-                                                links=ev.links)))  # fmt: skip
-    return out
-
-
-def stored_claim_triage(records: Iterable[Evidence], claim_id: str
-                        ) -> tuple[tuple[TriageReason, ...], tuple[str, ...]]:  # fmt: skip
-    """(reasons in pipeline order, triage evidence ids) of a claim."""
-    hits = [(i, f) for i, f in stored_findings(records) if applies_to(f, claim_id)]
-    return ordered(f.reason for _, f in hits), tuple(i for i, _ in hits)
-
-
-def stored_outcome(records: Iterable[Evidence]) -> Evidence | None:
-    """The latest paper-level triage outcome record."""
+def latest_outcome(records: Iterable[Evidence]) -> Evidence | None:
+    """The newest paper outcome record (store order), whatever spec it was written under."""
     last = None
     for ev in records:
         if ev.kind == "triage" and ev.locator == OUTCOME_LOCATOR:
             last = ev
     return last
+
+
+def current_spec_digest(records: Iterable[Evidence]) -> str | None:
+    """The digest of the spec in effect: the latest outcome record's (None before any)."""
+    out = latest_outcome(records)
+    return None if out is None else out.content.get("spec_digest")
+
+
+def ingest_outcome(
+    stored: Iterable[Evidence], spec_digest: str, source: str, triage: Triage | None = None,
+    links: Sequence[str] = (),
+) -> Evidence | None:  # fmt: skip
+    """The outcome record an ingest of the spec with this digest needs: None when the latest
+    outcome already names this spec (re-running the same spec writes nothing)."""
+    last = latest_outcome(stored)
+    if last is not None and last.content.get("spec_digest") == spec_digest:
+        return None
+    sup = None if last is None else last.evidence_id
+    if triage is None:
+        return outcome_evidence("runnable", (), "no triage reason before configure", source,
+                                spec_digest, links, sup)  # fmt: skip
+    return outcome_evidence(triage.outcome, triage.reasons, triage.text, source, spec_digest,
+                            links, sup)  # fmt: skip
+
+
+def triage_evidence(
+    t: Triage, source: str, claim_evidence: Mapping[str, str], spec_digest: str,
+    stored: Iterable[Evidence] = (),
+) -> list[Evidence]:  # fmt: skip
+    """Every finding's record, then the paper outcome record (unless it already names this
+    spec)."""
+    found = [finding_evidence(f, source, claim_evidence, spec_digest) for f in t.findings]
+    out = ingest_outcome(stored, spec_digest, source, t, [e.evidence_id for e in found])
+    return [*found, *([out] if out is not None else [])]
+
+
+def stored_findings(records: Iterable[Evidence]) -> list[tuple[str, Finding]]:
+    """(evidence id, finding) of the stored triage findings of the current spec (file order):
+    a finding stamped with another spec's digest stays in the log but no longer counts."""
+    recs = list(records)
+    digest = current_spec_digest(recs)
+    out = []
+    for ev in recs:
+        if ev.kind != "triage" or ev.locator == OUTCOME_LOCATOR:
+            continue
+        c = ev.content
+        if c.get("spec_digest") != digest:
+            continue
+        out.append((ev.evidence_id, Finding(reason=c["reason"],
+                                            claim_ids=tuple(c.get("claim_ids") or ()),
+                                            field=str(c.get("field", ev.locator)),
+                                            text=str(c.get("text", "")), links=ev.links,
+                                            paper_only=bool(c.get("paper_only")))))  # fmt: skip
+    return out
+
+
+def stored_claim_triage(records: Iterable[Evidence], claim_id: str
+                        ) -> tuple[tuple[TriageReason, ...], tuple[str, ...]]:  # fmt: skip
+    """(reasons in pipeline order, triage evidence ids) of a claim, current spec only."""
+    hits = [(i, f) for i, f in stored_findings(records) if applies_to(f, claim_id)]
+    return ordered(f.reason for _, f in hits), tuple(i for i, _ in hits)
+
+
+def stored_outcome(records: Iterable[Evidence]) -> Evidence | None:
+    """The paper-level outcome of the current spec: the latest outcome record (it defines the
+    current spec, so an older spec's outcome never counts)."""
+    return latest_outcome(records)

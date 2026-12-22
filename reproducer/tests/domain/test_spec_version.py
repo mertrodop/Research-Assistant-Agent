@@ -56,7 +56,9 @@ def test_reingest_of_the_split_spec_supersedes_re_params(tmp_path: Path) -> None
     every = store.load_evidence(all_specs=True)
     assert any(e.content.get("name") == "re_params" for e in every.values())  # still stored
     assert version.content["supersedes"] is None
-    assert set(version.links) == {e.evidence_id for e in second if e.kind != "spec_version"}
+    assert set(version.links) == {
+        e.evidence_id for e in second if e.kind in ("paper_claim", "paper_setup")
+    }
 
     n = len(store.load_evidence(all_specs=True))
     third = _ingest(store, new, tmp_path, "a")  # the same spec again: nothing new

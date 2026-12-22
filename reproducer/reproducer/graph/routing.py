@@ -219,8 +219,8 @@ def route_resume(state: Mapping[str, Any]) -> str | list[str] | Send:
 
 
 def route_configured(state: Mapping[str, Any]) -> str | Send:
-    """configured -> env, or plan when the setup was resumed (a passed smoke with the
-    current smoke input digest); configure_failed / running / absent -> END; --until
+    """configured -> triage (D59; then env, or plan when the setup was resumed: a passed smoke
+    with the current smoke input digest); configure_failed / running / absent -> END; --until
     configure -> END; an unknown status or until -> fallback."""
     if (bad := _unexpected("route_configured", state, status=True)) is not None:
         return bad
@@ -228,6 +228,14 @@ def route_configured(state: Mapping[str, Any]) -> str | Send:
     if not isinstance(resumed, (list, tuple, set, frozenset)):
         return fallback("route_configured", "resumed", resumed)
     if state.get("status") != "configured" or _until(state, "configure"):
+        return END
+    return "triage"
+
+
+def route_triage(state: Mapping[str, Any]) -> str | Send:
+    """Every claim blocked by triage (setup_status triaged) -> END; else env, or plan when the
+    setup was resumed."""
+    if state.get("setup_status") == "triaged":
         return END
     return "plan" if "smoke" in state.get("resumed", ()) else "env"
 

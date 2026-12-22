@@ -77,6 +77,7 @@ from reproducer.graph.nodes.pipeline import (
 )
 from reproducer.graph.nodes.smoke import smoke_node
 from reproducer.graph.nodes.subtasks import subtask_a, subtask_b, subtask_c
+from reproducer.graph.nodes.triage_node import triage_node
 from reproducer.graph.routing import (
     APPLY_NODE,
     FALLBACK_NODE,
@@ -97,6 +98,7 @@ from reproducer.graph.routing import (
     route_reflect,
     route_resume,
     route_smoke,
+    route_triage,
 )
 from reproducer.graph.state import ConfigureDeps, ConfigureState, SetupDeps, SetupState
 
@@ -278,6 +280,7 @@ def build_setup_graph(deps: SetupDeps, checkpointer: Any = None) -> Any:
     graph = StateGraph(SetupState)
     _add_configure(graph, deps, resume=True)
     for name, fn in {
+        "triage": triage_node,
         "env": env_node,
         "data": data_node,
         "smoke": smoke_node,
@@ -292,7 +295,8 @@ def build_setup_graph(deps: SetupDeps, checkpointer: Any = None) -> Any:
         "vault": vault_node,
     }.items():
         _node(graph, name, fn, deps)
-    _route(graph, "persist", route_configured, ["env", "plan", END])
+    _route(graph, "persist", route_configured, ["triage", END])
+    _route(graph, "triage", route_triage, ["env", "plan", END])
     _route(graph, "env", route_env, ["data", "smoke", END])
     _route(graph, "data", route_data, ["smoke", END])
     _route(graph, "smoke", route_smoke, ["apply_known_fix", "critic", "plan", END])

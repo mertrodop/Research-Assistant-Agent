@@ -120,7 +120,6 @@ from reproducer.domain.contracts import (
     ArgOption,
     ExperimentResult,
     ResultClaim,
-    SetupField,
     find_option,
 )
 from reproducer.domain.env_rules import env_plan_to_evidence
@@ -151,11 +150,6 @@ from reproducer.domain.run_plan import (
 )
 from reproducer.domain.smoke_plan import epoch_args, plan_smoke
 from reproducer.domain.triage import (
-    ComputeEstimate,
-    compute_check,
-    compute_finding,
-    compute_inputs,
-    finding_evidence,
     stored_claim_triage,
 )
 from reproducer.domain.unknowns import Assumption, UnknownState, fold_unknowns
@@ -172,8 +166,6 @@ from reproducer.graph.nodes.frozen import (
 from reproducer.graph.nodes.orchestrator import (
     PlannedClaim,
     load_current_plans,
-    paper_claims,
-    paper_setup_evidence,
 )
 from reproducer.graph.nodes.resume import (
     Restart,
@@ -1382,52 +1374,13 @@ def replace_reason(request: Evidence, reason: str) -> Evidence:
     )  # fmt: skip
 
 
-def gpu_memory_mb(evidence: Mapping[str, Evidence]) -> int | None:
-    """The GPU memory (MiB) the latest env plan recorded (nvidia-smi); None without one."""
-    mb = None
-    for ev in evidence.values():
-        if ev.kind == "env_spec" and ev.locator == "env_plan":
-            gpu = ev.content.get("gpu")
-            mb = gpu.get("memory_mb") if isinstance(gpu, Mapping) else None
-    return int(mb) if isinstance(mb, int) and mb > 0 else None
-
-
-def paper_setup_fields(evidence: Mapping[str, Evidence]) -> list[SetupField]:
-    return [SetupField(name=str(ev.content["name"]), value=ev.content.get("value"),
-                       location=ev.locator, quote=str(ev.content.get("quote") or ""))
-            for ev in paper_setup_evidence(evidence).values()]  # fmt: skip
-
-
-def compute_estimate_evidence(est: ComputeEstimate, source: str, claim_ev: Evidence) -> Evidence:
-    return make_evidence(kind="compute_estimate", source=source,
-                         locator=f"compute:{est.claim_id}", content=est.model_dump(mode="json"),
-                         confidence="derived", authority="rule",
-                         links=(claim_ev.evidence_id,))  # fmt: skip
-
-
 def triage_before_execute(store: RunStore, claim: ResultClaim) -> Evidence | None:
-    """D59, before any pre-flight: the claim's first stored triage finding, else the compute
-    check (params x bytes x factor vs the env plan's GPU memory; compute_estimate evidence
-    always, a compute_out_of_reach triage record when out of reach). None: go on."""
+    """D59, before any pre-flight: the claim's first triage finding of the current spec
+    (api_model_required, repo_mismatch, compute_out_of_reach: written by the triage node);
+    None: go on."""
     evidence = store.load_evidence()
     reasons, ids = stored_claim_triage(evidence.values(), claim.claim_id)
-    if reasons:
-        return evidence[ids[0]]
-    found = paper_claims(evidence).get(claim.claim_id)
-    if found is None:  # no paper evidence for the claim: nothing to decide from
-        return None
-    claim_ev = found[1]
-    source = claim_ev.source
-    params, bpp, regime = compute_inputs(claim, paper_setup_fields(evidence))
-    est = compute_check(claim.claim_id, params, bpp, regime, gpu_memory_mb(evidence))
-    est_ev = compute_estimate_evidence(est, source, claim_ev)
-    store.append_evidence(est_ev)
-    finding = compute_finding(est, est_ev.evidence_id)
-    if finding is None:
-        return None
-    tri = finding_evidence(finding, source, {claim.claim_id: claim_ev.evidence_id})
-    store.append_evidence(tri)
-    return tri
+    return evidence[ids[0]] if reasons else None
 
 
 def run_claims(

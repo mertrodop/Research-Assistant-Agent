@@ -235,6 +235,7 @@ class SetupDeps(ConfigureDeps, total=False):
     data_cache_dir: Callable[[], Any]
     unload: Callable[[], Any]
     warn: Callable[[str], None]
+    gpu_query: Callable[[], Any]  # triage node: () -> GpuInfo | None (absent: memory unknown)
     # pipeline (plan -> claim workers): optional
     make_critic: Callable[[Any], Any]  # SmokeSetup -> CriticFn | None (pre-flight smoke)
     env: Any  # Mapping[str, str] for the GPU-hour caps (default os.environ)

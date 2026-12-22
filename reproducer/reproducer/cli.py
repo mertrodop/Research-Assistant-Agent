@@ -1176,6 +1176,7 @@ def setup_deps(store: RunStore, budget: Budget, critic_budget: Budget) -> SetupD
         "data_cache_dir": data_cache_dir,
         "unload": unload_ollama,
         "warn": _warn,
+        "gpu_query": query_gpu,  # triage node: GPU memory for the compute check
     }
 
 
@@ -1512,26 +1513,29 @@ def _persist_triage(args: argparse.Namespace, t: Triage) -> int:
             print(f"store:          {out_dir} ({written['evidence_written']} evidence, "
                   f"{written['events_written']} event(s) written)")  # fmt: skip
             _print_triage_ledger(store)
-            if args.no_vault:
-                return 0
-            root = vault_root(out_dir, None)
-            notes = render_store_vault(store, out_dir)
-            g = vault_gate(store, root, notes, policy_from_env(os.environ))
-            if not g.proceed:
-                print(f"vault:          not written ({g.status})")
-                return 4 if g.status == "pending" else 0
-            paper_note, counts = write_store_vault(store, out_dir, root, notes=notes)
-            print(
-                f"vault:          {root / paper_note} ({len(counts.created)} created, "
-                f"{len(counts.updated)} updated, {len(counts.unchanged)} unchanged)"
-            )
-            return 0
+            return 0 if args.no_vault else _write_vault_now(store, out_dir)
     except RunLocked as e:
         print(f"error: {e}; wait for it to finish (one writer per store)", file=sys.stderr)
         return 3
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
+
+
+def _write_vault_now(store: RunStore, out_dir: Path) -> int:
+    """Render and write the vault of a triaged store (gated like the vault node)."""
+    root = vault_root(out_dir, None)
+    notes = render_store_vault(store, out_dir)
+    g = vault_gate(store, root, notes, policy_from_env(os.environ))
+    if not g.proceed:
+        print(f"vault:          not written ({g.status})")
+        return 4 if g.status == "pending" else 0
+    paper_note, counts = write_store_vault(store, out_dir, root, notes=notes)
+    print(
+        f"vault:          {root / paper_note} ({len(counts.created)} created, "
+        f"{len(counts.updated)} updated, {len(counts.unchanged)} unchanged)"
+    )
+    return 0
 
 
 def _print_triage_ledger(store: RunStore) -> None:
@@ -1761,6 +1765,8 @@ def _reproduce_locked(
         _print_baseline_dry(args, final, store)
     if full and status == "ready":
         return 1 if pipeline_failed(final) else 0
+    if status == "triaged":  # D59: every claim blocked by code after configure (an outcome)
+        return 0 if args.no_vault else _write_vault_now(store, out_dir)
     return 0 if status in ("ready", "stopped") else 1
 
 

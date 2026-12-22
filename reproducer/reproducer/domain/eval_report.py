@@ -576,7 +576,7 @@ def paper_report(
     out = stored_outcome(evidence.values())  # D59: a triaged paper (code, no LLM)
     triaged = (
         ""
-        if out is None
+        if out is None or out.content.get("outcome") == "runnable"
         else (f"triage: {out.content.get('outcome')} ({', '.join(out.content.get('reasons', ()))})")
     )
     if not claims and out is not None:

@@ -23,7 +23,7 @@ from reproducer.domain.contracts import ReproSpec
 from reproducer.domain.evidence import Evidence, canonical_json
 from reproducer.domain.ledger import DEFAULT_TOLERANCE_ABS, tolerance_evidence
 from reproducer.domain.spec_version import spec_digest, spec_version_evidence
-from reproducer.domain.triage import Triage, triage_evidence, triage_spec
+from reproducer.domain.triage import Triage, ingest_outcome, triage_evidence, triage_spec
 from reproducer.domain.unknowns import UnknownOpened, spec_to_evidence
 from reproducer.graph.nodes.configure import parse_github_url
 
@@ -82,13 +82,14 @@ def triage_records(
     each claim's pre-registered tolerance, one triage record per finding, then the paper
     outcome. Pure: the caller writes them (persist), no clone, no LLM, no Docker."""
     evidence, opened = spec_to_evidence(spec, source)
-    version = spec_version_evidence(stored, evidence, spec_digest(canonical_json(spec_json(spec))),
-                                    source)  # fmt: skip
+    digest = spec_digest(canonical_json(spec_json(spec)))
+    version = spec_version_evidence(stored, evidence, digest, source)
     claim_ev = {str(ev.content["claim_id"]): ev for ev in evidence if ev.kind == "paper_claim"}
     tols = [tolerance_evidence(c, claim_evidence_id=claim_ev[c.claim_id].evidence_id,
                                source=source, default_abs=default_abs)
             for c in spec.claims]  # fmt: skip
-    found = triage_evidence(triage, source, {c: e.evidence_id for c, e in claim_ev.items()})
+    found = triage_evidence(triage, source, {c: e.evidence_id for c, e in claim_ev.items()},
+                            digest, stored.values())  # fmt: skip
     return [*evidence, *([version] if version else []), *tols, *found], list(opened)
 
 
@@ -128,10 +129,13 @@ def ingest_spec(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, 
     store = deps.get("store")
     if store is not None:
         digest = spec_digest(canonical_json(spec_json(spec)))
-        version = spec_version_evidence(store.load_evidence(all_specs=True), evidence, digest,
-                                        source)  # fmt: skip
+        stored = store.load_evidence(all_specs=True)
+        version = spec_version_evidence(stored, evidence, digest, source)
         if version is not None:
             evidence = (*evidence, version)
+        # D59: the spec in effect (triage records of an older spec no longer count)
+        if (outcome := ingest_outcome(stored.values(), digest, source)) is not None:
+            evidence = (*evidence, outcome)
     return {
         "spec": spec,
         "paper_source": source,

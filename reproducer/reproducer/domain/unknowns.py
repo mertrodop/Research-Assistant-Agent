@@ -8,13 +8,13 @@ Pure domain: no file, network or subprocess IO.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from typing_extensions import Self
 
-from reproducer.domain.contracts import ReproSpec
+from reproducer.domain.contracts import ReproSpec, ResultClaim
 from reproducer.domain.evidence import Evidence, make_evidence
 
 UNKNOWN_PREFIX = "unk:"
@@ -192,6 +192,21 @@ def fold_unknowns(
 # --- Spec -> evidence ----------------------------------------------------------------------
 
 
+def contradiction_note(
+    claim: ResultClaim, value: float, claims: Sequence[ResultClaim]
+) -> str | None:
+    """D60, code-derived: the prose value is another claim's value in the same table (same
+    metric and dataset): '37.04 equals ST-Ra-Rand+Edit in Table 2; likely a label typo in the
+    prose.' The label is that claim's setting up to its first ' ('."""
+    other = next((o for o in claims if o.claim_id != claim.claim_id and o.value == value
+                  and o.location == claim.location and o.metric == claim.metric
+                  and o.dataset == claim.dataset), None)  # fmt: skip
+    if other is None:
+        return None
+    label = (other.setting or other.claim_id).split(" (")[0]
+    return f"{value:g} equals {label} in {other.location}; likely a label typo in the prose."
+
+
 def spec_to_evidence(
     spec: ReproSpec, source: str
 ) -> tuple[tuple[Evidence, ...], tuple[UnknownOpened, ...]]:
@@ -213,10 +228,17 @@ def spec_to_evidence(
         )
         records.append(claim_ev)
         for c in claim.contradictions:
+            content = {
+                "claim_id": claim.claim_id,
+                "quote": c.quote,
+                "value": c.value,
+                "claim_value": claim.value,
+                "claim_location": claim.location,
+            }
+            if (note := contradiction_note(claim, c.value, spec.claims)) is not None:
+                content["note"] = note
             records.append(make_evidence(
-                kind="paper_contradiction", source=source, locator=c.location,
-                content={"claim_id": claim.claim_id, "quote": c.quote, "value": c.value,
-                         "claim_value": claim.value, "claim_location": claim.location},
+                kind="paper_contradiction", source=source, locator=c.location, content=content,
                 confidence="observed", authority="paper", links=(claim_ev.evidence_id,),
             ))  # fmt: skip
     for field in spec.setup:

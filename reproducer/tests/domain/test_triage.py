@@ -235,11 +235,27 @@ def test_compute_arithmetic_8b_bf16_on_8gb_is_out_of_reach() -> None:
     params = params_of("LLaMA-3-8B-Instruct (8B)")
     assert params == 8_000_000_000
     est = compute_check("c1", params, 2, "inference", 8188)
-    assert est.verdict == "out_of_reach"
-    assert est.need_bytes == 19_200_000_000 and est.gpu_memory_bytes == 8188 * 1024 * 1024
-    assert "8e+09 params x 2 B x 1.2" in est.arithmetic and "> 8188 MiB" in est.arithmetic
-    # even with unknown precision / regime: the smallest footprint (2 bytes, inference)
-    assert compute_check("c1", params, None, None, 8188).verdict == "out_of_reach"
+    assert est.verdict == "out_of_reach" and est.gpu_memory_bytes == 8188 * 1024 * 1024
+    assert est.min_bytes == 16_000_000_000 and est.min_bytes_per_param == 2.0
+    assert "lower bound 8e+09 params x 2 B (weights only" in est.arithmetic
+    assert "> 8188 MiB" in est.arithmetic
+
+
+def test_compute_lower_bound_decides_before_the_regime() -> None:
+    # 8B, precision unknown, no quantization in the repo: 16 GB > 8 GB whatever the regime
+    est = compute_check("c1", 8_000_000_000, None, None, 8188)
+    assert (est.verdict, est.regime, est.min_bytes) == ("out_of_reach", None, 16_000_000_000)
+    assert est.min_precision_source.startswith("no precision stated")
+    assert est.need_bytes is None
+    # the repo declares 4-bit loading: 4 GB fits -> the regime decides, and it is unknown
+    q4 = compute_check("c1", 8_000_000_000, None, None, 8188, quantization=4)
+    assert (q4.verdict, q4.min_bytes, q4.min_bytes_per_param) == ("unknown", 4_000_000_000, 0.5)
+    assert "training regime unknown" in q4.arithmetic and "<= 8188 MiB" in q4.arithmetic
+    q8 = compute_check("c1", 8_000_000_000, None, None, 8188, quantization=8)
+    assert (q8.verdict, q8.min_bytes) == ("unknown", 8_000_000_000)
+    # a stated precision beats the repo's quantization
+    stated = compute_check("c1", 8_000_000_000, 2, "inference", 8188, quantization=4)
+    assert stated.verdict == "out_of_reach" and stated.min_bytes_per_param == 2.0
 
 
 def test_compute_arithmetic_184m_deberta_inference_is_in_reach() -> None:
@@ -263,47 +279,140 @@ def test_compute_full_finetune_partial_grad_and_unknowns() -> None:
     assert params_of("7B and 13B") is None and params_of("ResNet-18") is None
 
 
-def test_compute_check_before_execute_writes_derived_evidence_and_blocks(tmp_path: Path) -> None:
-    from reproducer.domain.evidence import make_evidence
-    from reproducer.domain.ledger import unplanned_ledger
-    from reproducer.domain.unknowns import fold_unknowns, spec_to_evidence
-    from reproducer.graph.nodes.execute import triage_before_execute
+SHA = "a" * 40
+REPO_SRC = f"lab/pf@{SHA}"
+MITSU_SETUP = [_setup("unlearned_parameters", "second FF2 matrix")]
+
+
+def _configured_store(tmp_path: Path, repo_files: dict[str, str], packages: list[str]) -> Any:
+    """A configured store, by hand: paper records + the spec's outcome, an inventory, subtask
+    A packages and subtask B entrypoints (the metric is FF; no control task)."""
+    from reproducer.domain.evidence import canonical_json, make_evidence
+    from reproducer.domain.inventory import RepoInventory
+    from reproducer.domain.spec_version import spec_digest
+    from reproducer.domain.triage import ingest_outcome
+    from reproducer.domain.unknowns import spec_to_evidence
+    from reproducer.graph.nodes.configure import inventory_to_evidence
+    from reproducer.graph.nodes.ingest_spec import spec_json
     from reproducer.providers.store import RunStore
 
     spec = ReproSpec.model_validate({
-        "code_links": ["https://github.com/a/b"], "datasets": ["X"],
-        "claims": [_claim("big", setting="LLaMA-3 (8B)"), _claim("small", setting="DeBERTa (184M)"),
-                   _claim("anon", setting="our model")],
-        "setup": [_setup("precision", "bf16")],
+        "code_links": ["https://github.com/lab/pf"], "datasets": ["ARC"],
+        "claims": [_claim("ff", metric="FF", setting="LLaMA-3 (8B), NPO+KL unlearning"),
+                   _claim("ff_is", metric="FF_IS", setting="LLaMA-3 (8B), NPO+KL unlearning, "
+                                                          "Irrelevant Step (IS) control task")],
+        "setup": MITSU_SETUP,
     })  # fmt: skip
-    store = RunStore(tmp_path / "s")
+    out = tmp_path / "run"
+    (out / "repo").mkdir(parents=True)
+    for rel, text in repo_files.items():
+        (out / "repo" / rel).write_text(text)
+    store = RunStore(out)
     records, _ = spec_to_evidence(spec, "paper:p")
-    for ev in records:
+    digest = spec_digest(canonical_json(spec_json(spec)))
+    outcome = ingest_outcome((), digest, "paper:p")
+    assert outcome is not None
+    inv = RepoInventory(commit=SHA, files=(), readme=None, requirement_files=(),
+                        docker_files=(), config_files=(), notebooks=(),
+                        python_files=tuple(repo_files), has_submodules=False)  # fmt: skip
+    repo = [*inventory_to_evidence(inv, REPO_SRC, {}),
+            make_evidence(kind="env_spec", source=REPO_SRC, locator="subtask:A",
+                          content={"packages": [{"name": n} for n in packages]},
+                          confidence="derived", authority="llm"),
+            make_evidence(kind="entrypoints", source=REPO_SRC, locator="subtask:B",
+                          content={"entrypoints": [{"path": "unlearn.py",
+                                                    "metric": "parametric faithfulness FF"}]},
+                          confidence="derived", authority="llm")]  # fmt: skip
+    for ev in (*records, outcome, *repo):
         store.append_evidence(ev)
-    store.append_evidence(make_evidence(
-        kind="env_spec", source="o/r@" + "a" * 40, locator="env_plan",
-        content={"gpu": {"memory_mb": 8188}}, confidence="derived", authority="rule"))  # fmt: skip
-    claims = {c.claim_id: c for c in spec.claims}
-    tri = triage_before_execute(store, claims["big"])
-    assert tri is not None and tri.content["reason"] == "compute_out_of_reach"
-    assert triage_before_execute(store, claims["small"]) is None  # regime unknown: no block
-    assert triage_before_execute(store, claims["anon"]) is None  # params unknown: no block
+    return store
+
+
+class _Gpu:
+    memory_mb = 8188
+
+
+def test_triage_node_blocks_8b_on_8gb_and_a_missing_control_task(tmp_path: Path) -> None:
+    from reproducer.domain.ledger import unplanned_ledger
+    from reproducer.domain.unknowns import fold_unknowns
+    from reproducer.graph.nodes.orchestrator import paper_claims
+    from reproducer.graph.nodes.triage_node import triage_node
+
+    store = _configured_store(tmp_path, {"unlearn.py": "import torch\n"}, ["torch"])
+    upd = triage_node({"out_dir": str(store.root)}, {"store": store, "gpu_query": lambda: _Gpu()})
+    assert upd["setup_status"] == "triaged"  # every claim blocked: no env / smoke
     ev = store.load_evidence()
-    est = {e.content["claim_id"]: e for e in ev.values() if e.kind == "compute_estimate"}
-    assert est["big"].content["verdict"] == "out_of_reach" and tri.links == (
-        est["big"].evidence_id, next(e.evidence_id for e in ev.values()
-                                     if e.kind == "paper_claim"
-                                     and e.content["claim_id"] == "big"))  # fmt: skip
-    assert (est["big"].confidence, est["big"].authority) == ("derived", "rule")
-    assert est["small"].content["verdict"] == "unknown"
-    assert est["anon"].content["arithmetic"] == "model parameter count unknown"
-    led = unplanned_ledger(spec.claims, list(ev.values()), fold_unknowns((), ev))
-    assert (led["big"].status, led["big"].status_reason) == (
-        "blocked",
-        "triage: compute_out_of_reach",
-    )
-    assert led["small"].status == "open"
-    assert triage_before_execute(store, claims["big"]) == tri  # stored finding reused
+    est = {e.content["claim_id"]: e.content for e in ev.values() if e.kind == "compute_estimate"}
+    assert est["ff"]["verdict"] == "out_of_reach" and est["ff"]["regime"] == "partial_grad"
+    assert est["ff"]["min_bytes"] == 16_000_000_000 and est["ff"]["need_bytes"] is None
+    claims = tuple(c for c, _ in paper_claims(ev).values())
+    led = unplanned_ledger(claims, list(ev.values()), fold_unknowns((), ev))
+    assert led["ff"].status_reason == "triage: compute_out_of_reach"
+    assert led["ff_is"].status_reason == "triage: repo_mismatch (also: compute_out_of_reach)"
+    mismatch = next(e for e in ev.values() if e.kind == "triage"
+                    and e.content.get("reason") == "repo_mismatch")  # fmt: skip
+    assert "irrelevant step" in mismatch.content["text"]
+    assert any(ev[i].kind == "entrypoints" for i in mismatch.links)  # cites what it searched
+    outcome = [e for e in ev.values() if e.locator == "paper_outcome"][-1]
+    assert outcome.content["outcome"] == "blocked"
+    assert outcome.content["reasons"] == ["repo_mismatch", "compute_out_of_reach"]
+
+
+def test_triage_node_4bit_repo_lifts_the_lower_bound(tmp_path: Path) -> None:
+    from reproducer.graph.nodes.triage_node import triage_node
+
+    code = "from transformers import BitsAndBytesConfig\ncfg = dict(load_in_4bit=True)\n"
+    store = _configured_store(tmp_path, {"unlearn.py": code}, ["torch", "bitsandbytes"])
+    upd = triage_node({"out_dir": str(store.root)}, {"store": store, "gpu_query": lambda: _Gpu()})
+    assert upd == {}  # ff is not blocked (unknown): env / smoke go on
+    est = {e.content["claim_id"]: e.content for e in store.load_evidence().values()
+           if e.kind == "compute_estimate"}  # fmt: skip
+    assert est["ff"]["verdict"] == "unknown" and est["ff"]["min_bytes"] == 4_000_000_000
+    assert "unlearn.py: load_in_4bit" in est["ff"]["min_precision_source"]
+    # no GPU query: memory unknown, never a block
+    store2 = _configured_store(tmp_path / "b", {"unlearn.py": ""}, ["torch"])
+    triage_node({"out_dir": str(store2.root)}, {"store": store2})
+    est2 = [e.content for e in store2.load_evidence().values() if e.kind == "compute_estimate"]
+    assert {e["verdict"] for e in est2} == {"unknown"}
+
+
+def test_setup_api_model_is_a_paper_reason_only() -> None:
+    spec = ReproSpec.model_validate({
+        "code_links": [], "datasets": ["X"],
+        "claims": [_claim("llama", setting="Llama-3-8B-Instruct, CoT")],
+        "setup": [_setup("models", "Llama-3-8B-Instruct, GPT-3.5-Turbo, GPT-4")],
+    })  # fmt: skip
+    t = triage_spec(spec)
+    assert t is not None and t.reasons == ("no_code_link", "api_model_required")
+    assert claim_reasons(t.findings, "llama") == ("no_code_link",)
+
+
+def test_stale_triage_of_an_older_spec_no_longer_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reproducer import cli
+    from reproducer.graph.nodes.pipeline import evaluate_store
+    from reproducer.providers.store import RunStore
+
+    monkeypatch.delenv("REPRODUCER_VAULT", raising=False)
+    spec = tmp_path / "evals" / "p" / "spec.json"
+    spec.parent.mkdir(parents=True)
+    out = tmp_path / "runs" / "p"
+
+    def run(dataset: str) -> str:
+        claim = _claim(dataset=dataset)
+        spec.write_text(ReproSpec.model_validate({"code_links": [], "datasets": [dataset],
+                                                  "claims": [claim], "setup": []}
+                                                 ).model_dump_json())  # fmt: skip
+        assert cli.main(["reproduce", "--spec", str(spec), "--out", str(out), "--no-vault"]) == 0
+        return evaluate_store(RunStore(out, create=False))[1]["c1"].status_reason
+
+    a = run("tweets (dataset not named in the paper)")  # spec A: dataset_not_public too
+    assert a == "triage: no_code_link (also: dataset_not_public)"
+    assert run("SemEval-2016") == "triage: no_code_link"  # spec B removes the cause
+    every = RunStore(out, create=False).load_evidence(all_specs=True).values()
+    assert any(e.content.get("reason") == "dataset_not_public" for e in every)  # still logged
+    assert run("tweets (dataset not named in the paper)") == a  # back to A: counts again
 
 
 def test_gold_labels_match_code_triage_for_kuo_and_huang() -> None:

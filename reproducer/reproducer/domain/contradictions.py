@@ -19,5 +19,5 @@ def contradiction_text(ev: Evidence) -> str:
     return (
         f"paper internally inconsistent: prose says {c.get('value'):g} at {ev.locator} "
         f'("{c.get("quote")}"); the claim value is {c.get("claim_value"):g} '
-        f"({c.get('claim_location')})"
+        f"({c.get('claim_location')})" + (f". {c['note']}" if c.get("note") else "")
     )

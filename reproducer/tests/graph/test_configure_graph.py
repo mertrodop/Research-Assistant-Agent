@@ -246,7 +246,9 @@ def test_spec_drives_configure_and_ledger_is_open(tmp_path: Path) -> None:
 
     stored = RunStore(out).load_evidence().values()
     paper = [ev for ev in stored if ev.source == "paper:demo"]
-    assert sorted(ev.kind for ev in paper) == ["paper_claim"] * 2 + ["paper_setup"] * 3
+    assert sorted(ev.kind for ev in paper) == ["paper_claim"] * 2 + ["paper_setup"] * 3 + [
+        "triage"  # D59: the spec's outcome (runnable), naming the spec in effect
+    ]
     assert {"env_spec", "entrypoints", "workflow"} <= {ev.kind for ev in stored}
 
     ledger, origins = _ledger(out, final["spec"])

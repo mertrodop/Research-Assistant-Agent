@@ -433,7 +433,9 @@ class _Ctx:
                          f"paper:{self.paper}")  # fmt: skip
         body.append(f"- Paper source: {code(paper_src)}")
         outcome = stored_outcome(self.evidence.values())
-        if outcome is not None:  # D59: decided by code before configure (no LLM, no clone)
+        found = stored_findings(self.evidence.values())
+        shown = outcome is not None and (outcome.content.get("outcome") != "runnable" or found)
+        if outcome is not None and shown:  # D59: decided by code (no LLM)
             c = outcome.content
             reasons = text(", ".join(c.get("reasons", ())))
             body += ["", "## Triage", "", f"- Outcome: {code(c.get('outcome'))} ({reasons}) "

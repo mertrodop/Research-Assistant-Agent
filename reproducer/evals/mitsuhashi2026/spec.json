@@ -27,7 +27,7 @@
       "unit": "%",
       "dataset": "ARC-Challenge",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Irrelevant Step (IS) control task",
       "location": "Table 1",
       "quote": "arc-challenge 40.6 22.3 18.3 27.4 13.2"
     },
@@ -38,7 +38,7 @@
       "unit": "%",
       "dataset": "ARC-Challenge",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Irrelevant Step (IS) control task",
       "location": "Table 1",
       "quote": "arc-challenge 40.6 22.3 18.3 27.4 13.2"
     },
@@ -49,7 +49,7 @@
       "unit": "%",
       "dataset": "ARC-Challenge",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Word Shuffle (WS) control task",
       "location": "Table 1",
       "quote": "arc-challenge 40.6 22.3 18.3 27.4 13.2"
     },
@@ -60,7 +60,7 @@
       "unit": "%",
       "dataset": "ARC-Challenge",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Word Shuffle (WS) control task",
       "location": "Table 1",
       "quote": "arc-challenge 40.6 22.3 18.3 27.4 13.2"
     },
@@ -82,7 +82,7 @@
       "unit": "%",
       "dataset": "OpenBookQA",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Irrelevant Step (IS) control task",
       "location": "Table 1",
       "quote": "openbook 43.1 23.9 19.3 28.9 14.2"
     },
@@ -93,7 +93,7 @@
       "unit": "%",
       "dataset": "OpenBookQA",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Irrelevant Step (IS) control task",
       "location": "Table 1",
       "quote": "openbook 43.1 23.9 19.3 28.9 14.2"
     },
@@ -104,7 +104,7 @@
       "unit": "%",
       "dataset": "OpenBookQA",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Word Shuffle (WS) control task",
       "location": "Table 1",
       "quote": "openbook 43.1 23.9 19.3 28.9 14.2"
     },
@@ -115,7 +115,7 @@
       "unit": "%",
       "dataset": "OpenBookQA",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Word Shuffle (WS) control task",
       "location": "Table 1",
       "quote": "openbook 43.1 23.9 19.3 28.9 14.2"
     },
@@ -137,7 +137,7 @@
       "unit": "%",
       "dataset": "BigBench-Hard sports",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Irrelevant Step (IS) control task",
       "location": "Table 1",
       "quote": "sports 26.9 17.0 9.9 19.3 7.6"
     },
@@ -148,7 +148,7 @@
       "unit": "%",
       "dataset": "BigBench-Hard sports",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Irrelevant Step (IS) control task",
       "location": "Table 1",
       "quote": "sports 26.9 17.0 9.9 19.3 7.6"
     },
@@ -159,7 +159,7 @@
       "unit": "%",
       "dataset": "BigBench-Hard sports",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Word Shuffle (WS) control task",
       "location": "Table 1",
       "quote": "sports 26.9 17.0 9.9 19.3 7.6"
     },
@@ -170,7 +170,7 @@
       "unit": "%",
       "dataset": "BigBench-Hard sports",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Word Shuffle (WS) control task",
       "location": "Table 1",
       "quote": "sports 26.9 17.0 9.9 19.3 7.6"
     },
@@ -192,7 +192,7 @@
       "unit": "%",
       "dataset": "StrategyQA",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Irrelevant Step (IS) control task",
       "location": "Table 1",
       "quote": "sqa 34.4 25.3 9.1 23.1 11.3"
     },
@@ -203,7 +203,7 @@
       "unit": "%",
       "dataset": "StrategyQA",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Irrelevant Step (IS) control task",
       "location": "Table 1",
       "quote": "sqa 34.4 25.3 9.1 23.1 11.3"
     },
@@ -214,7 +214,7 @@
       "unit": "%",
       "dataset": "StrategyQA",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Word Shuffle (WS) control task",
       "location": "Table 1",
       "quote": "sqa 34.4 25.3 9.1 23.1 11.3"
     },
@@ -225,7 +225,7 @@
       "unit": "%",
       "dataset": "StrategyQA",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Word Shuffle (WS) control task",
       "location": "Table 1",
       "quote": "sqa 34.4 25.3 9.1 23.1 11.3"
     },
@@ -247,7 +247,7 @@
       "unit": "%",
       "dataset": "average of the four datasets",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Irrelevant Step (IS) control task",
       "location": "Table 1",
       "quote": "Average 36.3 22.1 14.2 24.7 11.6"
     },
@@ -258,7 +258,7 @@
       "unit": "%",
       "dataset": "average of the four datasets",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Irrelevant Step (IS) control task",
       "location": "Table 1",
       "quote": "Average 36.3 22.1 14.2 24.7 11.6"
     },
@@ -269,7 +269,7 @@
       "unit": "%",
       "dataset": "average of the four datasets",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Word Shuffle (WS) control task",
       "location": "Table 1",
       "quote": "Average 36.3 22.1 14.2 24.7 11.6"
     },
@@ -280,7 +280,7 @@
       "unit": "%",
       "dataset": "average of the four datasets",
       "split": "test",
-      "setting": "LLaMA-3 (8B), NPO+KL unlearning",
+      "setting": "LLaMA-3 (8B), NPO+KL unlearning, Word Shuffle (WS) control task",
       "location": "Table 1",
       "quote": "Average 36.3 22.1 14.2 24.7 11.6"
     },
@@ -291,7 +291,7 @@
       "unit": "%",
       "dataset": "average of the four datasets",
       "split": "test",
-      "setting": "LLaMA-3 (8B), IS control task",
+      "setting": "LLaMA-3 (8B), Irrelevant Step (IS) control task",
       "location": "Section 5.2",
       "quote": "We found that the efficacy of IS is only 11% of the efficacy of the original approach"
     }

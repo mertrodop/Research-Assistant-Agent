@@ -20,6 +20,7 @@ from reproducer.graph.routing import (
     route_env,
     route_fix,
     route_smoke,
+    route_triage,
 )
 
 SIGNALS = ("traceback", "import_error", "oom", "timeout_no_progress", "infra")
@@ -137,9 +138,10 @@ def test_route_smoke_ends_when_the_node_finished(status: str) -> None:
 @pytest.mark.parametrize(
     ("state", "expected"),
     [
-        ({"status": "configured"}, "env"),
-        ({"status": "configured", "until": "smoke"}, "env"),
-        ({"status": "configured", "until": "env"}, "env"),
+        ({"status": "configured"}, "triage"),
+        ({"status": "configured", "until": "smoke"}, "triage"),
+        ({"status": "configured", "until": "env"}, "triage"),
+        ({"status": "configured", "resumed": ["smoke"]}, "triage"),
         ({"status": "configured", "until": "configure"}, END),
         ({"status": "configure_failed"}, END),
         ({"status": "running"}, END),
@@ -148,6 +150,12 @@ def test_route_smoke_ends_when_the_node_finished(status: str) -> None:
 )
 def test_route_configured(state: dict[str, Any], expected: str) -> None:
     assert route_configured(state) == expected
+
+
+def test_route_triage_ends_when_every_claim_is_blocked() -> None:
+    assert route_triage({"setup_status": "triaged"}) == END
+    assert route_triage({"setup_status": "running"}) == "env"
+    assert route_triage({"setup_status": "running", "resumed": ["smoke"]}) == "plan"
 
 
 @pytest.mark.parametrize(
