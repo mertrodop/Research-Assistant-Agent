@@ -139,6 +139,7 @@ from reproducer.domain.approval import (
     policy_warning,
     request_warnings,
     resolve_request_id,
+    retraction_evidence,
 )
 from reproducer.domain.breaker import BreakerState, max_trials_from_env, token_budget_from_env
 from reproducer.domain.contracts import ReproSpec, ResultClaim
@@ -229,7 +230,6 @@ from reproducer.graph.nodes.env import (
 )
 from reproducer.graph.nodes.execute import (
     ClaimRun,
-    RunSetupError,
     caps_from_env,
     run_claims,
     spent_gpu_hours,
@@ -241,13 +241,16 @@ from reproducer.graph.nodes.orchestrator import (
 from reproducer.graph.nodes.orchestrator import (
     ORCHESTRATOR_NODE,
     OrchestratorOutcome,
+    load_current_plans,
     paper_claims,
     run_orchestrator,
     tolerance_summary,
 )
 from reproducer.graph.nodes.pipeline import (
+    WORKER_ERRORS,
     WorkerResult,
     awaiting_approval,
+    crash_evidence,
     evaluate_store,
     render_store_vault,
     stored_plan_failures,
@@ -330,10 +333,10 @@ from reproducer.providers.store import (
     RunLocked,
     RunStore,
     UnknownEventT,
+    damaged_tail,
     move_torn_tail,
     resolve_ref,
     run_lock,
-    torn_tail,
 )
 from reproducer.providers.vault import run_files  # noqa: F401  (re-exported for callers)
 from reproducer.rules.classify import ClassifyContext
@@ -1870,16 +1873,18 @@ def _run_locked(args: argparse.Namespace, out_dir: Path) -> int:
     def progress(msg: str) -> None:
         print(msg, file=sys.stderr, flush=True)
 
-    try:
-        runs = run_claims(
-            out_dir, store, deps, claim_id=args.claim, preflight_only=args.preflight_only,
-            no_checkpoints=args.no_checkpoints, log=print, progress=progress,
-        )  # fmt: skip
-    except (ValueError, OSError, DockerError, LLMError, BudgetExceeded, RunSetupError) as e:
-        print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
-        return 1
+    ids: list[str | None] = [args.claim]
+    if not args.claim:
+        try:  # one claim at a time (run_isolated)
+            current = load_current_plans(store, repo_dir=out_dir / "repo")
+            ids = [p.claim.claim_id for p in current.plans]
+        except (ValueError, OSError):  # run_claims reports why nothing can run
+            ids = [None]
+    runs, failed = run_isolated(out_dir, store, deps, ids, args, progress)
     for r in runs:
         print_claim_run(r, out_dir)
+    if failed and not runs:
+        return 1
     pending = [r for r in runs if r.status == "preflight_only"]
     if pending:
         print("\nfull runs (start them yourself; each runs in the sandbox):")
@@ -1892,7 +1897,51 @@ def _run_locked(args: argparse.Namespace, out_dir: Path) -> int:
     # a human rejection is a decision, not a failure: exit 0 (the claim stays open)
     bad = [r for r in runs if r.status == "skipped"
            or (r.report and not r.report.completed)]  # fmt: skip
-    return 1 if bad else 0
+    return 1 if bad or failed else 0
+
+
+def run_isolated(
+    out_dir: Path,
+    store: RunStore,
+    deps: Mapping[str, Any],
+    claim_ids: Sequence[str | None],
+    args: argparse.Namespace,
+    progress: Any,
+) -> tuple[list[ClaimRun], list[str]]:
+    """run_claims one claim at a time, like the graph's claim workers: an expected error
+    (WORKER_ERRORS) is reported for its claim; an unexpected exception is recorded as
+    claim_crashed (pipeline.crash_evidence); either way the other claims continue.
+    KeyboardInterrupt / SystemExit still stop the command. A claim id None runs every current
+    plan in one call. Returns (runs, failed claim ids)."""
+    runs: list[ClaimRun] = []
+    failed: list[str] = []
+    for cid in claim_ids:
+        try:
+            before = frozenset(store.load_evidence())
+        except (ValueError, OSError):
+            before = frozenset()
+        try:
+            runs += run_claims(
+                out_dir, store, deps, claim_id=cid, preflight_only=args.preflight_only,
+                no_checkpoints=args.no_checkpoints, log=print, progress=progress,
+            )  # fmt: skip
+        except WORKER_ERRORS as e:
+            where = f"claim {cid}: " if cid else ""
+            print(f"error: {where}{type(e).__name__}: {e}", file=sys.stderr)
+            failed.append(cid or "*")
+        except Exception as e:  # isolated: this claim only
+            if cid is None:
+                raise
+            failed.append(cid)
+            try:
+                ev = crash_evidence(store, cid, e, before)
+                store.append_evidence(ev)
+                rec = f"claim_crashed {ev.evidence_id[:12]}"
+            except Exception as rec_err:  # the store itself failed: report, never re-raise
+                rec = f"claim_crashed not recorded: {type(rec_err).__name__}: {rec_err}"
+            print(f"CRASHED: claim {cid}: {type(e).__name__}: {e} ({rec}; other claims "
+                  "continue)", file=sys.stderr)  # fmt: skip
+    return runs, failed
 
 
 VERDICT_TEXT = {
@@ -1929,6 +1978,15 @@ def print_evaluation(e: ClaimEvaluation, decimals: int, skip: str | None = None)
     )
     print(f"  verdict:      {VERDICT_TEXT[e.verdict]}{cmp}")
     print(f"  status:       {e.status}" + (f" ({e.status_reason})" if e.status_reason else ""))
+    if e.open_reason is not None:
+        o = e.open_reason
+        print(f"  open because: [{o.kind}] {o.text}")
+        gap = "-" if o.gap is None else _signed(o.gap, decimals)
+        best = "-" if o.best is None else fmt(o.best)
+        mean = "-" if o.mean is None else fmt(o.mean)
+        print(f"  open detail:  runs {o.runs_done}/{o.runs_required}, best {best}, "
+              f"mean {mean}, gap {gap}, blocking Unknowns "
+              f"{', '.join(o.blocking_unknowns) or '-'}, {o.gpu_hours:.3f} GPU h")  # fmt: skip
     fid = e.fidelity or f"- (best run: {e.run_fidelity or '-'})"
     print(f"  fidelity:     {fid}")
     intr = f", {e.interrupted_runs} interrupted: not attempts" if e.interrupted_runs else ""
@@ -2384,12 +2442,14 @@ def _cmd_repair_store(args: argparse.Namespace) -> int:
     if not (out_dir / EVIDENCE_FILE).is_file():
         print(f"error: {out_dir}: not a run store (no {EVIDENCE_FILE})", file=sys.stderr)
         return 2
-    torn = [t for name in STORE_FILES if (t := torn_tail(out_dir / name)) is not None]
+    torn = [t for name in STORE_FILES if (t := damaged_tail(out_dir / name)) is not None]
     for t in torn:
-        print(f"torn:           {t.path.name}: {len(t.data)} bytes after the last newline "
+        what = ("bytes after the last newline" if t.reason == "torn"
+                else "bytes in a complete last line that is not JSON")  # fmt: skip
+        print(f"{t.reason + ':':<16}{t.path.name}: {len(t.data)} {what} "
               f"(offset {t.offset}): {t.data[:80]!r}")  # fmt: skip
     if not torn:
-        print(f"ok:             no torn line in {', '.join(STORE_FILES)}")
+        print(f"ok:             no torn or corrupt last line in {', '.join(STORE_FILES)}")
         return 0
     if args.check:
         print(f"next:           `repair-store --out {out_dir}` moves it aside (never deleted)")
@@ -2403,13 +2463,13 @@ def _cmd_repair_store(args: argparse.Namespace) -> int:
                 ev = make_evidence(
                     kind="store_repaired", source="repair-store", locator=t.path.name,
                     content={"file": t.path.name, "torn_path": dest.name,
-                             "torn_bytes": len(t.data),
+                             "reason": t.reason, "torn_bytes": len(t.data),
                              "torn_sha256": hashlib.sha256(t.data).hexdigest(),
                              "offset": t.offset, "at": stamp},
                     confidence="derived", authority="rule",
                 )  # fmt: skip
                 store.append_evidence(ev)
-                print(f"moved:          {t.path.name} torn tail -> {dest.name}; "
+                print(f"moved:          {t.path.name} {t.reason} tail -> {dest.name}; "
                       f"store_repaired {ev.evidence_id[:12]}")  # fmt: skip
     except RunLocked as e:
         print(f"error: {e}; repair after it finishes", file=sys.stderr)
@@ -2474,6 +2534,11 @@ def _cmd_answer(args: argparse.Namespace) -> int:
     store = _read_store(out_dir)
     if store is None:
         return 2
+    if args.retract:
+        return _retract_answer(args, out_dir, store)
+    if args.unknown is None or args.value is None:
+        print("error: answer needs UNKNOWN VALUE (or --retract EVIDENCE_ID)", file=sys.stderr)
+        return 1
     try:
         ans = answer_unknown(store.load_events(), store.load_evidence(), args.unknown,
                              args.value, args.note)  # fmt: skip
@@ -2489,6 +2554,35 @@ def _cmd_answer(args: argparse.Namespace) -> int:
     print(f"resolved:       {ans.event.unknown_id} = {args.value!r} by human_input "
           f"{ans.evidence.evidence_id[:12]} (authority human, observed)")  # fmt: skip
     print(f"next:           `ledger --out {out_dir}` shows it; re-run `reproduce` to use it")
+    return 0
+
+
+def _retract_answer(args: argparse.Namespace, out_dir: Path, store: RunStore) -> int:
+    """Append an answer_retracted record (never edits the store): the ledger ignores the
+    answer and its Unknown reopens."""
+    if args.unknown is not None or args.value is not None:
+        print("error: --retract takes no UNKNOWN VALUE", file=sys.stderr)
+        return 1
+    try:
+        evidence = store.load_evidence()
+        ev = retraction_evidence(evidence, args.retract, args.note)
+        store.append_evidence(ev)
+        states = fold_unknowns(store.load_events(), store.load_evidence())
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    c = ev.content
+    st = states.get(str(c["unknown_id"]))
+    if st is None:
+        now = "not opened"
+    elif st.status == "open":
+        now = "open again"
+    else:
+        now = f"still resolved to {st.value!r} by other evidence"
+    print(f"retracted:      human_input {str(c['retracts'])[:12]} ({c['name']} = "
+          f"{c['value']!r}) -> answer_retracted {ev.evidence_id[:12]}; {c['unknown_id']} "
+          f"is {now}")  # fmt: skip
+    print(f"next:           `queue --out {out_dir}` lists it; re-run `reproduce` to re-plan")
     return 0
 
 
@@ -2826,9 +2920,16 @@ def build_parser() -> argparse.ArgumentParser:
     rj.set_defaults(func=_cmd_reject)
     an = sub.add_parser("answer", help="resolve an open unknown with a human answer")
     an.add_argument("--out", required=True, help="run folder with the store")
-    an.add_argument("unknown", help="unknown name, as `queue` lists it")
-    an.add_argument("value", help="the value")
-    an.add_argument("--note", required=True, help="where the value comes from")
+    an.add_argument("unknown", nargs="?", help="unknown name, as `queue` lists it")
+    an.add_argument("value", nargs="?", help="the value")
+    an.add_argument(
+        "--note",
+        required=True,
+        help="where the value comes from (with --retract: why it is withdrawn)",
+    )
+    an.add_argument("--retract", metavar="EVIDENCE_ID", default=None,
+                    help="withdraw a human answer (human_input id, >= 6 chars): appends a "
+                         "retraction, the Unknown reopens")  # fmt: skip
     an.set_defaults(func=_cmd_answer)
     er = sub.add_parser(
         "eval-report", help="outcome / trajectory / efficiency report over every paper store"

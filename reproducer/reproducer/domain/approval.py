@@ -768,6 +768,10 @@ def answer_unknown(
     if not value.strip():
         raise ValueError("the answer value must not be empty")
     ev = human_input_evidence(name, value, note, opened.evidence_id)
+    if any(e.kind == "answer_retracted" and e.content.get("retracts") == ev.evidence_id
+           for e in evidence.values()):  # fmt: skip
+        raise ValueError("this exact answer (value and note) was retracted; "
+                         "answer with a different --note")  # fmt: skip
     states = fold_unknowns(events, evidence)
     st = states[uid]
     if st.status == "resolved" and st.value == value:
@@ -775,6 +779,34 @@ def answer_unknown(
     event = resolve(opened, ev, value)
     fold_unknowns((*events, event), {**evidence, ev.evidence_id: ev})  # raises on a conflict
     return Answer(ev, event)
+
+
+def retraction_evidence(evidence: Mapping[str, Evidence], answer_id: str, note: str) -> Evidence:
+    """answer_retracted for a human_input answer (an id or a >= 6 char prefix): the ledger and
+    fold_unknowns then ignore the resolution it backed and the Unknown reopens. ValueError for
+    no / an ambiguous match, a record that is not a human answer, an already retracted one, or
+    an empty note."""
+    if not note.strip():
+        raise ValueError("a retraction needs a --note (why the answer is withdrawn)")
+    if len(answer_id) < 6:
+        raise ValueError("give at least 6 characters of the human_input evidence id")
+    hits = [ev for eid, ev in evidence.items() if eid.startswith(answer_id)]
+    if len(hits) != 1:
+        raise ValueError(f"{len(hits)} evidence records match {answer_id!r}; give more characters")
+    ans = hits[0]
+    if ans.kind != "human_input":
+        raise ValueError(f"{ans.evidence_id[:12]} is {ans.kind}, not a human answer (human_input)")
+    if any(ev.kind == "answer_retracted" and ev.content.get("retracts") == ans.evidence_id
+           for ev in evidence.values()):  # fmt: skip
+        raise ValueError(f"human_input {ans.evidence_id[:12]} is already retracted")
+    c = ans.content
+    name = str(c.get("unknown", ""))
+    return make_evidence(
+        kind="answer_retracted", source=HUMAN_SOURCE, locator=f"retract:{name}",
+        content={"retracts": ans.evidence_id, "unknown_id": unknown_id_for(name), "name": name,
+                 "value": c.get("value"), "note": note},
+        confidence="observed", authority="human", links=(ans.evidence_id,),
+    )  # fmt: skip
 
 
 def human_resolution(evidence: Mapping[str, Evidence], st: UnknownState) -> Evidence | None:

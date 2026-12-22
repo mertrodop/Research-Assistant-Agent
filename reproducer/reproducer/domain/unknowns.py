@@ -134,7 +134,13 @@ def fold_unknowns(
     unopened unknown; a Resolved whose evidence fails the resolve() policy; a second Resolved
     with a different value (conflict -> needs human); an Assumption for an already-resolved
     unknown; a re-Open differing from the first.
+
+    A Resolved whose evidence a human retracted (answer_retracted evidence naming it in
+    "retracts") is skipped: the Unknown stays (or is again) open. Nothing is edited; the
+    retraction is one more appended record.
     """
+    retracted = {str(e.content.get("retracts")) for e in evidence.values()
+                 if e.kind == "answer_retracted"}  # fmt: skip
     opened: dict[str, UnknownOpened] = {}
     states: dict[str, UnknownState] = {}
     for ev in events:
@@ -159,6 +165,8 @@ def fold_unknowns(
             raise ValueError(f"{ev.event} event for unopened unknown {ev.unknown_id!r}")
 
         if isinstance(ev, UnknownResolved):
+            if ev.evidence_id in retracted:
+                continue
             _check_resolving_evidence(evidence[ev.evidence_id])
             if state.status == "resolved":
                 if state.value != ev.value:

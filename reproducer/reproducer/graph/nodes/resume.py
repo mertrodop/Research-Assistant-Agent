@@ -29,6 +29,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -487,3 +488,71 @@ def run_stalled_evidence(
         authority="execution",
         links=tuple(dict.fromkeys(links)),
     )
+
+
+# --- 5. cleanup of abandoned working copies ----------------------------------------------------
+
+
+def _scored(content: Mapping[str, Any]) -> bool:
+    """A finished run_result with a metric (exit 0, a finite non-raw metric)."""
+    metrics = content.get("metrics")
+    return content.get("exit_code") == 0 and isinstance(metrics, Mapping) and any(
+        not str(k).startswith("raw:") and isinstance(v, (int, float)) and not isinstance(v, bool)
+        for k, v in metrics.items()
+    )  # fmt: skip
+
+
+def _tree_bytes(root: Path) -> int:
+    total = 0
+    for p in root.rglob("*"):
+        try:
+            if p.is_file() and not p.is_symlink():
+                total += p.stat().st_size
+        except OSError:
+            continue
+    return total
+
+
+def cleanup_abandoned_workdirs(
+    out: Path, store: RunStore, claim_id: str, *, source: str
+) -> list[Evidence]:
+    """Delete the kept working copies of the claim's ABANDONED runs once a replacement is
+    scored, recording workdir_cleaned {claim_id, run_id, bytes, ...} for each. Abandoned: a
+    run_restarted names the run (a fresh run replaced it instead of resuming it) and no
+    run_resumed for it follows. Scored replacement: a later run_result of the claim, of
+    another run, that finished with a metric. Never touched: a run that was not restarted
+    (it may still be resumed), a restarted run without a scored replacement, a run resumed
+    after all, the replacement itself."""
+    records = list(store.load_evidence().values())
+    cleaned = {str(ev.content.get("run_id")) for ev in records if ev.kind == "workdir_cleaned"}
+    out_evs: list[Evidence] = []
+    for i, ev in enumerate(records):
+        c = ev.content
+        if ev.kind != "run_restarted" or c.get("claim_id") != claim_id:
+            continue
+        rid = str(c.get("run_id"))
+        later = records[i + 1 :]
+        if rid in cleaned or any(e.kind == "run_resumed" and e.locator == rid for e in later):
+            continue
+        replacement = next((e for e in later if e.kind == "run_result"
+                            and e.content.get("claim_id") == claim_id
+                            and str(e.content.get("run_id")) != rid
+                            and _scored(e.content)), None)  # fmt: skip
+        work = out / "runs" / rid / "work"
+        if replacement is None or not work.is_dir() or work.is_symlink():
+            continue
+        size = _tree_bytes(work)
+        shutil.rmtree(work)
+        done = make_evidence(
+            kind="workdir_cleaned", source=source, locator=rid,
+            content={"claim_id": claim_id, "run_id": rid, "bytes": size,
+                     "path": make_ref(out, work),
+                     "replacement_run_id": replacement.content.get("run_id"),
+                     "run_restarted_id": ev.evidence_id},
+            confidence="derived", authority="rule",
+            links=(ev.evidence_id, replacement.evidence_id),
+        )  # fmt: skip
+        store.append_evidence(done)
+        cleaned.add(rid)
+        out_evs.append(done)
+    return out_evs

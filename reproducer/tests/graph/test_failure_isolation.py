@@ -14,6 +14,7 @@ from test_pipeline import CLAIMS5, FIVE, PipelineFakes, _install, _ok_fakes, run
 from test_setup_graph import make_setup_fixture
 
 import reproducer.graph.nodes.pipeline as pl
+from reproducer.domain.evidence import make_evidence
 from reproducer.graph.nodes.execute import ClaimRun, release_gpu, reserve_gpu
 from reproducer.providers.store import RunStore
 
@@ -111,3 +112,42 @@ def test_keyboard_interrupt_still_ends_the_fan_out(tmp_path: Path) -> None:
     with pytest.raises(KeyboardInterrupt):
         pl.claim_worker({"worker_claim_id": "a", "out_dir": str(tmp_path / "out")}, deps)
     assert not [ev for ev in store.load_evidence().values() if ev.kind == "claim_crashed"]
+
+
+def test_run_command_isolates_a_crashing_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import types
+
+    from reproducer import cli
+    from reproducer.domain.approval import GateResult
+
+    out = tmp_path / "out"
+    RunStore(out).append_evidence(make_evidence(kind="repo_file", source="t", locator="x",
+                                                content={}, confidence="derived",
+                                                authority="rule"))  # fmt: skip
+    plans = tuple(types.SimpleNamespace(claim=types.SimpleNamespace(claim_id=c))
+                  for c in ("c1", "c2", "c3"))  # fmt: skip
+    monkeypatch.setattr(
+        cli, "load_current_plans", lambda store, repo_dir: types.SimpleNamespace(plans=plans)
+    )
+    called: list[str] = []
+
+    def fake_run_claims(out_dir: Path, store: RunStore, deps: Any, *, claim_id: str,
+                        **kw: Any) -> list[ClaimRun]:  # fmt: skip
+        called.append(claim_id)
+        if claim_id == "c2":
+            raise AttributeError("'NoneType' object has no attribute 'group'")
+        return [ClaimRun(claim_id, "python train.py", "img", "d" * 64, "rejected",
+                         approval=GateResult("rejected", "not now"))]  # fmt: skip
+
+    monkeypatch.setattr(cli, "run_claims", fake_run_claims)
+    monkeypatch.delenv("REPRODUCER_APPROVAL", raising=False)
+    assert cli.main(["run", "--out", str(out)]) == 1  # a claim crashed
+    assert called == ["c1", "c2", "c3"]  # c3 still ran after c2 crashed
+    cap = capsys.readouterr()
+    assert "claim c1" in cap.out and "claim c3" in cap.out
+    assert "CRASHED: claim c2: AttributeError" in cap.err
+    [crash] = [ev for ev in RunStore(out).load_evidence().values() if ev.kind == "claim_crashed"]
+    assert (crash.content["claim_id"], crash.content["phase"]) == ("c2", "plan")
+    assert crash.content["traceback_tail"][-1].startswith("AttributeError")

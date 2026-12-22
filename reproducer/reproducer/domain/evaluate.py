@@ -45,6 +45,7 @@ from pydantic import BaseModel, ConfigDict
 
 from reproducer.domain.contracts import ResultClaim
 from reproducer.domain.evidence import Evidence
+from reproducer.domain.gpu_budget import current_budget_stop
 from reproducer.domain.ledger import (
     ClaimStatus,
     Fidelity,
@@ -56,6 +57,7 @@ from reproducer.domain.ledger import (
     is_interrupted_segment,
     paper_num_runs,
     protocol_faithful,
+    runs_using_retracted,
     stored_tolerance,
     stored_tolerance_evidence,
     within_tolerance,
@@ -101,6 +103,27 @@ class InferredReason(_Frozen):
     evidence_ids: tuple[str, ...] = ()
 
 
+OpenReasonKind = Literal["insufficient_evidence", "evidence_against", "inconclusive",
+                         "budget_exhausted"]  # fmt: skip
+# precedence when several apply (open_reason): the first wins
+OPEN_REASON_ORDER: tuple[OpenReasonKind, ...] = (
+    "insufficient_evidence", "evidence_against", "inconclusive", "budget_exhausted")  # fmt: skip
+
+
+class OpenReason(_Frozen):
+    """Why an open claim WITH runs is open, computed by code (open_reason)."""
+
+    kind: OpenReasonKind
+    text: str
+    runs_done: int  # completed runs
+    runs_required: int  # the paper's num_runs, else 1
+    best: float | None
+    mean: float | None
+    gap: float | None  # mean - paper (signed)
+    blocking_unknowns: tuple[str, ...]
+    gpu_hours: float
+
+
 class ClaimEvaluation(_Frozen):
     claim_id: str
     metric: str
@@ -126,6 +149,7 @@ class ClaimEvaluation(_Frozen):
     info: tuple[InferredReason, ...] = ()  # informational; never affects fidelity
     status_reason: str = ""  # compute_ledger's: why open (tolerance_default, plan_failed, ...)
     interrupted_runs: int = 0  # aborted from outside (signal / stalled / lost): not attempts
+    open_reason: OpenReason | None = None  # an open claim with runs: why (code, not LLM)
 
 
 # --- helpers ---------------------------------------------------------------------------------
@@ -231,6 +255,73 @@ def applied_critic_patches(before: Iterable[Evidence], source: str) -> list[Evid
             pid = ev.content.get("patch_id")
             stack = [p for p in stack if p.content.get("patch_id") != pid]
     return stack
+
+
+def open_reason(
+    *,
+    paper: float,
+    tol: Tolerance,
+    values: Sequence[tuple[float, bool]],
+    has_runs: bool,
+    runs_required: int,
+    blocking_unknowns: Sequence[str],
+    budget_stopped: bool,
+    gpu_hours: float,
+) -> OpenReason | None:
+    """Why an open claim with runs is open (None without runs or when no rule applies).
+    values: (claim-metric value, spec-faithful) of each completed run. Rules, first wins:
+      insufficient_evidence  Unknowns remain and no completed run is spec-faithful
+      evidence_against       every spec-faithful run is out of tolerance on the same side
+      inconclusive           runs on both sides of the tolerance band, or a spread of run
+                             values larger than the gap between their mean and the paper
+      budget_exhausted       the claim's newest attempt was stopped by a GPU cap
+    """
+    if not has_runs:
+        return None
+    nums = [v for v, _ in values]
+    best = min(nums, key=lambda v: (abs(v - paper), v)) if nums else None
+    mean = sum(nums) / len(nums) if nums else None
+    gap = mean - paper if mean is not None else None
+    done = len(nums)
+    bound = max(tol.abs or 0.0, (tol.rel or 0.0) * abs(paper))
+
+    def side(v: float) -> int:  # +1 above the band, -1 below, 0 within
+        return 0 if within_tolerance(v, paper, tol) else (1 if v > paper else -1)
+
+    faithful = [v for v, f in values if f]
+    sides = {side(v) for v in nums}
+    spread = max(nums) - min(nums) if nums else 0.0
+    runs_txt = f"{done} of {runs_required} run(s) the paper reports"
+    fmt = lambda v: "-" if v is None else f"{v:g}"  # noqa: E731
+    found: list[tuple[OpenReasonKind, str]] = []
+    if blocking_unknowns and not faithful:
+        found.append(("insufficient_evidence", (
+            f"{len(blocking_unknowns)} Unknown(s) still open ({', '.join(blocking_unknowns)}) "
+            f"and every completed run used inferred values")))  # fmt: skip
+    fsides = {side(v) for v in faithful}
+    if faithful and len(fsides) == 1 and 0 not in fsides:
+        where = "above" if fsides == {1} else "below"
+        fewer = f"; fewer runs than the paper ({runs_txt})" if done < runs_required else ""
+        found.append(("evidence_against", (
+            f"all {len(faithful)} spec-faithful run(s) are {where} the tolerance band "
+            f"(paper {paper:g} ± {bound:g}){fewer}")))  # fmt: skip
+    if {1, -1} <= sides:
+        found.append(("inconclusive", "runs fall on both sides of the tolerance band"))
+    elif len(nums) > 1 and gap is not None and spread > abs(gap):
+        found.append(("inconclusive",
+                      f"run spread {spread:g} is larger than the gap {abs(gap):g} to the "
+                      "paper"))  # fmt: skip
+    if budget_stopped:
+        found.append(("budget_exhausted",
+                      "the newest attempt was stopped by a GPU-hour cap"))  # fmt: skip
+    if not found:
+        return None
+    kind, text = min(found, key=lambda f: OPEN_REASON_ORDER.index(f[0]))
+    return OpenReason(kind=kind, text=f"{text} (best {fmt(best)}, mean {fmt(mean)}, "
+                      f"{runs_txt}, {gpu_hours:.3f} GPU h)", runs_done=done,
+                      runs_required=runs_required, best=best, mean=mean, gap=gap,
+                      blocking_unknowns=tuple(blocking_unknowns),
+                      gpu_hours=round(gpu_hours, 4))  # fmt: skip
 
 
 def _run_faithful(content: Mapping[str, Any]) -> bool:
@@ -581,6 +672,9 @@ def evaluate_claims(
 
     out: dict[str, ClaimEvaluation] = {}
     invalid = integrity_failed_runs(list(evidence.values()))  # never scored
+    retracted = runs_using_retracted(evidence)
+    records = list(evidence.values())
+    num_runs = paper_num_runs(evidence)
     for claim in claims:
         cid = claim.claim_id
         entry = ledger[cid]
@@ -613,6 +707,26 @@ def evaluate_claims(
             )
             run_fidelity = "spec_faithful" if faithful else "inferred"
         within = within_tolerance(ours, claim.value, tol) if ours is not None else None
+        why_open = None
+        if entry.status == "open":
+
+            def counts(ev: Evidence) -> bool:  # spec-faithful, as the ledger counts runs
+                c = ev.content
+                return ((_run_faithful(c) or ev.evidence_id in confirmed)
+                        and not (c.get("shared_files_patched") or c.get("eval_code_patched")
+                                 or c.get("resumed_from"))
+                        and ev.evidence_id not in retracted)  # fmt: skip
+
+            vals = [(v, counts(ev)) for ev in completed
+                    if (v := run_value(ev.content, claim.metric)) is not None]  # fmt: skip
+            why_open = open_reason(
+                paper=claim.value, tol=tol, values=vals,
+                has_runs=any(not is_interrupted_segment(ev.content) for ev in runs),
+                runs_required=num_runs[0] if num_runs else 1,
+                blocking_unknowns=entry.open_unknowns,
+                budget_stopped=current_budget_stop(records, cid) is not None,
+                gpu_hours=gpu,
+            )  # fmt: skip
         verdict: Verdict = (
             "no_completed_run" if within is None
             else "within_tolerance" if within else "outside_tolerance"
@@ -642,5 +756,6 @@ def evaluate_claims(
             inferred_reasons=reasons,
             info=info,
             status_reason=entry.status_reason,
+            open_reason=why_open,
         )
     return out

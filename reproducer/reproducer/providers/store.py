@@ -20,6 +20,7 @@ so a store stays valid when moved: write them with make_ref, read them with reso
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import threading
 from collections.abc import Callable, Iterator
@@ -180,6 +181,7 @@ class TornTail:
     path: Path
     offset: int  # where the torn bytes start (the file is cut back to this size)
     data: bytes
+    reason: str = "torn"  # torn: no final newline; corrupt_json: a complete line not JSON
 
 
 def torn_tail(path: Path) -> TornTail | None:
@@ -193,6 +195,29 @@ def torn_tail(path: Path) -> TornTail | None:
         return None
     cut = raw.rfind(b"\n") + 1
     return TornTail(Path(path), cut, raw[cut:])
+
+
+def damaged_tail(path: Path) -> TornTail | None:
+    """The file's damaged end, if any (read-only): a torn tail (torn_tail), else a complete
+    last non-blank line that does not parse as JSON (reason corrupt_json; the bytes from that
+    line's start to the end of the file). Only the last line is checked: a bad line inside
+    the file is not a tail, and load_* names it."""
+    tail = torn_tail(path)
+    if tail is not None:
+        return tail
+    try:
+        raw = Path(path).read_bytes()
+    except FileNotFoundError:
+        return None
+    body = raw.rstrip(b"\n\r\t ")
+    if not body:
+        return None
+    start = body.rfind(b"\n") + 1
+    try:
+        json.loads(body[start:].decode("utf-8"))
+    except ValueError:  # includes UnicodeDecodeError
+        return TornTail(Path(path), start, raw[start:], "corrupt_json")
+    return None
 
 
 def move_torn_tail(tail: TornTail, stamp: str) -> Path:

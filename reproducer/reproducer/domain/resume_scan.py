@@ -445,6 +445,27 @@ def last_epoch_seen(log_text: str) -> int | None:
     return int(hits[-1]) if hits else None
 
 
+def trim_after_epoch(log_text: str, epoch: int | None) -> tuple[str, tuple[int, ...]]:
+    """An earlier segment's log cut back to the checkpoint a resume restarts from: the lines
+    of epochs after `epoch` (the newest epoch header before a line decides its epoch; lines
+    before any header are kept) are dropped, since the resumed model never saw that training.
+    Returns (kept text, the dropped epochs, sorted). epoch None: nothing is dropped."""
+    if epoch is None:
+        return log_text, ()
+    kept: list[str] = []
+    dropped: set[int] = set()
+    current: int | None = None
+    for line in log_text.replace("\r", "\n").splitlines(keepends=True):
+        m = EPOCH_RE.search(line)
+        if m:
+            current = int(m.group(1))
+        if current is not None and current > epoch:
+            dropped.add(current)
+            continue
+        kept.append(line)
+    return "".join(kept), tuple(sorted(dropped))
+
+
 def checkpoint_epoch_from_log(
     log_text: str, kind: CheckpointKind | None, marker: str | None
 ) -> int | None:

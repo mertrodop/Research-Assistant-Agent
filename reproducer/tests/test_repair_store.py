@@ -96,3 +96,40 @@ def test_repair_is_refused_while_a_run_holds_the_store(
 
 def test_not_a_store(tmp_path: Path) -> None:
     assert cli.main(["repair-store", "--out", str(tmp_path / "none"), "--check"]) == 2
+
+
+CORRUPT = b'{"evidence_id": "abc", "kind": run_result}\n'  # complete line, not JSON
+
+
+def test_corrupt_complete_last_line_is_reported_and_moved_aside(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out"
+    store = RunStore(out)
+    store.append_evidence(_ev(1))
+    good = store.evidence_path.read_bytes()
+    with open(store.evidence_path, "ab") as f:
+        f.write(CORRUPT)
+    assert torn_tail(out / "evidence.jsonl") is None  # newline-terminated: not torn
+    assert cli.main(["repair-store", "--out", str(out), "--check"]) == 1
+    text = capsys.readouterr().out
+    assert "corrupt_json:   evidence.jsonl: " in text and "not JSON" in text
+    assert (out / "evidence.jsonl").read_bytes() == good + CORRUPT  # --check changes nothing
+
+    assert cli.main(["repair-store", "--out", str(out)]) == 0
+    [moved] = list(out.glob("evidence.jsonl.torn-*"))
+    assert moved.read_bytes() == CORRUPT
+    store = RunStore(out)
+    [rep] = [ev for ev in store.load_evidence().values() if ev.kind == "store_repaired"]
+    assert (rep.content["reason"], rep.content["offset"]) == ("corrupt_json", len(good))
+    assert store.append_evidence(_ev(2)) is True
+    assert len(RunStore(out).load_evidence()) == 3
+    assert cli.main(["repair-store", "--out", str(out), "--check"]) == 0
+
+
+def test_valid_store_with_trailing_blank_line_is_ok(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    RunStore(out).append_evidence(_ev(1))
+    with open(out / "evidence.jsonl", "ab") as f:
+        f.write(b"\n")
+    assert cli.main(["repair-store", "--out", str(out), "--check"]) == 0

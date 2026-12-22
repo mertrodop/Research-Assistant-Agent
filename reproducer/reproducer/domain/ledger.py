@@ -7,6 +7,7 @@ Pure domain: no file, network or subprocess IO.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -18,7 +19,7 @@ from typing_extensions import Self
 
 from reproducer.domain.contracts import ExperimentResult, ResultClaim
 from reproducer.domain.evidence import Evidence, make_evidence
-from reproducer.domain.gpu_budget import current_refusal
+from reproducer.domain.gpu_budget import current_budget_stop
 from reproducer.domain.unknowns import UnknownState
 
 ClaimStatus = Literal["verified", "open", "contradicted", "blocked"]
@@ -226,7 +227,7 @@ def make_run_evidence(
 
 
 RUN_ABORTED = "aborted"
-RESUME_KEYS = ("resumed_from", "resume", "segments", "run_total")
+RESUME_KEYS = ("resumed_from", "resume", "segments", "run_total", "discarded_epochs")
 Interruption = Literal["signal", "stalled", "lost"]
 INTERRUPTIONS: tuple[Interruption, ...] = ("signal", "stalled", "lost")
 # abort_reason prefixes of interrupted segments recorded before the "interruption" key existed
@@ -527,6 +528,33 @@ RUN_FAILED = "run_failed"
 INTERNAL_ERROR = "internal_error"
 
 
+def retracted_answer_ids(evidence: Iterable[Evidence]) -> frozenset[str]:
+    """human_input ids a human retracted (answer_retracted)."""
+    return frozenset(str(ev.content.get("retracts")) for ev in evidence
+                     if ev.kind == "answer_retracted")  # fmt: skip
+
+
+def runs_using_retracted(evidence: Mapping[str, Evidence]) -> frozenset[str]:
+    """run_result ids whose run plan took a value from a retracted human answer (an arg or
+    resolved unknown citing it): such a run is no longer spec-faithful."""
+    gone = retracted_answer_ids(evidence.values())
+    if not gone:
+        return frozenset()
+    out = set()
+    for ev in evidence.values():
+        if ev.kind != "run_result":
+            continue
+        for eid in ev.links:
+            plan = evidence.get(eid)
+            if (
+                plan is not None
+                and plan.kind == "run_plan"
+                and any(g in json.dumps(plan.content, sort_keys=True) for g in gone)
+            ):
+                out.add(ev.evidence_id)
+    return frozenset(out)
+
+
 def current_crash(records: Sequence[Evidence], claim_id: str) -> Evidence | None:
     """The claim's newest claim_crashed when no run_result, preflight or gpu_reserved of it
     follows (store order): its newest worker died of an unexpected exception."""
@@ -714,6 +742,7 @@ def compute_ledger(
     stop = stage_stop(records)
     unplanned = plan_failures or {}
     num_runs = paper_num_runs(evidence)
+    retracted = runs_using_retracted(evidence)  # a retracted answer no longer backs a run
 
     ledger: dict[str, LedgerEntry] = {}
     for claim in claims:
@@ -746,7 +775,7 @@ def compute_ledger(
 
         def faithful(r: _Run) -> bool:  # a shared-file / eval-code patch: at most inferred
             return ((r.faithful or r.evidence_id in confirmed_runs) and not r.shared_patched
-                    and not r.resumed)  # fmt: skip
+                    and not r.resumed and r.evidence_id not in retracted)  # fmt: skip
 
         attempts = {r.view.run_id or r.evidence_id for r in runs if not r.interrupted}
 
@@ -779,7 +808,7 @@ def compute_ledger(
             status, status_reason = "open", plan_failure_reason(unplanned[cid])
         elif (crash := current_crash(records, cid)) is not None:
             status, status_reason = "open", crash_reason(crash)
-        elif current_refusal(records, cid) is not None:
+        elif current_budget_stop(records, cid) is not None:
             status, status_reason = "open", f"{NOT_PLANNED}: {BUDGET_EXHAUSTED}"
         elif (req := pending_full_run(records, cid)) is not None:
             status = "open"

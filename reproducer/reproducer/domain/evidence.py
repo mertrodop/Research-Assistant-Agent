@@ -149,8 +149,15 @@ EvidenceKind = Literal[
     "claim_crashed",  # an unexpected exception in one claim worker (rule, derived): {claim_id,
     # phase plan | run, exception_type, message, traceback_tail}; the other claims go on and
     # the claim stays open: not_planned | run_failed: internal_error
+    "workdir_cleaned",  # the kept working copy of an abandoned (restarted, not resumed) run,
+    # deleted once the claim's replacement run was scored (rule, derived): {claim_id, run_id,
+    # bytes, path, replacement_run_id, run_restarted_id}; links: run_restarted + replacement
+    "answer_retracted",  # a human retracted a human_input answer (human, observed):
+    # {retracts, unknown_id, name, value, note}; fold_unknowns ignores the resolution it backed
+    # (the Unknown reopens). Links: the retracted human_input
     "store_repaired",  # `repair-store` moved a torn (newline-less) final line of a store file
-    # aside (rule, derived): {file, torn_path, torn_bytes, torn_sha256, at}
+    # aside, or a complete last line that is not JSON (rule, derived): {file, torn_path,
+    # reason torn | corrupt_json, torn_bytes, torn_sha256, offset, at}
 ]
 Confidence = Literal["observed", "derived", "inferred"]
 # "rule": a deterministic code decision (env plan, known fix). Like "llm", it never resolves

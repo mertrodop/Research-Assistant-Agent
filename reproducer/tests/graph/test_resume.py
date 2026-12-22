@@ -105,7 +105,8 @@ class Harness:
 
 
 def _harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, train: str,
-             spec: tuple[ArgOption, ...], command: str) -> Harness:  # fmt: skip
+             spec: tuple[ArgOption, ...], command: str,
+             which: str = "last") -> Harness:  # fmt: skip
     out = tmp_path / "out"
     store = RunStore(out)
     repo = tmp_path / "repo"
@@ -128,7 +129,7 @@ def _harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, train: str,
     plan = types.SimpleNamespace(
         entrypoint="train.py", args=(), depends_on_unknowns=(),
         metric_source=types.SimpleNamespace(metric_line_evidence_id=metric_ev.evidence_id,
-                                            pattern=PATTERN, which="last",
+                                            pattern=PATTERN, which=which,
                                             conversion="accuracy_fraction_to_error_percent"),
         is_spec_faithful=lambda states: True,
     )  # fmt: skip
@@ -329,6 +330,36 @@ def test_mixup_shape_store_true_best_checkpoint_and_ledger_note(
     assert "[protocol] resumed from best epoch, not last" in texts
 
 
+def _mx_logs() -> tuple[str, str]:
+    """Segment 1: epochs 0..59, the best checkpoint saved last at epoch 48 (acc 0.70), then
+    epochs 49..59 with acc 0.90 the resumed model never trained through. Segment 2 (resumed
+    from 48): epochs 49..59, best 0.75 at epoch 55, last 0.72."""
+    seg1 = []
+    for e in range(60):
+        acc = 0.5 + e * 0.2 / 48 if e <= 48 else 0.90
+        seg1.append(f"Epoch: {e}\ntest_acc: {acc:.3f}\n" + ("Saving..\n" if e == 48 else ""))
+    seg2 = [f"Epoch: {e}\ntest_acc: {0.75 if e == 55 else 0.72:.3f}\n" for e in range(49, 60)]
+    return "".join(seg1), "".join(seg2)
+
+
+@pytest.mark.parametrize(("which", "error"), [("best", 25.0), ("last", 28.0)])
+def test_best_kind_resume_ignores_earlier_segment_epochs_after_the_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, which: str, error: float
+) -> None:
+    seg1, seg2 = _mx_logs()
+    h = _harness(tmp_path, monkeypatch, MX_TRAIN, MX_SPEC, "python train.py --seed 7", which)
+    _interrupt_first(h, Interrupted({"checkpoint/ckpt.t70_7": "w"}, seg1))
+    [run] = h.reproduce(Finishing(log=seg2))
+    [res] = h.kinds("run_resumed")
+    assert (res.content["checkpoint_kind"], res.content["epoch"]) == ("best", 48)
+    assert run.report is not None and run.report.completed
+    c = run.report.evidence.content
+    # best: max over epochs 0..48 (0.70) and segment 2 (0.75); never segment 1's 0.90
+    # last: the last value printed by the new segment (0.72)
+    assert c["metrics"]["test_error"] == pytest.approx(error)
+    assert c["discarded_epochs"] == list(range(49, 60))
+
+
 def test_no_resume_flag_restarts_fresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     h = _harness(tmp_path, monkeypatch, RE_TRAIN, NOFLAG_SPEC, "python train.py --epochs 3")
     work = _interrupt_first(h, Interrupted({"checkpoint/checkpoint.pth.tar": "w"}, RE_LOG1))
@@ -339,6 +370,73 @@ def test_no_resume_flag_restarts_fresh(tmp_path: Path, monkeypatch: pytest.Monke
     assert rst.content["reason"] == "no_resume_flag"
     assert rst.content["run_id"] == work.parent.name
     assert not h.kinds("run_resumed")
+
+
+class Failing(Finishing):
+    """A segment that ends with exit 1 and no metric (not scored)."""
+
+    def __call__(self, image, cmd, *, workdir, log_path, name, **kw):  # type: ignore[no-untyped-def]
+        Path(log_path).write_text("Traceback: boom\n")
+        return RunResult(exit_code=1, timed_out=False, oom_killed=False, duration_s=36.0,
+                         log_path=Path(log_path), name=name)  # fmt: skip
+
+
+def test_abandoned_workdir_is_cleaned_only_after_the_replacement_is_scored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = _harness(tmp_path, monkeypatch, RE_TRAIN, NOFLAG_SPEC, "python train.py --epochs 3")
+    work = _interrupt_first(h, Interrupted({"checkpoint/checkpoint.pth.tar": "w" * 100},
+                                           RE_LOG1))  # fmt: skip
+    # the replacement fails (not scored): the abandoned copy stays
+    h.reproduce(Failing())
+    assert h.kinds("run_restarted") and work.is_dir() and not h.kinds("workdir_cleaned")
+    # a scored replacement: now it goes, and the deletion is recorded
+    size = sum(f.stat().st_size for f in work.rglob("*") if f.is_file())
+    [run] = h.reproduce(Finishing())
+    assert run.report is not None and run.report.completed
+    assert not work.exists()
+    [done] = h.kinds("workdir_cleaned")
+    c = done.content
+    assert (c["claim_id"], c["run_id"]) == ("c10", work.parent.name)
+    assert c["bytes"] == size > 100 and c["replacement_run_id"] == run.report.result.run_id
+    assert done.links[1] == run.report.evidence.evidence_id
+    assert (work.parent / "run.log").is_file()  # only the working copy, never the logs
+
+
+def test_cleanup_never_deletes_a_resumable_or_resumed_workdir(tmp_path: Path) -> None:
+    from reproducer.domain.contracts import ExperimentResult
+    from reproducer.domain.ledger import make_run_evidence
+    from reproducer.graph.nodes.resume import cleanup_abandoned_workdirs
+
+    out = tmp_path / "out"
+    store = RunStore(out)
+    works = {}
+    for rid in ("run-c10-1-resumable", "run-c10-2-resumed", "run-c10-3-abandoned"):
+        works[rid] = out / "runs" / rid / "work"
+        works[rid].mkdir(parents=True)
+        (works[rid] / "ckpt").write_text("w")
+
+    def ev(kind: str, rid: str, **content: Any) -> None:
+        store.append_evidence(make_evidence(
+            kind=kind, source=SRC, locator=rid, content={"claim_id": "c10", "run_id": rid,
+                                                         **content},
+            confidence="derived", authority="rule", links=("r" * 64,)))  # fmt: skip
+
+    ev("run_restarted", "run-c10-2-resumed", reason="no_checkpoint_found")
+    ev("run_resumed", "run-c10-2-resumed")  # resumed after all: still in use
+    ev("run_restarted", "run-c10-3-abandoned", reason="no_resume_flag")
+    assert cleanup_abandoned_workdirs(out, store, "c10", source=SRC) == []  # nothing scored
+    r = ExperimentResult(claim_id="c10", run_id="run-c10-4", exit_code=0,
+                         metrics={"test_error": 30.0}, log_ref="l", config_digest="d",
+                         duration=1.0, gpu_hours=0.1)  # fmt: skip
+    store.append_evidence(make_run_evidence(r, spec_faithful=True, assumption_evidence_ids=(),
+                                            source=SRC))  # fmt: skip
+    [done] = cleanup_abandoned_workdirs(out, store, "c10", source=SRC)
+    assert done.content["run_id"] == "run-c10-3-abandoned"
+    assert works["run-c10-1-resumable"].is_dir()  # never restarted: may still be resumed
+    assert works["run-c10-2-resumed"].is_dir()
+    assert not works["run-c10-3-abandoned"].exists()
+    assert cleanup_abandoned_workdirs(out, store, "c10", source=SRC) == []  # once only
 
 
 def test_flag_but_no_checkpoint_file_restarts_fresh(

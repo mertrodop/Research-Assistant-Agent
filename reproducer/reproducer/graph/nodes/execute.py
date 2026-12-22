@@ -135,7 +135,7 @@ from reproducer.domain.ledger import (
     make_run_evidence,
 )
 from reproducer.domain.metric_format import metric_decimals
-from reproducer.domain.resume_scan import last_epoch_seen
+from reproducer.domain.resume_scan import last_epoch_seen, trim_after_epoch
 from reproducer.domain.run_outputs import declared_output_dirs
 from reproducer.domain.run_plan import (
     convert,
@@ -159,6 +159,7 @@ from reproducer.graph.nodes.orchestrator import PlannedClaim, load_current_plans
 from reproducer.graph.nodes.resume import (
     Restart,
     Resume,
+    cleanup_abandoned_workdirs,
     decide_resume,
     latest_incomplete_run,
     record_lost_segment,
@@ -839,6 +840,7 @@ def resume_keys(job: RunJob, resumed_id: str | None, duration_s: float) -> dict[
         return None
     gpu = duration_s / 3600.0
     return {
+        "discarded_epochs": list(prior_segments_text(rs)[1]),
         "resumed_from": rs.prior_ids[-1] if rs.prior_ids else resumed_id,
         "resume": {
             "checkpoint": rs.checkpoint,
@@ -1010,14 +1012,28 @@ def execute_job(
 
 def _segments_text(rs: Resume | None, log_path: Path) -> str:
     """The run's log: the earlier segments' logs (a resumed run), then this one; each as head
-    + rolling tail (run_log.read_log), so a killed segment's last lines are read too."""
-    parts = []
-    for p in (*(rs.prior_logs if rs else ()), log_path):
+    + rolling tail (run_log.read_log), so a killed segment's last lines are read too. The
+    earlier segments are cut back to the checkpoint epoch the resume restarts from
+    (prior_segments_text), for every metric source (which=best and last)."""
+    parts = [prior_segments_text(rs)[0]] if rs is not None else []
+    try:
+        parts.append(read_log(log_path))
+    except OSError:
+        pass
+    return "".join(parts)
+
+
+def prior_segments_text(rs: Resume) -> tuple[str, tuple[int, ...]]:
+    """(the earlier segments' logs without the lines of epochs after the checkpoint's epoch,
+    the epochs dropped): a best checkpoint from epoch k restarts training at k, so what
+    segment 1 printed for epochs k+1.. never happened to the model that finishes the run."""
+    parts: list[str] = []
+    for p in rs.prior_logs:
         try:
             parts.append(read_log(p))
         except OSError:
             continue
-    return "".join(parts)
+    return trim_after_epoch("".join(parts), rs.epoch)
 
 
 def _record_stalled(
@@ -1665,6 +1681,11 @@ def run_claims(
             log(f"  released:     {rel.content['released_h']:.2f} of "
                 f"{rel.content['reserved_h']:.2f} GPU h unused ({rel.content['used_h']:.2f} h "
                 f"used; gpu_released {rel.evidence_id[:12]})")  # fmt: skip
+        if report.completed:  # a scored replacement: abandoned working copies can go
+            for gone in cleanup_abandoned_workdirs(out, store, cid, source=setup.source):
+                log(f"  cleaned:      working copy of abandoned run {gone.content['run_id']} "
+                    f"({gone.content['bytes']} bytes; workdir_cleaned "
+                    f"{gone.evidence_id[:12]})")  # fmt: skip
         out_runs.append(ClaimRun(cid, command, image, digest, "ran", pf, report=report,
                                  spec_faithful=faithful, decimals=dec))  # fmt: skip
     return out_runs

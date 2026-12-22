@@ -116,15 +116,27 @@ def stale_reservations(
     return [ev for ev in open_reservations(evidence) if ev.evidence_id not in live]
 
 
-def current_refusal(records: Sequence[Evidence], claim_id: str) -> Evidence | None:
-    """The claim's newest budget_refused when no run_result or gpu_reserved of it follows
-    (store order): its newest attempt to run was refused for budget."""
+def is_budget_skip(preflight: Evidence) -> bool:
+    """A pre-flight that skipped the run for the per-run or paper cap (decision skip_cap with
+    a cap reason; skip_cap for a missing estimate is not a budget stop)."""
+    c = preflight.content
+    reason = str(c.get("reason") or "")
+    return c.get("decision") == "skip_cap" and (
+        "per-run cap" in reason or "paper budget left" in reason)  # fmt: skip
+
+
+def current_budget_stop(records: Sequence[Evidence], claim_id: str) -> Evidence | None:
+    """The claim's newest budget stop -- a budget_refused, or a pre-flight cap skip
+    (is_budget_skip) -- when no run_result, gpu_reserved or other pre-flight of it follows
+    (store order): its newest attempt to run was stopped for budget."""
     hit: Evidence | None = None
     for ev in records:
         if ev.content.get("claim_id") != claim_id:
             continue
         if ev.kind == REFUSED_KIND:
             hit = ev
+        elif ev.kind == "preflight":
+            hit = ev if is_budget_skip(ev) else None
         elif ev.kind in ("run_result", RESERVED_KIND):
             hit = None
     return hit
