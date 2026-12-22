@@ -8,10 +8,13 @@ overrides only). Used by execute.run_claims; the scan itself is domain/resume_sc
   2. the claim's latest run with this run digest (the run_id stamp orders runs; candidates are
      its run_result records and the run_meta.json the execute node writes at container start).
      It is resumable when its newest record is aborted or timed out, or it has no record at
-     all (killed: the CLI died with it; an aborted run_result is then written for that segment
-     with the duration from the log's last write, so its GPU time counts). A run that
-     finished (exit code reported, no timeout) is not resumed: it goes through the normal
-     routing.
+     all (lost: the CLI died with it). A lost segment is recorded first (record_lost_segment):
+     a leftover container of it is stopped and removed, then run_lost {run_id, segment,
+     last_output_at (the log heartbeat; the newest log file mtime for older logs), last epoch
+     seen, container} and an aborted run_result (interruption "lost", duration = last output
+     - segment start) so its GPU time counts; like every interrupted segment it is not a new
+     attempt (ledger.attempt_keys). A run that finished (exit code reported, no timeout) is not
+     resumed: it goes through the normal routing.
   3. decision: Resume (same run dir and working copy; the resume flag added as an override:
      source repo, reason resume) when the entrypoint supports it and the checkpoint file exists
      in the kept working copy; else Restart with reason no_resume_flag | no_checkpoint_found |
@@ -27,7 +30,7 @@ import os
 import re
 import shlex
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -45,8 +48,10 @@ from reproducer.domain.resume_scan import (
     ResumeSupport,
     checkpoint_epoch_from_log,
     checkpoint_epoch_from_name,
+    last_epoch_seen,
     resume_support,
 )
+from reproducer.providers.run_log import last_output_time, read_log
 from reproducer.providers.store import RunStore, make_ref
 
 RUN_META = "run_meta.json"
@@ -181,28 +186,65 @@ def latest_incomplete_run(
     return LatestRun(run_id=run_id, run_dir=run_dir, records=recs, orphan=orphan)
 
 
-def record_orphan_segment(
+def container_name(run_id: str, segment: int) -> str:
+    """The container name execute_job gives a segment (segment 1: no suffix)."""
+    return f"reproducer-{run_id}" + (f"-r{segment - 1}" if segment > 1 else "")
+
+
+def record_lost_segment(
     out: Path, store: RunStore, latest: LatestRun, *, claim_id: str, digest: str, source: str,
-    links: Sequence[str],
+    links: Sequence[str], reap: Callable[[str], Mapping[str, Any]] | None = None,
 ) -> LatestRun:  # fmt: skip
-    """An aborted run_result for a segment the CLI never recorded (killed with it): duration =
-    the log's last write - the segment start (run_meta.json). Returns latest with it."""
+    """A segment the CLI never recorded (it died with it): stop + remove its leftover
+    container (reap, e.g. docker_runner.reap_container), then run_lost and an aborted
+    run_result (interruption "lost") whose duration is the last output (heartbeat, else the
+    newest log file mtime) - the segment start (run_meta.json). Returns latest with it."""
     meta = read_meta(latest.run_dir) or {}
     seg = max(meta.get("segments") or [{}], key=lambda s: s.get("segment", 0))
+    segment = int(seg.get("segment") or 1)
     log = latest.run_dir / str(seg.get("log") or FIRST_LOG)
+    container = dict(reap(container_name(latest.run_id, segment))) if reap is not None else None
     started = seg.get("started_at")
-    try:
-        end = log.stat().st_mtime
-    except OSError:
+    end, end_source = last_output_time(log)
+    if end is None:
         end = started if isinstance(started, (int, float)) else 0.0
     duration = max(0.0, end - started) if isinstance(started, (int, float)) else 0.0
+    try:
+        epoch = last_epoch_seen(read_log(log))
+    except OSError:
+        epoch = None
+    lost = make_evidence(
+        kind="run_lost",
+        source=source,
+        locator=latest.run_id,
+        content={
+            "claim_id": claim_id,
+            "run_id": latest.run_id,
+            "segment": segment,
+            "last_output_at": end if end_source != "none" else None,
+            "last_output_source": end_source,
+            "last_epoch_seen": epoch,
+            "duration_s": round(duration, 1),
+            "log_ref": make_ref(out, log),
+            "workdir_kept": (latest.run_dir / "work").is_dir(),
+            "container": container,
+            "config_digest": digest,
+        },  # fmt: skip
+        confidence="observed",
+        authority="execution",
+        links=tuple(dict.fromkeys((*(r.evidence_id for r in latest.records), *links))),
+    )
+    store.append_evidence(lost)
     prev = latest.records[-1].evidence_id if latest.records else None
+    where = {"heartbeat": "the heartbeat's last output", "log_mtime": "the log's last write",
+             "none": "unknown: 0 s"}[end_source]  # fmt: skip
     ev = make_aborted_run_evidence(
         claim_id=claim_id, run_id=latest.run_id, log_ref=make_ref(out, log),
         config_digest=digest, duration_s=duration,
-        reason="killed: no run_result was written (duration from the log's last write)",
-        spec_faithful=False, assumption_evidence_ids=(), source=source, links=tuple(links),
-        resume_keys={"resumed_from": prev} if prev else None,
+        reason=f"lost: no run_result was written (duration from {where})",
+        spec_faithful=False, assumption_evidence_ids=(), source=source,
+        links=(lost.evidence_id, *links), resume_keys={"resumed_from": prev} if prev else None,
+        interruption="lost",
     )  # fmt: skip
     store.append_evidence(ev)
     return LatestRun(latest.run_id, latest.run_dir, (*latest.records, ev), orphan=False)
@@ -317,7 +359,7 @@ def decide_resume(
                        f"no file matching {site.pattern} in the kept working copy")  # fmt: skip
     rel = ckpt.relative_to(work).as_posix()
     logs = tuple(segment_logs(latest.run_dir))
-    text = "".join(p.read_text(errors="replace") for p in logs)
+    text = "".join(read_log(p) for p in logs)
     epoch = checkpoint_epoch_from_log(text, site.kind, site.marker)
     src: Literal["log", "file_name"] | None = "log" if epoch is not None else None
     if epoch is None:
@@ -414,4 +456,34 @@ def run_interrupted_evidence(
         confidence="observed",
         authority="execution",
         links=tuple(links),
+    )
+
+
+def run_stalled_evidence(
+    *, claim_id: str, run_id: str, segment: int, last_epoch: int | None, idle_s: float,
+    gpu_checked: bool, gpu_max_util: float | None, last_output_at: float | None,
+    workdir_kept: bool, log_ref: str, digest: str, source: str, links: Sequence[str],
+) -> Evidence:  # fmt: skip
+    """The stall watchdog stopped the segment (no output + GPU idle): an interrupted segment,
+    resumed on the next invocation."""
+    return make_evidence(
+        kind="run_stalled",
+        source=source,
+        locator=run_id,
+        content={
+            "claim_id": claim_id,
+            "run_id": run_id,
+            "segment": segment,
+            "last_epoch_seen": last_epoch,
+            "idle_minutes": round(idle_s / 60.0, 1),
+            "gpu_checked": gpu_checked,
+            "gpu_max_util": gpu_max_util,
+            "last_output_at": last_output_at,
+            "workdir_kept": workdir_kept,
+            "log_ref": log_ref,
+            "config_digest": digest,
+        },  # fmt: skip
+        confidence="observed",
+        authority="execution",
+        links=tuple(dict.fromkeys(links)),
     )

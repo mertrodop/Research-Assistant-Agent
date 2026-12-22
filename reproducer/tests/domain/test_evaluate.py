@@ -348,15 +348,31 @@ def test_aborted_run_counts_hours_and_attempts_but_never_completes(
 ) -> None:
     aborted = make_aborted_run_evidence(
         claim_id=C10, run_id="r-ab", log_ref="runs/r-ab/run.log", config_digest="D" * 64,
-        duration_s=1800.0, reason="KeyboardInterrupt", spec_faithful=False,
+        duration_s=1800.0, reason="RuntimeError: boom", spec_faithful=False,
         assumption_evidence_ids=("a" * 64,), source=REPO, links=("p" * 64, "q" * 64),
     )  # fmt: skip
     c = aborted.content
     assert (c["status"], c["exit_code"], c["metrics"], c["gpu_hours"]) == ("aborted", None, {}, 0.5)
+    assert "interruption" not in c
     assert aborted.links == ("a" * 64, "p" * 64, "q" * 64)
     out = evaluate_claims(claims, _store(aborted, base=base), {})[C10]
     assert (out.status, out.attempts, out.completed_runs, out.aborted_runs) == ("open", 1, 0, 1)
     assert out.gpu_hours == 0.5 and out.verdict == "no_completed_run"
+    assert out.interrupted_runs == 0
+
+
+def test_interrupted_run_counts_hours_but_is_not_an_attempt(
+    base: dict[str, Evidence], claims: tuple[ResultClaim, ...]
+) -> None:
+    stalled = make_aborted_run_evidence(
+        claim_id=C10, run_id="r-st", log_ref="runs/r-st/run.log", config_digest="D" * 64,
+        duration_s=1800.0, reason="stalled: no output for 10.0 min", spec_faithful=False,
+        assumption_evidence_ids=("a" * 64,), source=REPO, interruption="stalled",
+    )  # fmt: skip
+    assert stalled.content["interruption"] == "stalled"
+    out = evaluate_claims(claims, _store(stalled, base=base), {})[C10]
+    assert (out.attempts, out.aborted_runs, out.interrupted_runs) == (0, 1, 1)
+    assert out.gpu_hours == 0.5 and out.status == "open"
 
 
 def test_run_evidence_links_are_additive() -> None:

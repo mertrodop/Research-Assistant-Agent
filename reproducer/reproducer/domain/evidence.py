@@ -131,6 +131,12 @@ EvidenceKind = Literal[
     # reason no_resume_flag | no_checkpoint_found | eval_integrity_fail, detail}
     "run_interrupted",  # Ctrl-C / SIGTERM during a full run (execution, observed): {run_id,
     # signal, last_epoch_seen, workdir_kept}
+    "run_stalled",  # the stall watchdog stopped a full run: no output + GPU idle (execution,
+    # observed): {run_id, segment, last_epoch_seen, idle_minutes, gpu_checked, gpu_max_util,
+    # last_output_at}; links: its aborted run_result (interruption stalled) + plan/preflight
+    "run_lost",  # a full-run segment the CLI died with, found on the next invocation
+    # (execution, observed): {run_id, segment, last_output_at, last_output_source heartbeat |
+    # log_mtime | none, last_epoch_seen, duration_s, container}; links: earlier segments + plan
 ]
 Confidence = Literal["observed", "derived", "inferred"]
 # "rule": a deterministic code decision (env plan, known fix). Like "llm", it never resolves

@@ -17,19 +17,24 @@ from pathlib import Path
 
 import pytest
 
+import reproducer.providers.docker_runner as dr
 from reproducer.domain.env_rules import EnvPlan
 from reproducer.providers.docker_runner import (
     CappedLog,
     CrlfToLf,
     PatchError,
+    StallWatch,
     build_args,
     build_image,
     image_exists,
     image_tag,
     prepare_workdir,
+    query_gpu_utilization,
+    reap_container,
     run_args,
     run_container,
 )
+from reproducer.providers.run_log import read_heartbeat
 
 PLAN = EnvPlan(
     base_image="pytorch/pytorch:1.12.1-cuda11.3-cudnn8-runtime",
@@ -170,6 +175,151 @@ def test_capped_log_small_output_untouched(tmp_path: Path) -> None:
         log.write(b"hello\n")
         log.write(b"world\n")
     assert path.read_text() == "hello\nworld\n"
+
+
+# --- stall watchdog (no Docker) ----------------------------------------------------------------
+
+
+class _Mono:
+    def __init__(self) -> None:
+        self.t = 0.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def _watch(gpu, stall_s: float = 600.0):  # type: ignore[no-untyped-def]
+    mono, last = _Mono(), [0.0]
+    w = StallWatch(stall_s, lambda: last[0], gpu, gpu_max=5.0, sample_s=30.0, mono=mono)
+    return w, mono, last
+
+
+def _run_for(w: StallWatch, mono: _Mono, until: float, step: float = 5.0) -> bool:
+    while mono.t < until:
+        mono.t += step
+        if w():
+            return True
+    return False
+
+
+def test_stall_needs_silence_and_an_idle_gpu() -> None:
+    w, mono, _ = _watch(lambda: 0.0)
+    assert not _run_for(w, mono, 595.0)  # silent, but not for 10 min yet
+    assert _run_for(w, mono, 700.0) and mono.t == pytest.approx(600.0)
+    assert w.info == {"idle_s": 600.0, "gpu_checked": True, "gpu_max_util": 0.0}
+
+
+def test_silent_but_busy_gpu_is_not_a_stall() -> None:
+    w, mono, _ = _watch(lambda: 87.0)  # e.g. a long evaluation that prints nothing
+    assert not _run_for(w, mono, 3000.0)
+
+
+def test_output_resets_the_idle_clock() -> None:
+    w, mono, last = _watch(lambda: 0.0)
+    assert not _run_for(w, mono, 500.0)
+    last[0] = mono.t  # the container printed something (a "\r" redraw counts)
+    assert not _run_for(w, mono, 1000.0)
+    assert _run_for(w, mono, 1200.0)
+
+
+def test_gpu_query_failure_falls_back_to_output_only() -> None:
+    w, mono, _ = _watch(lambda: None)  # nvidia-smi missing / failing
+    assert _run_for(w, mono, 700.0) and mono.t == pytest.approx(600.0)
+    assert w.info["gpu_checked"] is False and w.info["gpu_max_util"] is None
+    w2, mono2, _ = _watch(None)  # a CPU run: output only
+    assert _run_for(w2, mono2, 700.0) and w2.info["gpu_checked"] is False
+
+
+def test_query_gpu_utilization_parses_or_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    def ok(*a, **kw):  # type: ignore[no-untyped-def]
+        return subprocess.CompletedProcess(a, 0, stdout="3\n41\n", stderr="")
+
+    monkeypatch.setattr(dr.subprocess, "run", ok)
+    assert query_gpu_utilization() == 41.0  # the busiest GPU
+
+    def missing(*a, **kw):  # type: ignore[no-untyped-def]
+        raise FileNotFoundError("nvidia-smi")
+
+    monkeypatch.setattr(dr.subprocess, "run", missing)
+    assert query_gpu_utilization() is None
+
+    def failing(*a, **kw):  # type: ignore[no-untyped-def]
+        return subprocess.CompletedProcess(a, 9, stdout="", stderr="No devices were found")
+
+    monkeypatch.setattr(dr.subprocess, "run", failing)
+    assert query_gpu_utilization() is None
+
+
+def test_run_container_stops_a_silent_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real run_container wait loop with a silent local process standing in for the
+    container; docker kill / inspect / rm are faked (no Docker)."""
+    procs: list[subprocess.Popen[bytes]] = []
+    real_start = dr._start
+
+    def start(args, log, stdin_data=None, crlf=False):  # type: ignore[no-untyped-def]
+        proc, reader = real_start(args, log, stdin_data, crlf)
+        procs.append(proc)
+        return proc, reader
+
+    calls: list[list[str]] = []
+
+    def docker(args, timeout_s=60.0):  # type: ignore[no-untyped-def]
+        calls.append(list(args))
+        if args[1] == "kill":
+            procs[0].kill()
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    silent = ["python3", "-c", "print('Epoch: 3', flush=True); import time; time.sleep(60)"]
+    monkeypatch.setattr(dr, "_start", start)
+    monkeypatch.setattr(dr, "_docker", docker)
+    monkeypatch.setattr(dr, "run_args", lambda *a, **kw: silent)
+    monkeypatch.setattr(dr, "_container_state", lambda name: (137, False))
+    log_path = tmp_path / "run.log"
+    (tmp_path / "work").mkdir()
+    t0 = time.monotonic()
+    res = run_container(
+        "img", ["python", "train.py"], workdir=tmp_path / "work", out_dir=tmp_path / "out",
+        gpu=True, timeout_s=60, log_path=log_path, name="reproducer-run-x", stall_s=0.5,
+        stall_poll_s=0.05, gpu_util=lambda: None, gpu_sample_s=0.05,
+    )  # fmt: skip
+    assert time.monotonic() - t0 < 20  # stopped by the watchdog, not the 60 s timeout
+    assert res.stalled and not res.timed_out and res.exit_code == 137
+    assert res.stall is not None and res.stall["gpu_checked"] is False
+    assert res.stall["idle_s"] >= 0.5 and res.last_output_at is not None
+    assert ["docker", "kill", "reproducer-run-x"] in calls
+    assert ["docker", "rm", "-f", "reproducer-run-x"] in calls  # always removed
+    text = log_path.read_text()
+    assert text.startswith("Epoch: 3\n") and "[reproducer] stalled: no output for" in text
+    hb = read_heartbeat(log_path)
+    assert hb is not None and hb["closed"] is True and hb["last_output_at"] is not None
+
+
+def test_reap_container_stops_a_running_leftover(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def docker(args, timeout_s=60.0):  # type: ignore[no-untyped-def]
+        calls.append(list(args))
+        out = "true 0 0001-01-01T00:00:00Z" if args[1] == "inspect" else ""
+        return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(dr, "_docker", docker)
+    info = reap_container("reproducer-run-c10-1")
+    assert info["state"] == "running"
+    assert [c[1] for c in calls] == ["inspect", "kill", "rm"]
+
+    def gone(args, timeout_s=60.0):  # type: ignore[no-untyped-def]
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="No such object")
+
+    monkeypatch.setattr(dr, "_docker", gone)
+    assert reap_container("reproducer-run-c10-1")["state"] == "absent"
+
+    def no_docker(args, timeout_s=60.0):  # type: ignore[no-untyped-def]
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(dr, "_docker", no_docker)
+    assert reap_container("reproducer-run-c10-1")["state"] == "unknown"
 
 
 @pytest.fixture

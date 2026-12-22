@@ -561,8 +561,9 @@ class _Ctx:
 
         body += ["", "## Runs", ""]
         runs = self.runs_of(cid)
+        intr = f", {e.interrupted_runs} interrupted: not attempts" if e.interrupted_runs else ""
         body.append(f"{e.completed_runs} completed / {e.attempts} attempt(s) "
-                    f"({e.aborted_runs} aborted), {e.gpu_hours:.3f} GPU h")  # fmt: skip
+                    f"({e.aborted_runs} aborted{intr}), {e.gpu_hours:.3f} GPU h")  # fmt: skip
         body.append("")
         for r in runs:
             best = " (best)" if r.evidence_id == e.best_run_evidence_id else ""

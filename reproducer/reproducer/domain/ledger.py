@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from typing import Any, Literal
 
@@ -160,6 +160,7 @@ def make_run_evidence(
     eval_code_patched: Sequence[str] = (),
     timed_out: bool = False,
     resume_keys: Mapping[str, Any] | None = None,
+    log_capture: Mapping[str, Any] | None = None,
 ) -> Evidence:
     """run_result evidence. Non-finite metrics become None and mark the run diverged
     (informational only; the ledger decides completion from the claimed metric). Evidence
@@ -174,7 +175,8 @@ def make_run_evidence(
     eval files / eval-region files a human-approved patch on the stack edits) likewise.
     `timed_out` adds "timed_out": true (a resumable run) only when set. `resume_keys` (a
     segment of a resumed run, resume_segment_keys) adds resumed_from / resume / segments /
-    run_total.
+    run_total. `log_capture` (log_capture_content: bytes rotated away / redraws collapsed)
+    adds that key only when given.
 
     Raises ValueError if spec_faithful=True while assumptions were used.
     """
@@ -208,6 +210,8 @@ def make_run_evidence(
         content["eval_code_patched"] = sorted(eval_code_patched)
     if timed_out:
         content["timed_out"] = True
+    if log_capture:
+        content["log_capture"] = dict(log_capture)
     content.update(_resume_content(resume_keys))
     return make_evidence(
         kind="run_result",
@@ -222,6 +226,18 @@ def make_run_evidence(
 
 RUN_ABORTED = "aborted"
 RESUME_KEYS = ("resumed_from", "resume", "segments", "run_total")
+Interruption = Literal["signal", "stalled", "lost"]
+INTERRUPTIONS: tuple[Interruption, ...] = ("signal", "stalled", "lost")
+# abort_reason prefixes of interrupted segments recorded before the "interruption" key existed
+_LEGACY_INTERRUPT_REASONS = ("KeyboardInterrupt", "Terminated", "killed: no run_result")
+
+
+def log_capture_content(dropped_bytes: int, redraw_bytes: int) -> dict[str, int] | None:
+    """The run_result "log_capture" value: bytes of tail output rotated away (not on disk)
+    and bytes of carriage-return redraws collapsed; None when both are 0."""
+    if dropped_bytes <= 0 and redraw_bytes <= 0:
+        return None
+    return {"dropped_bytes": int(dropped_bytes), "redraw_bytes": int(redraw_bytes)}
 
 
 def _resume_content(keys: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -241,6 +257,27 @@ def is_resumed_segment(content: Mapping[str, Any]) -> bool:
     return bool(content.get("resumed_from"))
 
 
+def is_interrupted_segment(content: Mapping[str, Any]) -> bool:
+    """An aborted run_result of a segment stopped from outside the run: Ctrl-C / SIGTERM
+    (signal), the stall watchdog (stalled) or a CLI that died with it (lost). Older records
+    without the "interruption" key are recognised by their abort_reason."""
+    if content.get("status") != RUN_ABORTED:
+        return False
+    if content.get("interruption") in INTERRUPTIONS:
+        return True
+    return str(content.get("abort_reason") or "").startswith(_LEGACY_INTERRUPT_REASONS)
+
+
+def attempt_keys(records: Iterable[Evidence]) -> set[str]:
+    """The runs that used a trial (breaker, ledger attempts, eval report): the run_id (else the
+    evidence id) of every run_result that is not an interrupted segment. A run counts once
+    however many segments it has (a resumed segment continues the same attempt); a run whose
+    every segment was interrupted (signal / stalled / lost) uses no trial until one of its
+    segments, or the run that restarts it, ends on its own. Its GPU hours always count."""
+    return {str(ev.content.get("run_id") or ev.evidence_id) for ev in records
+            if ev.kind == "run_result" and not is_interrupted_segment(ev.content)}  # fmt: skip
+
+
 def make_aborted_run_evidence(
     *,
     claim_id: str,
@@ -254,11 +291,15 @@ def make_aborted_run_evidence(
     source: str,
     links: tuple[str, ...] = (),
     resume_keys: Mapping[str, Any] | None = None,
+    interruption: Interruption | None = None,
+    log_capture: Mapping[str, Any] | None = None,
 ) -> Evidence:
     """run_result evidence for a full run that was interrupted (Ctrl-C, an exception) before
     it produced a result: status "aborted", exit_code None, no metrics; never completed. The
     GPU time used so far is recorded so it counts toward the paper GPU-hour cap.
-    resume_keys: as make_run_evidence (an aborted segment of a resumed run)."""
+    resume_keys: as make_run_evidence (an aborted segment of a resumed run). interruption
+    (signal | stalled | lost; key left out when None): stopped from outside the run, so it
+    uses no trial by itself (attempt_keys). log_capture: as make_run_evidence."""
     if spec_faithful and assumption_evidence_ids:
         raise ValueError("spec_faithful=True is incompatible with assumption_evidence_ids")
     duration = max(0.0, duration_s)
@@ -280,6 +321,8 @@ def make_aborted_run_evidence(
             "spec_faithful": spec_faithful,
             "assumptions_used": bool(assumption_evidence_ids),
             "diverged": False,
+            **({"interruption": interruption} if interruption is not None else {}),
+            **({"log_capture": dict(log_capture)} if log_capture else {}),
             **_resume_content(resume_keys),
         },
         confidence="observed",
@@ -376,6 +419,9 @@ class _RunView(BaseModel):
     shared_files_patched: tuple[str, ...] = ()  # rules/frozen.py: caps the claim at inferred
     eval_code_patched: tuple[str, ...] = ()  # an approved eval-code patch: the same cap
     resumed_from: str | None = None  # a later segment of a resumed run: at most inferred
+    status: str | None = None  # "aborted" for an aborted run
+    interruption: str | None = None  # signal | stalled | lost (aborted from outside)
+    abort_reason: str | None = None
 
 
 class _Run(_Frozen):
@@ -393,6 +439,10 @@ class _Run(_Frozen):
     @property
     def resumed(self) -> bool:
         return self.view.resumed_from is not None
+
+    @property
+    def interrupted(self) -> bool:
+        return is_interrupted_segment(self.view.model_dump())
 
 
 def integrity_failed_runs(records: Sequence[Evidence]) -> frozenset[str]:
@@ -619,7 +669,9 @@ def compute_ledger(
 
     Resumed runs (is_resumed_segment): a later segment's run_result is scored but is not a
     new attempt; a claim verified by one is at most inferred (the run restarted from a
-    checkpoint, evaluate: protocol reasons).
+    checkpoint, evaluate: protocol reasons). An interrupted segment (is_interrupted_segment:
+    Ctrl-C / SIGTERM, the stall watchdog, a lost CLI) uses no trial by itself: a run counts
+    once, when one of its segments ends on its own (attempt_keys).
 
     Tolerance: the claim's pre-registered tolerance evidence; `tolerance` (the config) is only
     the fallback for a claim without one. The entry records which was used. A pre-registered
@@ -672,7 +724,7 @@ def compute_ledger(
             return ((r.faithful or r.evidence_id in confirmed_runs) and not r.shared_patched
                     and not r.resumed)  # fmt: skip
 
-        attempts = [r for r in runs if not r.resumed]
+        attempts = {r.view.run_id or r.evidence_id for r in runs if not r.interrupted}
 
         best = min(completed, key=lambda c: (c[1], c[0].evidence_id), default=None)
         passing = [c for c in completed if c[2]]

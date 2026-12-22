@@ -9,6 +9,7 @@ sandbox (python:3.10-slim test image, CPU):
 from __future__ import annotations
 
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -42,7 +43,8 @@ from reproducer.graph.nodes.execute import (
     run_timeout_s,
     spent_gpu_hours,
 )
-from reproducer.providers.docker_runner import RunResult, build_image, run_container
+from reproducer.providers.docker_runner import RunResult, _start, build_image, run_container
+from reproducer.providers.run_log import RunLog
 from reproducer.providers.store import RunStore, resolve_ref
 from reproducer.rules.known_fixes import FixState
 
@@ -348,6 +350,55 @@ class FakeRunner:
         Path(log_path).write_text(self.log)
         return RunResult(exit_code=self.exit_code, timed_out=False, oom_killed=False,
                          duration_s=36.0, log_path=Path(log_path), name=name)  # fmt: skip
+
+
+# ~30 MiB of output, mostly "\r" progress-bar redraws; the last metric line is test_acc 0.777
+BIG_OUTPUT = r"""
+import sys
+w = sys.stdout.buffer.write
+bar, total, e = b"#" * 88, 0, 0
+while total < 30 * 1024 * 1024:
+    for i in range(50):
+        c = b"\r %2d/50 [" % i + bar + b"]"
+        w(c)
+        total += len(c)
+    w(b"\nEpoch %d\ntest_acc: 0.5%02d\n" % (e, e % 100))
+    e += 1
+w(b"Epoch %d\ntest_acc: 0.777\n" % e)
+"""
+
+
+class BigOutputRunner:
+    """A local process stands in for the container: 30 MiB through the real RunLog with
+    small head / tail caps, as run_container would capture it."""
+
+    def __init__(self) -> None:
+        self.kw: dict[str, object] = {}
+
+    def __call__(self, image, cmd, *, workdir, log_path, name, **kw):  # type: ignore[no-untyped-def]
+        self.kw = kw
+        with RunLog(Path(log_path), 64 * 1024, 64 * 1024, collapse=bool(kw["collapse_cr"])) as log:
+            proc, reader = _start([sys.executable, "-c", BIG_OUTPUT], log)
+            code = proc.wait(timeout=120)
+            reader.join(timeout=30)
+        return RunResult(exit_code=code, timed_out=False, oom_killed=False, duration_s=36.0,
+                         log_path=Path(log_path), name=name, last_output_at=log.last_output_at,
+                         log_dropped_bytes=log.dropped_bytes,
+                         log_redraw_bytes=log.redraw_bytes)  # fmt: skip
+
+
+def test_execute_job_reads_the_final_metric_from_the_log_tail(tmp_path: Path) -> None:
+    store = RunStore(tmp_path / "out")
+    runner = BigOutputRunner()
+    rep = execute_job(_job(_repo(tmp_path)), tmp_path / "out", store, runner=runner,
+                      progress_every_s=0)  # fmt: skip
+    assert runner.kw["collapse_cr"] is True
+    log = rep.run_dir / "run.log"
+    assert log.stat().st_size < 200 * 1024  # head + marker + tail, not 30 MiB
+    assert rep.completed and rep.result.metrics["raw:test_acc"] == pytest.approx(0.777)
+    assert rep.result.metrics["test_error"] == pytest.approx(22.3)
+    cap = rep.evidence.content["log_capture"]
+    assert cap["dropped_bytes"] > 0 and cap["redraw_bytes"] > 25 * 1024 * 1024
 
 
 def test_copy_artifacts_skips_checkpoints_and_symlink_dirs(tmp_path: Path) -> None:

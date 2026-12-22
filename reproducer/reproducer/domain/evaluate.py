@@ -48,6 +48,7 @@ from reproducer.domain.ledger import (
     compute_ledger,
     integrity_failed_runs,
     is_default_tolerance,
+    is_interrupted_segment,
     paper_num_runs,
     protocol_faithful,
     stored_tolerance,
@@ -105,13 +106,14 @@ class ClaimEvaluation(_Frozen):
     status: ClaimStatus
     fidelity: Fidelity | None  # compute_ledger's: set only when verified
     run_fidelity: Fidelity | None  # the best run's (incl. protocol); None: no completed run
-    attempts: int  # run_result evidence for the claim (completed, failed or aborted)
+    attempts: int  # runs that used a trial (ledger.attempt_keys)
     completed_runs: int
     aborted_runs: int
     gpu_hours: float  # all run_results of the claim
     inferred_reasons: tuple[InferredReason, ...]
     info: tuple[InferredReason, ...] = ()  # informational; never affects fidelity
     status_reason: str = ""  # compute_ledger's: why open (tolerance_default, plan_failed, ...)
+    interrupted_runs: int = 0  # aborted from outside (signal / stalled / lost): not attempts
 
 
 # --- helpers ---------------------------------------------------------------------------------
@@ -569,6 +571,7 @@ def evaluate_claims(
             attempts=entry.attempts,
             completed_runs=len(completed),
             aborted_runs=sum(1 for ev in runs if is_aborted(ev.content)),
+            interrupted_runs=sum(1 for ev in runs if is_interrupted_segment(ev.content)),
             gpu_hours=round(gpu, 4),
             inferred_reasons=reasons,
             info=info,

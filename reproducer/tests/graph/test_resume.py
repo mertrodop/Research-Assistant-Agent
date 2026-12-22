@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import signal
+import time
 import types
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +23,7 @@ from reproducer.domain.ledger import tolerance_evidence
 from reproducer.domain.run_plan import parse_metric_line
 from reproducer.graph.nodes.critic import CriticState
 from reproducer.providers.docker_runner import RunResult
+from reproducer.providers.run_log import RunLog
 from reproducer.providers.store import RunStore
 from reproducer.rules.frozen import Mismatch
 from reproducer.rules.known_fixes import FixState
@@ -166,6 +168,12 @@ def _harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, train: str,
         "unload": lambda: None,
         "make_critic": lambda setup: None,
         "env": {},
+        "reap_container": lambda name: {
+            "name": name,
+            "state": "absent",
+            "finished_at": None,
+            "exit_code": None,
+        },
     }  # fmt: skip (default policy: estimates stay < 1 h)
     return Harness(out, store, deps)
 
@@ -325,10 +333,10 @@ def test_flag_but_no_checkpoint_file_restarts_fresh(
     assert second.workdir != work and "--resume" not in second.cmd
     [rst] = h.kinds("run_restarted")
     assert rst.content["reason"] == "no_checkpoint_found"
-    # a fresh run is a new attempt
+    # the interrupted run used no trial; the fresh run that replaced it uses one
     b = breaker_state(["c10"], h.store.load_evidence(), gpu_h_cap=10, token_budget=1,
                       tokens_used=0)  # fmt: skip
-    assert b.per_claim["c10"].trials == 2
+    assert b.per_claim["c10"].trials == 1 and b.gpu_h_spent == pytest.approx(0.51)
 
 
 def test_integrity_failure_on_kept_workdir_is_never_resumed(
@@ -401,6 +409,7 @@ def test_sigterm_during_run_records_interrupt_and_keeps_workdir(
     assert (intr.content["signal"], intr.content["last_epoch_seen"]) == ("SIGTERM", 2)
     [ab] = h.kinds("run_result")
     assert ab.content["status"] == "aborted" and "Terminated" in ab.content["abort_reason"]
+    assert ab.content["interruption"] == "signal"
 
 
 def test_killed_cli_without_run_result_is_recorded_then_resumed(
@@ -420,6 +429,147 @@ def test_killed_cli_without_run_result_is_recorded_then_resumed(
     [run] = h.reproduce(second)
     assert second.cmd[-2:] == ["--resume", "checkpoint/checkpoint.pth.tar"]
     killed = [e for e in h.kinds("run_result") if e.content.get("status") == "aborted"]
-    assert len(killed) == 1 and "killed" in killed[0].content["abort_reason"]
+    assert len(killed) == 1 and killed[0].content["abort_reason"].startswith("lost:")
+    assert killed[0].content["interruption"] == "lost"
+    [lost] = h.kinds("run_lost")
+    assert lost.content["last_epoch_seen"] == 3 and lost.evidence_id in killed[0].links
     assert run.report is not None
     assert run.report.evidence.content["resumed_from"] == killed[0].evidence_id
+
+
+class Stalling:
+    """A segment the stall watchdog stopped: no output for 10 min, GPU idle."""
+
+    def __init__(self) -> None:
+        self.kw: dict[str, Any] = {}
+        self.workdir: Path | None = None
+
+    def __call__(self, image, cmd, *, workdir, log_path, name, **kw):  # type: ignore[no-untyped-def]
+        self.kw, self.workdir = kw, Path(workdir)
+        (self.workdir / "checkpoint").mkdir(parents=True, exist_ok=True)
+        (self.workdir / "checkpoint" / "checkpoint.pth.tar").write_text("w")
+        Path(log_path).write_text(RE_LOG1)
+        return RunResult(exit_code=137, timed_out=False, oom_killed=False, duration_s=1800.0,
+                         log_path=Path(log_path), name=name, stalled=True,
+                         stall={"idle_s": 600.0, "gpu_checked": True, "gpu_max_util": 0.0},
+                         last_output_at=1234.5)  # fmt: skip
+
+
+def _trials(h: Harness) -> int:
+    b = breaker_state(["c10"], h.store.load_evidence(), gpu_h_cap=10, token_budget=1,
+                      tokens_used=0)  # fmt: skip
+    return b.per_claim["c10"].trials
+
+
+def test_stalled_run_is_stopped_recorded_kept_and_resumed_without_a_new_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = _harness(tmp_path, monkeypatch, RE_TRAIN, RE_SPEC, "python train.py --epochs 3")
+    first = Stalling()
+    [run] = h.reproduce(first)  # no exception: a stall is recorded, not raised
+    assert first.kw["stall_s"] == 600.0 and first.kw["collapse_cr"] is True  # defaults
+    assert run.status == "ran" and run.report is not None and not run.report.completed
+    ab = run.report.evidence
+    assert ab.content["status"] == "aborted" and ab.content["interruption"] == "stalled"
+    assert ab.content["abort_reason"] == "stalled: no output for 10.0 min (GPU max 0%)"
+    assert ab.content["gpu_hours"] == 0.5  # its GPU time counts
+    [st] = h.kinds("run_stalled")
+    c = st.content
+    assert (c["run_id"], c["last_epoch_seen"], c["idle_minutes"]) == (ab.content["run_id"], 3, 10.0)
+    assert (c["gpu_checked"], c["gpu_max_util"], c["workdir_kept"]) == (True, 0.0, True)
+    assert ab.evidence_id in st.links
+    assert first.workdir is not None and first.workdir.is_dir()  # kept for the resume
+    assert _trials(h) == 0  # an interrupted segment is not an attempt
+
+    second = Finishing()
+    [run2] = h.reproduce(second)
+    assert second.workdir == first.workdir
+    assert second.cmd[-2:] == ["--resume", "checkpoint/checkpoint.pth.tar"]
+    assert run2.report is not None and run2.report.completed
+    assert run2.report.evidence.content["resumed_from"] == ab.evidence_id
+    assert _trials(h) == 1  # the run counts once
+
+
+def test_stall_watchdog_can_be_turned_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    h = _harness(tmp_path, monkeypatch, RE_TRAIN, RE_SPEC, "python train.py --epochs 3")
+    h.deps["env"] = {"REPRODUCER_STALL_MINUTES": "0"}
+    runner = Finishing()
+    seen: dict[str, Any] = {}
+
+    def spy(image, cmd, **kw):  # type: ignore[no-untyped-def]
+        seen.update(kw)
+        return runner(image, cmd, **kw)
+
+    h.reproduce(spy)
+    assert seen["stall_s"] is None
+    assert ex.stall_from_env({"REPRODUCER_STALL_MINUTES": "2.5",
+                              "REPRODUCER_STALL_GPU_UTIL": "10"}) == (150.0, 10.0)  # fmt: skip
+    with pytest.raises(ValueError, match="REPRODUCER_STALL_MINUTES"):
+        ex.stall_from_env({"REPRODUCER_STALL_MINUTES": "soon"})
+
+
+class HardKilled(Interrupted):
+    """The CLI dies with the run (SIGKILL, reboot): the log writer is never closed, so the
+    head + rolling tail + heartbeat stay as they were; nothing is recorded."""
+
+    def __call__(self, image, cmd, *, workdir, log_path, name, **kw):  # type: ignore[no-untyped-def]
+        self.workdir = Path(workdir)
+        (self.workdir / "checkpoint").mkdir(parents=True, exist_ok=True)
+        (self.workdir / "checkpoint" / "checkpoint.pth.tar").write_text("w")
+        later = time.time() + 1234.0  # the last output came 1234 s after the start
+        log = RunLog(Path(log_path), 32, 256, collapse=True, clock=lambda: later)
+        log.write(
+            b"Epoch: [1 | 3]\ntest_acc: 0.500\n" + b"\r 1/9" * 50 + b"\n"
+            b"Epoch: [2 | 3]\ntest_acc: 0.600\nEpoch: [3 | 3]\n"
+        )
+        self.log_obj = log  # never closed
+        raise KeyboardInterrupt
+
+
+def test_lost_run_is_recorded_from_its_heartbeat_and_is_not_a_new_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = _harness(tmp_path, monkeypatch, RE_TRAIN, RE_SPEC, "python train.py --epochs 3")
+    first = HardKilled({}, "")
+    _interrupt_first(h, first)
+    lines = (h.out / "evidence.jsonl").read_text().splitlines()
+    keep = [ln for ln in lines if '"run_result"' not in ln and '"run_interrupted"' not in ln]
+    (h.out / "evidence.jsonl").write_text("\n".join(keep) + "\n")  # no run_result, no interrupt
+    h.store = RunStore(h.out)
+    assert first.workdir is not None
+    run_id = first.workdir.parent.name
+    log = first.workdir.parent / "run.log"
+    assert log.stat().st_size == 32  # the head only: epoch 3 is in the tail chunk
+    reaped: list[str] = []
+    h.deps["reap_container"] = lambda name: (
+        reaped.append(name)
+        or {
+            "name": name,
+            "state": "exited",
+            "finished_at": "2026-12-13T14:59:52Z",
+            "exit_code": 137,
+        }
+    )
+
+    at_start: dict[str, Any] = {}
+    second = Finishing()
+
+    def runner(image, cmd, **kw):  # type: ignore[no-untyped-def]
+        at_start["trials"] = _trials(h)  # the lost segment is recorded before the resume
+        return second(image, cmd, **kw)
+
+    [run] = h.reproduce(runner)
+    assert reaped == [f"reproducer-{run_id}"]  # its leftover container was stopped first
+    [lost] = h.kinds("run_lost")
+    c = lost.content
+    assert (c["run_id"], c["segment"], c["last_epoch_seen"]) == (run_id, 1, 3)  # from the tail
+    assert c["last_output_source"] == "heartbeat"
+    assert c["duration_s"] == pytest.approx(1234.0, abs=5)  # heartbeat, not the file mtime
+    assert c["container"]["state"] == "exited" and c["workdir_kept"] is True
+    [ab] = [e for e in h.kinds("run_result") if e.content.get("status") == "aborted"]
+    assert ab.content["interruption"] == "lost" and lost.evidence_id in ab.links
+    assert ab.content["duration"] == pytest.approx(1234.0, abs=5)
+    assert at_start["trials"] == 0  # the lost segment is not an attempt
+    assert second.cmd[-2:] == ["--resume", "checkpoint/checkpoint.pth.tar"]
+    assert run.report is not None and run.report.evidence.content["resumed_from"] == ab.evidence_id
+    assert _trials(h) == 1

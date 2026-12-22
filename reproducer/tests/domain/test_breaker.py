@@ -19,11 +19,12 @@ def _run(cid: str, n: int, exit_code: int = 0, gpu_h: float = 1.0) -> Evidence:
     return make_run_evidence(res, spec_faithful=True, assumption_evidence_ids=(), source="s")
 
 
-def _aborted(cid: str, n: int) -> Evidence:
+def _aborted(cid: str, n: int, reason: str = "RuntimeError: boom",
+             interruption: str | None = None) -> Evidence:  # fmt: skip
     return make_aborted_run_evidence(
         claim_id=cid, run_id=f"abort-{cid}-{n}", log_ref="x", config_digest="d" * 64,
-        duration_s=1800, reason="KeyboardInterrupt", spec_faithful=True,
-        assumption_evidence_ids=(), source="s",
+        duration_s=1800, reason=reason, spec_faithful=True,
+        assumption_evidence_ids=(), source="s", interruption=interruption,  # type: ignore[arg-type]
     )  # fmt: skip
 
 
@@ -51,6 +52,19 @@ def test_aborted_counts_only_after_container_start() -> None:
     assert c.trials == 2 and c.aborted == 1 and c.remaining == 1  # setup_failed: no trial
     assert b.global_used == 2 and b.gpu_h_spent == 1.5  # aborted GPU time counts
     assert b.per_claim["c100"].trials == 0
+
+
+def test_interrupted_segments_are_not_trials_but_their_gpu_time_counts() -> None:
+    evs = [_aborted("c10", 1, "KeyboardInterrupt", "signal"),
+           _aborted("c10", 2, "stalled: no output for 10.0 min", "stalled"),
+           _aborted("c10", 3, "lost: no run_result was written", "lost"),
+           # older records without the interruption key, recognised by their abort_reason
+           _aborted("c10", 4, "KeyboardInterrupt"), _aborted("c10", 5, "Terminated: SIGTERM"),
+           _aborted("c10", 6, "killed: no run_result was written (duration from the log)"),
+           _aborted("c10", 7)]  # fmt: skip
+    b = _state(evs)
+    assert b.per_claim["c10"].trials == 1  # only the RuntimeError abort uses a trial
+    assert b.gpu_h_spent == 3.5  # every segment's GPU time counts toward the cap
 
 
 def test_crashed_runs_count_as_trials() -> None:

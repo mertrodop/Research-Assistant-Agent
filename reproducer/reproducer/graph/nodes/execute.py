@@ -61,6 +61,15 @@ Per current plan (orchestrator.load_current_plans; mapping order):
   4b. run_curve: for a run that exited 0, its curve summary (per-epoch CSV artifact, else the
      metric lines of the log) as run_curve evidence (graph/nodes/diagnose.py); for a crashed
      or diverged run with points, a partial one (content partial: true).
+  4c. log + stall watchdog (docker_runner.run_container, providers/run_log.py): the full
+     run's log keeps only the final state of "\r"-redrawn lines and a rolling tail on disk
+     (head + tail; bytes rotated away / collapsed -> run_result log_capture); a heartbeat
+     records the last output. No output for REPRODUCER_STALL_MINUTES (default 10; 0 = off)
+     while the GPU stays at or below REPRODUCER_STALL_GPU_UTIL % (default 5; nvidia-smi, a
+     failed query means output only) -> the container is stopped, an aborted run_result
+     (interruption "stalled") and run_stalled {run_id, last epoch seen, idle_minutes} are
+     written, the working copy is kept and the next invocation resumes it. Interrupted
+     segments (signal / stalled / lost) use no trial by themselves (ledger.attempt_keys).
   5. abort: if the full run is interrupted (Ctrl-C, SIGTERM to the CLI, an exception) before
      its run_result is written, then in a finally block, and the interruption is re-raised
      afterwards (Ctrl-C / SIGTERM also record run_interrupted {run_id, last epoch seen}; the
@@ -109,7 +118,11 @@ from reproducer.domain.approval import (
 from reproducer.domain.contracts import ArgOption, ExperimentResult, find_option
 from reproducer.domain.env_rules import env_plan_to_evidence
 from reproducer.domain.evidence import Evidence, make_evidence
-from reproducer.domain.ledger import make_aborted_run_evidence, make_run_evidence
+from reproducer.domain.ledger import (
+    log_capture_content,
+    make_aborted_run_evidence,
+    make_run_evidence,
+)
 from reproducer.domain.metric_format import metric_decimals
 from reproducer.domain.resume_scan import last_epoch_seen
 from reproducer.domain.run_outputs import declared_output_dirs
@@ -137,12 +150,13 @@ from reproducer.graph.nodes.resume import (
     Resume,
     decide_resume,
     latest_incomplete_run,
-    record_orphan_segment,
+    record_lost_segment,
     record_resume_support,
     remaining_epochs,
     run_interrupted_evidence,
     run_restarted_evidence,
     run_resumed_evidence,
+    run_stalled_evidence,
     write_meta,
 )
 from reproducer.graph.nodes.smoke import (
@@ -154,7 +168,14 @@ from reproducer.graph.nodes.smoke import (
     smoke_loop,
 )
 from reproducer.graph.routing import MAX_KNOWN_FIXES
-from reproducer.providers.docker_runner import RunResult, new_run_dir, prepare_workdir
+from reproducer.providers.docker_runner import (
+    STALL_GPU_MAX_PCT,
+    RunResult,
+    new_run_dir,
+    prepare_workdir,
+    reap_container,
+)
+from reproducer.providers.run_log import read_log
 from reproducer.providers.store import RunStore, make_ref
 from reproducer.rules.frozen import FrozenManifest, shared_touched
 from reproducer.rules.known_fixes import FixState, smoke_input_digest
@@ -166,6 +187,9 @@ DEFAULT_PAPER_CAP_H = 10.0
 TIMEOUT_FACTOR = 1.5
 TIMEOUT_SLACK_S = 600.0
 PROGRESS_EVERY_S = 30.0
+STALL_MINUTES_ENV = "REPRODUCER_STALL_MINUTES"
+STALL_GPU_ENV = "REPRODUCER_STALL_GPU_UTIL"
+DEFAULT_STALL_MINUTES = 10.0
 CHECKPOINT_PATTERNS = ("*.pt", "*.pth", "*.pth.tar", "*.ckpt")
 MAX_ARTIFACT_BYTES = 50 * 1024 * 1024  # larger files are listed, not copied
 
@@ -182,6 +206,26 @@ class EvalIntegrityError(RunSetupError):
 
 
 Runner = Callable[..., RunResult]
+
+
+def stall_from_env(env: Mapping[str, str]) -> tuple[float | None, float]:
+    """(stall_s or None when off, GPU utilization % at or below which the GPU counts as idle):
+    REPRODUCER_STALL_MINUTES (default 10; 0 = off), REPRODUCER_STALL_GPU_UTIL (default 5)."""
+
+    def num(name: str, default: float) -> float:
+        raw = env.get(name, "").strip()
+        if not raw:
+            return default
+        try:
+            v = float(raw)
+        except ValueError:
+            raise ValueError(f"{name} must be a number, got {raw!r}") from None
+        if not math.isfinite(v) or v < 0:
+            raise ValueError(f"{name} must be >= 0, got {raw!r}")
+        return v
+
+    minutes = num(STALL_MINUTES_ENV, DEFAULT_STALL_MINUTES)
+    return (minutes * 60.0 if minutes > 0 else None), num(STALL_GPU_ENV, STALL_GPU_MAX_PCT)
 
 
 # --- estimate + caps (pure) ------------------------------------------------------------------
@@ -580,11 +624,7 @@ class _Progress:
 
     def _poll(self) -> None:
         try:
-            with open(self.log_path, "rb") as f:
-                f.seek(0, os.SEEK_END)
-                size = f.tell()
-                f.seek(0)
-                text = f.read(size).decode("utf-8", errors="replace")
+            text = read_log(self.log_path)  # head + the rolling tail on disk
         except OSError:
             return
         line = progress_line(text, self.pattern, self.epochs)
@@ -640,6 +680,8 @@ class RunJob:
     approved_eval_diffs: tuple[str, ...] = ()
     eval_code_patched: tuple[str, ...] = ()  # the eval files those approved patches edit
     resume: Resume | None = None  # continue this interrupted run (argv has the resume flag)
+    stall_s: float | None = None  # stall watchdog: no output this long + GPU idle (None: off)
+    stall_gpu_max: float = STALL_GPU_MAX_PCT
 
 
 @dataclass(frozen=True)
@@ -787,9 +829,12 @@ def execute_job(
                     mem=job.mem,
                     log_path=log_path,
                     name=name,
+                    collapse_cr=True,
+                    stall_s=job.stall_s,
+                    stall_gpu_max=job.stall_gpu_max,
                     **({"tty": True} if job.tty else {}),
                 )
-            keep_work = res.timed_out  # resumable
+            keep_work = res.timed_out or res.stalled  # resumable
             artifacts = copy_artifacts(
                 work, run_dir / "artifacts", (*job.prep_dirs, *job.output_dirs),
                 no_checkpoints=no_checkpoints, not_copied=not_copied,
@@ -812,22 +857,30 @@ def execute_job(
             config_digest=job.run_digest,
             duration_s=res.duration_s,
         )
-        ev = make_run_evidence(
-            result,
-            spec_faithful=job.spec_faithful,
-            assumption_evidence_ids=job.assumption_evidence_ids,
-            source=job.source,
-            links=(*((resumed_id,) if resumed_id else ()), *job.links),
-            artifacts=[make_ref(out, run_dir / "artifacts" / a) for a in artifacts],
-            artifacts_not_copied=not_copied,
-            shared_files_patched=job.shared_files_patched,
-            eval_code_patched=job.eval_code_patched,
-            timed_out=res.timed_out,
-            resume_keys=resume_keys(job, resumed_id, res.duration_s),
-        )
-        store.append_evidence(ev)
-        written = True
-        _record_curve(job, out, store, ev, progress)
+        capture = log_capture_content(res.log_dropped_bytes, res.log_redraw_bytes)
+        if res.stalled:
+            ev = _record_stalled(job, out, store, run_dir, log_path, segment, res, text,
+                                 resume_keys(job, resumed_id, res.duration_s), capture,
+                                 progress)  # fmt: skip
+            written = True
+        else:
+            ev = make_run_evidence(
+                result,
+                spec_faithful=job.spec_faithful,
+                assumption_evidence_ids=job.assumption_evidence_ids,
+                source=job.source,
+                links=(*((resumed_id,) if resumed_id else ()), *job.links),
+                artifacts=[make_ref(out, run_dir / "artifacts" / a) for a in artifacts],
+                artifacts_not_copied=not_copied,
+                shared_files_patched=job.shared_files_patched,
+                eval_code_patched=job.eval_code_patched,
+                timed_out=res.timed_out,
+                resume_keys=resume_keys(job, resumed_id, res.duration_s),
+                log_capture=capture,
+            )
+            store.append_evidence(ev)
+            written = True
+            _record_curve(job, out, store, ev, progress)
     except BaseException as e:
         error = e
         raise
@@ -848,14 +901,51 @@ def execute_job(
 
 
 def _segments_text(rs: Resume | None, log_path: Path) -> str:
-    """The run's log: the earlier segments' logs (a resumed run), then this one."""
+    """The run's log: the earlier segments' logs (a resumed run), then this one; each as head
+    + rolling tail (run_log.read_log), so a killed segment's last lines are read too."""
     parts = []
     for p in (*(rs.prior_logs if rs else ()), log_path):
         try:
-            parts.append(p.read_text(errors="replace"))
+            parts.append(read_log(p))
         except OSError:
             continue
     return "".join(parts)
+
+
+def _record_stalled(
+    job: RunJob, out: Path, store: RunStore, run_dir: Path, log_path: Path, segment: int,
+    res: RunResult, text: str, keys: Mapping[str, Any] | None,
+    capture: Mapping[str, Any] | None, progress: Callable[[str], None],
+) -> Evidence:  # fmt: skip
+    """The stall watchdog stopped the segment: an aborted run_result (interruption "stalled",
+    not an attempt; its GPU time counts), then run_stalled linking it."""
+    info = dict(res.stall or {})
+    idle = float(info.get("idle_s") or 0.0)
+    epoch = last_epoch_seen(text)
+    gpu = (f"GPU max {info['gpu_max_util']:g}%" if info.get("gpu_checked")
+           else "GPU not checked: output only")  # fmt: skip
+    ev = make_aborted_run_evidence(
+        claim_id=job.claim_id, run_id=run_dir.name, log_ref=make_ref(out, log_path),
+        config_digest=job.run_digest, duration_s=res.duration_s,
+        reason=f"stalled: no output for {idle / 60:.1f} min ({gpu})",
+        spec_faithful=job.spec_faithful, assumption_evidence_ids=job.assumption_evidence_ids,
+        source=job.source, links=job.links, resume_keys=keys, interruption="stalled",
+        log_capture=capture,
+    )  # fmt: skip
+    store.append_evidence(ev)
+    st = run_stalled_evidence(
+        claim_id=job.claim_id, run_id=run_dir.name, segment=segment, last_epoch=epoch,
+        idle_s=idle, gpu_checked=bool(info.get("gpu_checked")),
+        gpu_max_util=info.get("gpu_max_util"), last_output_at=res.last_output_at,
+        workdir_kept=(run_dir / "work").is_dir(), log_ref=make_ref(out, log_path),
+        digest=job.run_digest, source=job.source, links=(ev.evidence_id, *job.links),
+    )  # fmt: skip
+    store.append_evidence(st)
+    progress(f"[{job.claim_id}] stalled: no output for {idle / 60:.1f} min ({gpu}) at epoch "
+             f"{epoch if epoch is not None else '?'}; container stopped, working copy kept in "
+             f"{run_dir}; recorded run_stalled {st.evidence_id[:12]} (resumed next "
+             "invocation, not an attempt)")  # fmt: skip
+    return ev
 
 
 def _record_interrupted(
@@ -997,6 +1087,7 @@ def _record_aborted(
             source=job.source,
             links=job.links,
             resume_keys=keys,
+            interruption="signal" if isinstance(error, KeyboardInterrupt) else None,
         )
         store.append_evidence(ev)
         progress(f"[{job.claim_id}] aborted ({reason}); recorded run_result "
@@ -1162,6 +1253,7 @@ def run_claims(
     spec = current.target.argparse_spec
     env: Mapping[str, str] = deps.get("env", os.environ)
     caps_from_env(env, 0.0)  # fail on a bad cap before any run
+    stall_s, stall_gpu = stall_from_env(env)  # and on a bad stall setting
     policy = policy_from_env(env)  # and on a bad approval policy
     deps["unload"]()
     out_runs: list[ClaimRun] = []
@@ -1249,10 +1341,21 @@ def run_claims(
         run_argv = argv
         latest = latest_incomplete_run(out, evidence, cid, digest)
         if latest is not None:
-            if latest.orphan:  # killed with the CLI: record the segment's GPU time first
-                latest = record_orphan_segment(out, store, latest, claim_id=cid, digest=digest,
-                                               source=setup.source,
-                                               links=(p.evidence.evidence_id,))  # fmt: skip
+            if latest.orphan:  # lost with the CLI: stop its container, record its GPU time
+                latest = record_lost_segment(
+                    out,
+                    store,
+                    latest,
+                    claim_id=cid,
+                    digest=digest,
+                    source=setup.source,
+                    links=(p.evidence.evidence_id,),
+                    reap=deps.get("reap_container", reap_container),
+                )
+                lost = latest.records[-1]
+                log(f"  lost run:     {latest.run_id} had no run_result (the CLI died with it); "
+                    f"recorded run_lost + aborted run_result {lost.evidence_id[:12]} "
+                    f"({lost.content.get('duration')} s, not an attempt)")  # fmt: skip
             evidence = store.load_evidence()
             got, run_argv = decide_resume(latest, evidence, support, support_ev, argv)
             resume, restart = (got, None) if isinstance(got, Resume) else (None, got)
@@ -1408,6 +1511,8 @@ def run_claims(
             approved_eval_diffs=eval_diffs,
             eval_code_patched=eval_files,
             resume=resume,
+            stall_s=stall_s,
+            stall_gpu_max=stall_gpu,
         )
         if restart is not None:
             r_ev = run_restarted_evidence(

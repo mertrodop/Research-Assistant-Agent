@@ -1872,8 +1872,9 @@ def print_evaluation(e: ClaimEvaluation, decimals: int, skip: str | None = None)
     print(f"  status:       {e.status}" + (f" ({e.status_reason})" if e.status_reason else ""))
     fid = e.fidelity or f"- (best run: {e.run_fidelity or '-'})"
     print(f"  fidelity:     {fid}")
+    intr = f", {e.interrupted_runs} interrupted: not attempts" if e.interrupted_runs else ""
     print(f"  runs:         {e.completed_runs} completed / {e.attempts} attempt(s) "
-          f"({e.aborted_runs} aborted), {e.gpu_hours:.3f} GPU h")  # fmt: skip
+          f"({e.aborted_runs} aborted{intr}), {e.gpu_hours:.3f} GPU h")  # fmt: skip
     if skip:
         print(f"  skipped:      {skip}")
     if e.inferred_reasons:

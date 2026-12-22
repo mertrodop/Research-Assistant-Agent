@@ -18,7 +18,14 @@ Safety (every container started here):
     per run and applies patches there;
   - on timeout the container is killed; it is always removed at the end (docker rm -f);
   - a build timeout kills the docker CLI, which cancels the BuildKit build (see build_image).
-Logs are streamed to a file and capped (head + tail kept).
+Logs are streamed to a file and capped (head + tail kept). Container runs (run_container) use
+providers/run_log.RunLog: head + a rolling tail kept ON DISK while the run goes (metric lines
+at the end survive a kill), an optional carriage-return redraw collapse, and a heartbeat file
+with the time of the last output. Build / download logs keep CappedLog.
+Stall watchdog (run_container stall_s): no container output for stall_s seconds AND the GPU
+near idle over that window (nvidia-smi utilization <= stall_gpu_max %, sampled every
+gpu_sample_s; a failed query means output only) -> the container is killed and RunResult
+stalled=True (the caller treats it as an interrupted, resumable segment).
 Pseudo-TTY (tty=True, the known fix no_tty decided in rules/known_fixes.py): `-t` plus
 TERM / COLUMNS / LINES (TTY_ENV), for repo code that asks the terminal its size (`stty size`,
 os.get_terminal_size). The pty turns "\n" into "\r\n": the log gets "\n" back (a lone "\r",
@@ -37,13 +44,14 @@ import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
 
 from reproducer.domain.data_plan import CONTAINER_HOME
 from reproducer.domain.env_rules import EnvPlan, render_dockerfile
+from reproducer.providers.run_log import RunLog, log_caps_from_env
 from reproducer.rules.frozen import patch_paths
 
 DEFAULT_LOG_CAP_BYTES = 20 * 1024 * 1024
@@ -53,6 +61,10 @@ TMPFS_SIZE = "2g"
 SHM_SIZE = "2g"  # PyTorch DataLoader workers share tensors via /dev/shm (64 MB default)
 DOCKER_CMD_TIMEOUT_S = 60.0
 TTY_ENV = (("TERM", "xterm"), ("COLUMNS", "80"), ("LINES", "24"))  # with -t (known fix no_tty)
+STALL_GPU_MAX_PCT = 5.0  # "near zero" GPU utilization for the stall watchdog
+STALL_POLL_S = 5.0  # how often a watched run is checked
+GPU_SAMPLE_S = 30.0  # how often nvidia-smi is queried during a watched run
+NVIDIA_SMI_TIMEOUT_S = 10.0
 
 _PAPER_RE = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)*$")
 _NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
@@ -84,6 +96,11 @@ class RunResult:
     duration_s: float
     log_path: Path
     name: str
+    stalled: bool = False  # killed by the stall watchdog (no output + GPU idle)
+    stall: Mapping[str, Any] | None = None  # {idle_s, gpu_checked, gpu_max_util}
+    last_output_at: float | None = None  # wall time of the last container output
+    log_dropped_bytes: int = 0  # tail output rotated away (not on disk)
+    log_redraw_bytes: int = 0  # carriage-return redraw states collapsed
 
 
 # --- pure helpers ----------------------------------------------------------------------------
@@ -304,16 +321,14 @@ class CrlfToLf:
         return out
 
 
-def _stream(
+def _start(
     args: Sequence[str],
-    log: CappedLog,
-    timeout_s: float,
+    log: CappedLog | RunLog,
     stdin_data: bytes | None = None,
     crlf: bool = False,
-) -> tuple[int | None, bool, subprocess.Popen[bytes], threading.Thread]:
-    """Run args, stream stdout+stderr into log. Returns (returncode, timed_out, proc, reader);
-    on timeout the process is still running: the caller stops it, then joins reader.
-    crlf: the output comes from a pty ("\r\n" is written as "\n")."""
+) -> tuple[subprocess.Popen[bytes], threading.Thread]:
+    """Start args and a reader thread streaming stdout+stderr into log. crlf: the output comes
+    from a pty ("\r\n" is written as "\n")."""
     proc = subprocess.Popen(
         list(args),
         stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
@@ -338,14 +353,119 @@ def _stream(
             proc.stdin.write(stdin_data)
         finally:
             proc.stdin.close()
-    try:
-        rc: int | None = proc.wait(timeout=timeout_s)
-        timed_out = False
-    except subprocess.TimeoutExpired:
-        rc, timed_out = None, True
+    return proc, reader
+
+
+def _wait(
+    proc: subprocess.Popen[bytes],
+    timeout_s: float,
+    watch: Callable[[], bool] | None = None,
+    poll_s: float = STALL_POLL_S,
+    mono: Callable[[], float] = time.monotonic,
+) -> tuple[int | None, bool, bool]:
+    """(returncode, timed_out, stalled). Without watch: one wait. With watch: wait in poll_s
+    steps; watch() True -> stalled. On timeout / stall the process is still running."""
+    if watch is None:
+        try:
+            return proc.wait(timeout=timeout_s), False, False
+        except subprocess.TimeoutExpired:
+            return None, True, False
+    deadline = mono() + timeout_s
+    while True:
+        left = deadline - mono()
+        if left <= 0:
+            return None, True, False
+        try:
+            return proc.wait(timeout=min(poll_s, left)), False, False
+        except subprocess.TimeoutExpired:
+            pass
+        if watch():
+            return None, False, True
+
+
+def _stream(
+    args: Sequence[str],
+    log: CappedLog | RunLog,
+    timeout_s: float,
+    stdin_data: bytes | None = None,
+    crlf: bool = False,
+) -> tuple[int | None, bool, subprocess.Popen[bytes], threading.Thread]:
+    """Run args, stream stdout+stderr into log. Returns (returncode, timed_out, proc, reader);
+    on timeout the process is still running: the caller stops it, then joins reader.
+    crlf: the output comes from a pty ("\r\n" is written as "\n")."""
+    proc, reader = _start(args, log, stdin_data, crlf)
+    rc, timed_out, _ = _wait(proc, timeout_s)
     if not timed_out:
         reader.join()
     return rc, timed_out, proc, reader
+
+
+# --- stall watchdog --------------------------------------------------------------------------
+
+
+def query_gpu_utilization(timeout_s: float = NVIDIA_SMI_TIMEOUT_S) -> float | None:
+    """Highest GPU utilization (%) over the host's GPUs (nvidia-smi); None if it cannot be
+    read (no nvidia-smi, no GPU, a timeout, unparsable output)."""
+    try:
+        r = subprocess.run(
+            ["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=timeout_s, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    try:
+        vals = [float(x) for x in r.stdout.split() if x.strip()]
+    except ValueError:
+        return None
+    return max(vals) if vals else None
+
+
+class StallWatch:
+    """Decides a stall: no output for stall_s AND the GPU near idle over that window. GPU
+    samples (gpu_util(); None = query failed) are taken every sample_s; any failed sample in
+    the window, or no sampler (CPU run), means output only."""
+
+    def __init__(
+        self,
+        stall_s: float,
+        last_output_mono: Callable[[], float],
+        gpu_util: Callable[[], float | None] | None,
+        *,
+        gpu_max: float = STALL_GPU_MAX_PCT,
+        sample_s: float = GPU_SAMPLE_S,
+        mono: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.stall_s, self.gpu_max, self.sample_s = stall_s, gpu_max, sample_s
+        self._last_output = last_output_mono
+        self._gpu = gpu_util
+        self._mono = mono
+        self._samples: deque[tuple[float, float | None]] = deque()
+        self._next_sample = mono()
+        self.info: dict[str, Any] = {}
+
+    def _sample(self, now: float) -> None:
+        if self._gpu is None or now < self._next_sample:
+            return
+        self._samples.append((now, self._gpu()))
+        self._next_sample = now + self.sample_s
+        while self._samples and self._samples[0][0] < now - self.stall_s - self.sample_s:
+            self._samples.popleft()
+
+    def __call__(self) -> bool:
+        now = self._mono()
+        self._sample(now)
+        idle = now - self._last_output()
+        if idle < self.stall_s:
+            return False
+        window = [u for t, u in self._samples if t >= now - self.stall_s]
+        checked = self._gpu is not None and bool(window) and all(u is not None for u in window)
+        gpu_max = max(u for u in window if u is not None) if checked else None
+        if checked and gpu_max is not None and gpu_max > self.gpu_max:
+            return False  # silent but computing (e.g. a long evaluation without output)
+        self.info = {"idle_s": round(idle, 1), "gpu_checked": checked, "gpu_max_util": gpu_max}
+        return True
 
 
 def build_image(dockerfile_text: str, tag: str, *, timeout_s: float, log_path: Path) -> BuildResult:
@@ -494,14 +614,29 @@ def run_container(
     log_path: Path,
     name: str,
     tty: bool = False,
+    collapse_cr: bool = False,
+    stall_s: float | None = None,
+    stall_gpu_max: float = STALL_GPU_MAX_PCT,
+    gpu_util: Callable[[], float | None] | None = None,
+    stall_poll_s: float = STALL_POLL_S,
+    gpu_sample_s: float = GPU_SAMPLE_S,
+    log_head_bytes: int | None = None,
+    log_tail_bytes: int | None = None,
 ) -> RunResult:
     """Run cmd in a locked-down container (run_args). On timeout: docker kill. OOM state is
     read with docker inspect before the container is removed; it is always removed.
-    tty: a pseudo-TTY (known fix no_tty; the log gets "\n" line ends back)."""
+    tty: a pseudo-TTY (known fix no_tty; the log gets "\n" line ends back).
+    Log: RunLog (head + rolling tail on disk, heartbeat); collapse_cr: keep only the final
+    state of "\r"-redrawn lines; sizes default to REPRODUCER_LOG_HEAD_MB / _TAIL_MB.
+    stall_s (None / <= 0: off): the stall watchdog (module docstring); gpu_util defaults to
+    nvidia-smi for a GPU run, none (output only) for a CPU run."""
     workdir, out_dir = Path(workdir).resolve(), Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     if cpus is None:
         cpus = float(max(1, min(8, (os.cpu_count() or 2) - 1)))
+    head_cap, tail_cap = log_caps_from_env()
+    head_cap = head_cap if log_head_bytes is None else log_head_bytes
+    tail_cap = tail_cap if log_tail_bytes is None else log_tail_bytes
     args = run_args(
         image,
         cmd,
@@ -520,11 +655,19 @@ def run_container(
     # HOME first (created by us, writable), then the data mountpoints (may sit below HOME)
     _make_mountpoints(workdir, [CONTAINER_HOME, *(c for _, c in mount_pairs(data_mounts))])
     start = time.monotonic()
-    timed_out = False
+    timed_out = stalled = False
+    stall_info: dict[str, Any] | None = None
     try:
-        with CappedLog(log_path) as log:
-            _, timed_out, proc, reader = _stream(args, log, timeout_s, crlf=tty)
-            if timed_out:
+        with RunLog(log_path, head_cap, tail_cap, collapse=collapse_cr) as log:
+            watch: StallWatch | None = None
+            if stall_s is not None and stall_s > 0:
+                sampler = gpu_util if gpu_util is not None else (
+                    query_gpu_utilization if gpu else None)  # fmt: skip
+                watch = StallWatch(stall_s, lambda: log.last_output_mono, sampler,
+                                   gpu_max=stall_gpu_max, sample_s=gpu_sample_s)  # fmt: skip
+            proc, reader = _start(args, log, crlf=tty)
+            _, timed_out, stalled = _wait(proc, timeout_s, watch, stall_poll_s)
+            if timed_out or stalled:
                 _docker(["docker", "kill", name])
                 try:
                     proc.wait(timeout=DOCKER_CMD_TIMEOUT_S)
@@ -532,7 +675,21 @@ def run_container(
                     proc.kill()
                     proc.wait()
                 reader.join(timeout=5)
-                log.write(f"\n[reproducer] killed after {timeout_s:.0f}s timeout\n".encode())
+                if stalled:
+                    assert watch is not None
+                    stall_info = dict(watch.info)
+                    gpu_txt = (
+                        f"GPU max {stall_info['gpu_max_util']:g}%"
+                        if stall_info.get("gpu_checked")
+                        else "GPU not checked"
+                    )
+                    log.write(f"\n[reproducer] stalled: no output for "
+                              f"{stall_info['idle_s'] / 60:.1f} min ({gpu_txt}); "
+                              "container killed\n".encode())  # fmt: skip
+                else:
+                    log.write(f"\n[reproducer] killed after {timeout_s:.0f}s timeout\n".encode())
+            else:
+                reader.join()
         duration = time.monotonic() - start
         exit_code, oom = _container_state(name)
     finally:
@@ -544,4 +701,47 @@ def run_container(
         duration_s=duration,
         log_path=Path(log_path),
         name=name,
+        stalled=stalled,
+        stall=stall_info,
+        last_output_at=log.last_output_at,
+        log_dropped_bytes=log.dropped_bytes,
+        log_redraw_bytes=log.redraw_bytes,
     )
+
+
+def reap_container(name: str) -> dict[str, Any]:
+    """Stop and remove a leftover container of a lost run (the CLI died, the container may
+    still run): docker kill if running, then docker rm -f. Returns {name, state: running |
+    exited | absent | unknown, finished_at, exit_code} as found before the kill. Never
+    raises (no docker -> state unknown)."""
+    info: dict[str, Any] = {"name": name, "state": "unknown", "finished_at": None,
+                            "exit_code": None}  # fmt: skip
+    if not _NAME_RE.match(name):
+        return info
+    try:
+        r = _docker(
+            [
+                "docker",
+                "inspect",
+                "-f",
+                "{{.State.Running}} {{.State.ExitCode}} {{.State.FinishedAt}}",
+                name,
+            ]
+        )
+    except (OSError, subprocess.SubprocessError):
+        return info
+    if r.returncode != 0:
+        return {**info, "state": "absent"}
+    parts = r.stdout.split()
+    running = bool(parts) and parts[0] == "true"
+    info["state"] = "running" if running else "exited"
+    if len(parts) >= 3 and not running:
+        info["exit_code"] = int(parts[1]) if parts[1].lstrip("-").isdigit() else None
+        info["finished_at"] = parts[2]
+    try:
+        if running:
+            _docker(["docker", "kill", name])
+        _docker(["docker", "rm", "-f", name])
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return info

@@ -7,7 +7,10 @@ Pure domain: no file, network or subprocess IO (the env limits are read from a m
                      aborted runs (status "aborted": written only after the container
                      started). setup_failed notes (the container never started) do not count,
                      nor does a later segment of a resumed run (ledger.is_resumed_segment:
-                     the same attempt continued from its checkpoint). Its GPU hours do.
+                     the same attempt continued from its checkpoint), nor an interrupted
+                     segment (ledger.is_interrupted_segment: Ctrl-C / SIGTERM, the stall
+                     watchdog, a lost CLI): a run counts once (ledger.attempt_keys). Their
+                     GPU hours do.
   max per claim      REPRODUCER_MAX_TRIALS (default MAX_TRIALS_PER_CLAIM = 3)
   global             N = n_claims * max per claim; used = trials of those claims
   GPU hours          the paper cap minus the gpu_hours of every stored run_result
@@ -25,7 +28,7 @@ from collections.abc import Mapping, Sequence
 from pydantic import BaseModel, ConfigDict
 
 from reproducer.domain.evidence import Evidence
-from reproducer.domain.ledger import is_resumed_segment
+from reproducer.domain.ledger import attempt_keys, is_resumed_segment
 
 MAX_TRIALS_PER_CLAIM = 3  # default of REPRODUCER_MAX_TRIALS
 DEFAULT_TOKEN_BUDGET = 200_000  # default of REPRODUCER_TOKEN_BUDGET
@@ -124,12 +127,15 @@ def breaker_state(
     runs = [ev for ev in evidence.values() if ev.kind == "run_result"]
     per: dict[str, ClaimBudget] = {}
     for cid in claim_ids:
-        mine = [ev for ev in runs if ev.content.get("claim_id") == cid
-                and not is_resumed_segment(ev.content)]  # fmt: skip
+        mine = [ev for ev in runs if ev.content.get("claim_id") == cid]
         per[cid] = ClaimBudget(
             claim_id=cid,
-            trials=len(mine),
-            aborted=sum(1 for ev in mine if ev.content.get("status") == "aborted"),
+            trials=len(attempt_keys(mine)),
+            aborted=sum(
+                1
+                for ev in mine
+                if ev.content.get("status") == "aborted" and not is_resumed_segment(ev.content)
+            ),  # fmt: skip
             max_trials=max_per_claim,
         )
     spent = round(sum(_gpu_hours(ev) for ev in runs), 4)
