@@ -21,7 +21,10 @@ value confirms the assumption (no reason). A run whose only cause of infidelity 
 confirmed assumptions counts as spec-faithful (confirmed_run_ids -> compute_ledger).
 
 Info notes (info) never affect fidelity: e.g. packages left unpinned because the repo states
-no version.
+no version, or paper_best_epoch: the run read the best test epoch (metric_source.which=best)
+because the PAPER states that protocol (spec eval_checkpoint = best, or a metric-protocol
+lesson applied on a verified paper quote): the original protocol itself selects on the test
+set, so it is noted, not counted against our fidelity.
 
 Which evidence explains a run (the run_result's own links first, else by file order):
   run_plan    a linked run_plan, else the plan of the newest preflight before the run with the
@@ -72,6 +75,7 @@ ReasonKind = Literal[
     "protocol",
     "unexplained",
     "unpinned_packages",  # info only
+    "paper_best_epoch",  # info only: the paper's own protocol evaluates the best test epoch
     "tolerance_default",  # the pre-registered tolerance is the default (paper states no std)
     "shared_file_patch",  # the run's patch stack edited a shared train/eval file (frozen.py)
     "eval_code_patched",  # ... or ran a human-approved patch to evaluation code (frozen.py)
@@ -81,6 +85,9 @@ ReasonKind = Literal[
 METRIC_PROTOCOL_FIELD = "metric_protocol:"  # run_plan deviation notes of such a change
 Verdict = Literal["within_tolerance", "outside_tolerance", "no_completed_run"]
 UNPINNED_PREFIX = "unpinned:"
+PAPER_BEST_EPOCH_TEXT = (
+    "paper protocol evaluates the best test epoch (test-set selection in the original protocol)"
+)
 ENV_PLAN_LOCATOR = "env_plan"
 
 
@@ -232,8 +239,11 @@ def _run_faithful(content: Mapping[str, Any]) -> bool:
 
 
 def info_notes(run: Evidence, evidence: Mapping[str, Evidence]) -> tuple[InferredReason, ...]:
-    """Informational notes for the run (never affect fidelity): unpinned packages."""
-    env = env_plan_for(run, evidence, _before(list(evidence.values()), run))
+    """Informational notes for the run (never affect fidelity): unpinned packages, and the
+    paper's own best-test-epoch protocol (paper_best_epoch_note)."""
+    out: list[InferredReason] = []
+    before = _before(list(evidence.values()), run)
+    env = env_plan_for(run, evidence, before)
     plan = env.content.get("plan", {}) if env is not None else {}
     assumptions = plan.get("assumptions", ()) if isinstance(plan, Mapping) else ()
     names = [
@@ -241,10 +251,55 @@ def info_notes(run: Evidence, evidence: Mapping[str, Evidence]) -> tuple[Inferre
         for a in assumptions
         if isinstance(a, Mapping) and str(a.get("name", "")).startswith(UNPINNED_PREFIX)
     ]
-    if env is None or not names:
-        return ()
-    text = f"{', '.join(names)} unpinned (no version stated; pip resolves at build time)"
-    return (InferredReason(kind="unpinned_packages", text=text, evidence_ids=(env.evidence_id,)),)
+    if env is not None and names:
+        text = f"{', '.join(names)} unpinned (no version stated; pip resolves at build time)"
+        out.append(InferredReason(kind="unpinned_packages", text=text,
+                                  evidence_ids=(env.evidence_id,)))  # fmt: skip
+    best = paper_best_epoch_note(run, evidence, before)
+    if best is not None:
+        out.append(best)
+    return tuple(out)
+
+
+def paper_best_epoch_note(
+    run: Evidence, evidence: Mapping[str, Evidence], before: Sequence[Evidence]
+) -> InferredReason | None:
+    """The info note when the run's plan reads the best test epoch (metric_source.which=best)
+    because the paper states it: the paper's eval_checkpoint setup field is "best", or a
+    metric-protocol lesson set which=best on a verified paper quote (lesson_applied
+    metric_protocol {authorized_by support, support_kind paper, quote_verified true})."""
+    plan = run_plan_for(run, evidence, before)
+    body = plan.content.get("plan") if plan is not None else None
+    ms = body.get("metric_source") if isinstance(body, Mapping) else None
+    if plan is None or not isinstance(ms, Mapping) or ms.get("which") != "best":
+        return None
+    ids = [ev.evidence_id for ev in evidence.values()
+           if ev.kind == "paper_setup" and ev.authority == "paper"
+           and ev.content.get("name") == "eval_checkpoint"
+           and str(ev.content.get("value") or "").strip().lower() == "best"]  # fmt: skip
+    # the newest which change applied to this claim before the plan was built
+    last_which: Evidence | None = None
+    for ev in evidence.values():
+        if ev.evidence_id == plan.evidence_id:
+            break
+        c = ev.content
+        if (ev.kind == "lesson_applied" and c.get("claim_id") == run.content.get("claim_id")
+                and c.get("target") == "metric_source.which"
+                and c.get("outcome") in ("applied", "reeval")):  # fmt: skip
+            last_which = ev
+    mp = last_which.content.get("metric_protocol") if last_which is not None else None
+    paper_quote = (
+        isinstance(mp, Mapping)
+        and mp.get("authorized_by") == "support"
+        and mp.get("support_kind") == "paper"
+        and mp.get("quote_verified") is True
+    )
+    if last_which is not None and last_which.content.get("new_value") == "best" and paper_quote:
+        ids.append(last_which.evidence_id)
+    if not ids:
+        return None
+    return InferredReason(kind="paper_best_epoch", text=PAPER_BEST_EPOCH_TEXT,
+                          evidence_ids=(*ids, plan.evidence_id))  # fmt: skip
 
 
 def _same_value(a: str, b: str) -> bool:

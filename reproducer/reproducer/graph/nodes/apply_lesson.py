@@ -18,8 +18,11 @@ claim mapping is reused, no LLM call; the applied lesson ids enter the plan dige
 Metric-protocol changes (metric_protocol_change: every eval_protocol change, and an arg change
 whose flag selects the eval split / scale) change how the metric is read. Such a change is
 applied only when it cites a paper or repo quote that supports it (metric_protocol_support:
-for metric_source.which the quote states the new value -- "best", or "last" / "final"; the
-conversion and arg checks of the Lesson contract already require such a quote). Without one
+the quote must occur verbatim, whitespace-normalized, in the stored paper / repo evidence it
+cites, at that evidence's locator (grounding.quote_in_evidence; recorded as quote_verified
+true / false); for metric_source.which it also states the new value -- "best", or "last" /
+"final"; the conversion and arg checks of the Lesson contract already require a quote). An
+invented or altered quote counts as no support. Without one
 it needs a HUMAN (approval action metric_protocol, human-only in every mode, fail-closed):
 approved -> applied; rejected, or unattended -> not applied, lesson_applied outcome
 "rejected" (the claim stays open); pending -> nothing recorded, action "stop" (the next
@@ -57,6 +60,7 @@ from reproducer.domain.approval import (
 from reproducer.domain.contracts import EVAL_PROTOCOL_TARGETS, ExperimentResult
 from reproducer.domain.evaluate import run_plan_for
 from reproducer.domain.evidence import Evidence, make_evidence
+from reproducer.domain.grounding import quote_in_evidence
 from reproducer.domain.ledger import make_run_evidence
 from reproducer.domain.unknowns import UnknownOpened, resolve
 from reproducer.graph.nodes.diagnose import (
@@ -126,7 +130,8 @@ def metric_protocol_support(
 ) -> tuple[Evidence | None, str]:
     """(support evidence, "") when the change cites a paper / repo quote that supports it,
     else (None, why not): stored evidence with a locator, authority paper or repo (a human
-    answer goes through the approval gate instead), a non-empty quote, and for
+    answer goes through the approval gate instead), a non-empty quote that occurs verbatim
+    (whitespace-normalized) in that evidence at its locator (support_quote_verified), and for
     metric_source.which a quote stating the new value."""
     sup = change.get("support") or {}
     ev = evidence.get(str(sup.get("evidence_id")))
@@ -137,12 +142,29 @@ def metric_protocol_support(
         return None, f"the support is {ev.authority} evidence, not a paper or repo quote"
     if not quote or not ev.locator:
         return None, "the support has no quote or locator"
+    if not support_quote_verified(change, evidence):
+        return None, (f"the cited quote is not in the stored {ev.kind} evidence at "
+                      f"{ev.locator} (quote_verified=false): {quote[:80]!r}")  # fmt: skip
     value = str(change.get("new_value"))
     if change.get("target") == EVAL_PROTOCOL_TARGETS[0]:
         word = _WHICH_WORDS.get(value)
         if word is None or not re.search(word, quote, re.IGNORECASE):
             return None, f"the cited quote does not state which={value}: {quote[:80]!r}"
     return ev, ""
+
+
+def support_quote_verified(change: Mapping[str, Any], evidence: Mapping[str, Evidence]) -> bool:
+    """The change's support quote occurs verbatim (whitespace-normalized) in the stored paper /
+    repo evidence it cites, at that evidence's locator (a support naming another locator does
+    not count). False without a support, quote or such evidence."""
+    sup = change.get("support") or {}
+    ev = evidence.get(str(sup.get("evidence_id")))
+    if ev is None or ev.authority not in ("paper", "repo") or not ev.locator:
+        return False
+    cited = sup.get("locator")
+    if cited is not None and cited != ev.locator:
+        return False
+    return quote_in_evidence(str(sup.get("quote") or ""), ev.content)
 
 
 def lesson_applied_evidence(
@@ -419,9 +441,10 @@ def _metric_protocol_gate(
     request_id?} when rejected or unattended, an ApplyOutcome "stop" while it awaits a human."""
     evidence = store.load_evidence()
     sup, why = metric_protocol_support(ch, evidence)
+    verified = support_quote_verified(ch, evidence)
     if sup is not None:
         return {"authorized_by": "support", "support_kind": sup.authority,
-                "support_evidence_id": sup.evidence_id}  # fmt: skip
+                "support_evidence_id": sup.evidence_id, "quote_verified": verified}  # fmt: skip
     c = lesson_ev.content
     cid, target, value = str(c["claim_id"]), str(ch.get("target")), ch.get("new_value")
     detail = {
@@ -430,6 +453,7 @@ def _metric_protocol_gate(
         "new_value": value,
         "rationale": ch.get("rationale", ""),
         "unsupported": why,
+        "quote_verified": verified,
         "test_set_selection": target == EVAL_PROTOCOL_TARGETS[0] and value == "best",
     }
     digest = request_digest("metric_protocol", {"lesson_id": lesson_ev.evidence_id,
@@ -445,14 +469,16 @@ def _metric_protocol_gate(
     g = gate(evidence, request(""), policy, 1.0)
     if g.unattended:
         store.append_evidence(unattended_rejection_evidence(g))
-        return {"authorized_by": REJECTED, "why": f"{why}; {g.rejection_text}"}
+        return {"authorized_by": REJECTED, "why": f"{why}; {g.rejection_text}",
+                "quote_verified": verified}  # fmt: skip
     if g.status == "pending":
         g = file_request(store.append_evidence, g, request(g.reason), policy)
     rid = g.request.evidence_id if g.request is not None else None
     if g.status == "approved":
-        return {"authorized_by": "human", "request_id": rid}
+        return {"authorized_by": "human", "request_id": rid, "quote_verified": verified}
     if g.status == "rejected":
-        return {"authorized_by": REJECTED, "why": f"{why}; {g.rejection_text}", "request_id": rid}
+        return {"authorized_by": REJECTED, "why": f"{why}; {g.rejection_text}",
+                "request_id": rid, "quote_verified": verified}  # fmt: skip
     wait = (f"awaiting_approval: metric-protocol change {target} = {value} ({why}): request "
             f"{str(rid)[:12]} (see `queue`)")  # fmt: skip
     return ApplyOutcome(cid, "stop", wait, None)

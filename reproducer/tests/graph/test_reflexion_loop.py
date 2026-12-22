@@ -394,6 +394,7 @@ def test_eval_protocol_lesson_reevaluates_without_running(tmp_path: Path) -> Non
     rec = next(ev for ev in kinds(store, "lesson_applied") if ev.content["claim_id"] == "toyA_err")
     mp = rec.content["metric_protocol"]
     assert mp["authorized_by"] == "support" and mp["support_kind"] == "repo"
+    assert mp["quote_verified"] is True  # the repo quote is verbatim in the stored code
     assert not [ev for ev in kinds(store, "approval_request")
                 if ev.content["action"] == "metric_protocol"]  # fmt: skip
 
@@ -420,7 +421,41 @@ def test_approved_unsupported_which_switch_is_applied_capped(tmp_path: Path) -> 
     assert_reeval_capped(final, store, fakes)
     rec = next(ev for ev in kinds(store, "lesson_applied") if ev.content["claim_id"] == "toyA_err")
     assert rec.content["metric_protocol"] == {"authorized_by": "human",
-                                              "request_id": mp_req[0].evidence_id}  # fmt: skip
+                                              "request_id": mp_req[0].evidence_id,
+                                              "quote_verified": False}  # fmt: skip
+    assert mp_req[0].content["detail"]["quote_verified"] is False
+
+
+def test_paper_stated_best_epoch_is_an_info_line_and_leaves_fidelity_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, spec = make_toy(tmp_path, setup={"eval_checkpoint": {
+        "value": "best", "quote": "we report the error of the best test epoch"}})  # fmt: skip
+    fakes = ToyFakes(reflector=stop, log=jumpy_log)
+    final = run_toy(out, spec, fakes)
+    store = RunStore(out)
+    plan = [ev for ev in kinds(store, "run_plan") if ev.content["claim_id"] == "toyA_err"][-1]
+    assert plan.content["plan"]["metric_source"]["which"] == "best"  # from the paper, no lesson
+    e = final["evaluations"]["toyA_err"]
+    assert e.status == "verified" and e.our_value == pytest.approx(2.0)
+    info = [r for r in e.info if r.kind == "paper_best_epoch"]
+    assert [r.text for r in info] == [
+        "paper protocol evaluates the best test epoch (test-set selection in the original protocol)"
+    ]
+    assert plan.evidence_id in info[0].evidence_ids
+    kinds_ = {r.kind for r in e.inferred_reasons}
+    assert not kinds_ & {"test_set_selection", "metric_protocol_changed", "paper_best_epoch"}
+    # fidelity unchanged: the same evaluation without the info note
+    import reproducer.domain.evaluate as evaluate_mod
+    from reproducer.graph.nodes.pipeline import evaluate_store
+
+    before = evaluate_store(store, env={})[1]["toyA_err"]
+    assert (before.status, before.fidelity) == (e.status, e.fidelity)
+    monkeypatch.setattr(evaluate_mod, "paper_best_epoch_note", lambda *a: None)
+    again = evaluate_store(store, env={})[1]["toyA_err"]
+    assert (again.status, again.fidelity, again.inferred_reasons) == (
+        e.status, e.fidelity, e.inferred_reasons)  # fmt: skip
+    assert not [r for r in again.info if r.kind == "paper_best_epoch"]
 
 
 def test_assumption_lesson_resolves_the_unknown_then_reruns(tmp_path: Path) -> None:

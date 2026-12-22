@@ -87,6 +87,34 @@ def normalize_ws(text: str) -> str:
     return " ".join(text.split())
 
 
+QUOTE_TEXT_KEYS = ("quote", "text", "head")  # evidence content fields that hold source text
+
+
+def evidence_texts(content: Mapping[str, Any]) -> list[str]:
+    """The source texts a quote into an evidence record is checked against: its quote / text /
+    head fields, and for a rows result (metric lines, training-config lines) every row's line
+    and all of them joined by newlines (as the Reflexion prompt shows them). Values, names and
+    other metadata are not source text."""
+    out = [v for k in QUOTE_TEXT_KEYS if isinstance(v := content.get(k), str) and v]
+    result = content.get("result")
+    if isinstance(result, str) and result:
+        out.append(result)
+    elif isinstance(result, Sequence):
+        lines = [str(r["line"]) for r in result
+                 if isinstance(r, Mapping) and isinstance(r.get("line"), str)]  # fmt: skip
+        out += lines
+        if len(lines) > 1:
+            out.append("\n".join(lines))
+    return out
+
+
+def quote_in_evidence(quote: str, content: Mapping[str, Any]) -> bool:
+    """The quote occurs VERBATIM (whitespace-normalized, case-sensitive) in one of the record's
+    source texts (evidence_texts). An empty quote never does."""
+    q = normalize_ws(quote)
+    return bool(q) and any(q in normalize_ws(t) for t in evidence_texts(content))
+
+
 def _normalize_with_map(text: str) -> tuple[str, list[int]]:
     """normalize_ws(text) plus, for each normalized char, its index in the original text."""
     chars: list[str] = []
