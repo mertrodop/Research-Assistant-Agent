@@ -21,6 +21,8 @@ from reproducer.domain.approval import (
     policy_warning,
     register_approval_handler,
     request_digest,
+    request_warnings,
+    requires_human,
     resolve_request_id,
     unattended_rejection_evidence,
     unregister_approval_handler,
@@ -53,6 +55,8 @@ SHARED = ApprovalPolicy(mode="default", shared_vault="/vaults/team", unattended=
         ("critic_patch", 1, OFF, "", False),
         ("shared_vault_write", 3, OFF, "/vaults/team", False),  # no shared vault set
         ("shared_vault_write", 3, replace(SHARED, mode="off"), "/vaults/team", True),
+        ("metric_protocol", 1, OFF, "c", True),  # human-only in every mode
+        ("metric_protocol", 1, DEFAULT, "c", True),
     ],
 )
 def test_policy_table(
@@ -380,3 +384,18 @@ def test_gate_and_requires_human_share_the_threshold_rule(gpu_h: float) -> None:
     gated, _ = needs_approval("full_run", gpu_h, DEFAULT)
     human = requires_human({"action": "full_run", "cost": {"gpu_h": gpu_h}}, 1.0) is not None
     assert gated == human == over_gpu_threshold(gpu_h, 1.0) == (gpu_h >= 1.0)
+
+
+def test_metric_protocol_request_needs_a_human_and_warns() -> None:
+    content = {"action": "metric_protocol", "subject": "c", "cost": {"changes": 1},
+               "detail": {"target": "metric_source.which", "new_value": "best",
+                          "test_set_selection": True}}  # fmt: skip
+    assert requires_human(content) == "it changes how the metric is read"
+    warn = request_warnings(content)
+    assert any("caps the claim at inferred" in w for w in warn)
+    assert any("test_set_selection" in w for w in warn)
+    req = approval_request_evidence(action="metric_protocol", subject="c", cost={"changes": 1},
+                                    detail=content["detail"], input_digest="d" * 64,
+                                    source="repo:x@0", links=("p" * 64,))  # fmt: skip
+    g = gate({}, req, ApprovalPolicy(mode="off"), 1.0)  # unattended by default: fail-closed
+    assert g.status == "rejected" and g.unattended

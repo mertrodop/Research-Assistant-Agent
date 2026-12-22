@@ -63,6 +63,7 @@ from reproducer.domain.grounding import CITATION_MAX_QUOTE_CHARS
 from reproducer.domain.import_scan import local_import_modules
 from reproducer.domain.inventory import RepoInventory
 from reproducer.domain.ledger import (
+    NOT_PLANNED,
     default_tolerance_from_env,
     stored_tolerance_evidence,
     tolerance_evidence,
@@ -624,6 +625,19 @@ def applied_lessons(evidence: Mapping[str, Evidence]) -> list[Evidence]:
             and ev.content.get("outcome") in PLAN_CHANGING_OUTCOMES]  # fmt: skip
 
 
+def metric_protocol_label(content: Mapping[str, Any]) -> str | None:
+    """How a lesson_applied metric-protocol change was allowed (its content metric_protocol:
+    {authorized_by: support | human, support_evidence_id | request_id}); None for a change that
+    is not one (an eval_protocol change stored before the gate gets a default label in
+    build_run_plan)."""
+    mp = content.get("metric_protocol")
+    if not isinstance(mp, Mapping):
+        return None
+    if mp.get("authorized_by") == "human":
+        return f"human approval {str(mp.get('request_id'))[:12]}"
+    return f"supported by {mp.get('support_kind')} {str(mp.get('support_evidence_id'))[:12]}"
+
+
 def lesson_overrides(evidence: Mapping[str, Evidence]) -> dict[str, tuple[LessonOverride, ...]]:
     """claim_id -> the applied arg / eval_protocol changes, in store order (an assumption
     change acts through its resolved unknown instead)."""
@@ -643,6 +657,7 @@ def lesson_overrides(evidence: Mapping[str, Evidence]) -> dict[str, tuple[Lesson
                 target=str(c.get("target")),
                 new_value=c.get("new_value"),
                 evidence_id=eid,
+                metric_protocol=metric_protocol_label(c),
             )  # fmt: skip
         )
     return {k: tuple(v) for k, v in out.items()}
@@ -795,13 +810,18 @@ class OrchestratorOutcome:
     plan_digest: str = ""  # stored on the run plans (input digest + resolved unknowns)
 
 
+DATASET_NOT_IN_REPO = "dataset_not_in_repo"
+
+
 def dataset_unreachable(
     claim: ResultClaim, cm: ClaimMap, evidence: Mapping[str, Evidence], source: str
 ) -> str | None:
     """Why the claim's dataset cannot be what the planned run loads, else None: a registry
     dataset that no claim_args value selects (none names it) and that no scanned dataset call
     of the repo loads (e.g. a CIFAR-100 claim on a script that only builds CIFAR10). No
-    registry entry or no scan: nothing to check against (None)."""
+    registry entry or no scan: nothing to check against (None). The reason starts with
+    "not_planned: dataset_not_in_repo (<dataset>)" (the repo has no loader for it: not a
+    planning failure; the ledger shows it as is)."""
     entry = KNOWN_DATASETS.get(normalize_dataset_name(claim.dataset))
     if entry is None or any(appears_in(ca.value, claim.dataset) for ca in cm.claim_args):
         return None
@@ -810,8 +830,9 @@ def dataset_unreachable(
         return None
     loaded = sorted({f"{c.cls} ({c.path}:{c.line})" for c in scan.calls})
     return (
-        f"dataset {claim.dataset!r} ({entry.cls}) is not loaded by the repo: no claim flag "
-        f"selects it and the scanned dataset calls load only {', '.join(loaded)}"
+        f"{NOT_PLANNED}: {DATASET_NOT_IN_REPO} ({claim.dataset}): {entry.cls} is not loaded by "
+        f"the repo: no claim flag selects it and the scanned dataset calls load only "
+        f"{', '.join(loaded)}"
     )
 
 

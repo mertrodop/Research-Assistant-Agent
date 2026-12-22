@@ -156,7 +156,9 @@ from reproducer.domain.inventory import RepoInventory
 from reproducer.domain.ledger import (
     Tolerance,
     ToleranceConfig,
+    attempt_keys,
     compute_ledger,
+    is_interrupted_segment,
     plan_failure_reason,
     stored_tolerance_evidence,
     unplanned_ledger,
@@ -1362,26 +1364,69 @@ def print_reflexion(final: Mapping[str, Any], out_dir: Path, store: RunStore) ->
               f"{evals[cid].status}; loop: {state}{': ' + why if why else ''})")  # fmt: skip
         lessons = lessons_by_trial(evidence, cid)
         causes = trial_causes(evidence, cid)
+        lost = [ev for ev in evidence.values()
+                if ev.kind == "run_lost" and ev.content.get("claim_id") == cid]  # fmt: skip
+        # one attempt per run, like the ledger (attempt_keys): a run's segments are grouped;
+        # an interrupted / stalled / lost segment is shown as a segment, never as a trial.
+        # k (1-based run_result index) still keys the lessons and causes of each record
+        groups: dict[str, list[tuple[int, Any]]] = {}
         for k, r in enumerate(d.runs, start=1):
-            o = r.outcome
-            val = "-" if o.value is None else f"{format_metric(o.value, dec)}{unit}"
-            reeval = " (reeval, 0 GPU h)" if r.run.content.get("reeval_of") else ""
-            print(f"  trial {k}: {o.cls:<16} {val}{reeval}")
-            for ev in causes.get(k, ()):
-                print(f"    caused by:  lesson_applied {ev.evidence_id[:12]} of "
-                      f"{ev.content.get('claim_id')} ({ev.content.get('detail')})")  # fmt: skip
-            shown = [les for les in lessons.get(k, ())
-                     if applied_of(evidence, les.evidence_id) is not None]  # fmt: skip
-            if k in lessons and lessons[k][-1] not in shown:
-                shown.append(lessons[k][-1])
-            for les in shown:
-                ap = applied_of(evidence, les.evidence_id)
-                content = les.content["lesson"]
-                done = f" ({ap.content.get('outcome')})" if ap is not None else ""
-                print(f"    lesson:     {content['step']} "
-                      f"{change_text(content.get('proposed_change'))}{done}")  # fmt: skip
+            key = str(r.run.content.get("run_id") or r.run.evidence_id)
+            groups.setdefault(key, []).append((k, r))
+        n_seg = sum(1 for r in d.runs if is_interrupted_segment(r.run.content))
+        n_att = len(attempt_keys(r.run for r in d.runs))
+        if d.runs:
+            print(f"  {_plural(n_att, 'attempt')}, {_plural(n_seg, 'segment')} (interrupted / "
+                  "stalled / lost segments use no trial)")  # fmt: skip
+        trial = 0
+        for run_id, members in groups.items():
+            ended = [r for _, r in members if not is_interrupted_segment(r.run.content)]
+            if ended:
+                trial += 1
+                o = ended[-1].outcome
+                val = "-" if o.value is None else f"{format_metric(o.value, dec)}{unit}"
+                reeval = " (reeval, 0 GPU h)" if ended[-1].run.content.get("reeval_of") else ""
+                print(f"  trial {trial}: {o.cls:<16} {val}{reeval}")
+            else:
+                print(f"  no trial: {run_id} (every segment interrupted)")
+            for k, r in members:
+                c = r.run.content
+                if is_interrupted_segment(c):
+                    how = c.get("interruption") or "signal"
+                    why = " ".join(str(c.get("abort_reason")).split())[:90]
+                    print(f"    segment:    {how} ({why}; {c.get('duration')} s)")
+                for ev in causes.get(k, ()):
+                    print(f"    caused by:  lesson_applied {ev.evidence_id[:12]} of "
+                          f"{ev.content.get('claim_id')} ({ev.content.get('detail')})")  # fmt: skip
+                shown = [les for les in lessons.get(k, ())
+                         if applied_of(evidence, les.evidence_id) is not None]  # fmt: skip
+                if k in lessons and lessons[k][-1] not in shown:
+                    shown.append(lessons[k][-1])
+                for les in shown:
+                    ap = applied_of(evidence, les.evidence_id)
+                    content = les.content["lesson"]
+                    done = f" ({ap.content.get('outcome')})" if ap is not None else ""
+                    print(f"    lesson:     {content['step']} "
+                          f"{change_text(content.get('proposed_change'))}{done}")  # fmt: skip
+            for ev in lost:
+                if ev.content.get("run_id") == run_id:
+                    print(f"    {_lost_text(ev)}")
         if not d.runs:
             print("  no runs")
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _lost_text(ev: Evidence) -> str:
+    """The "lost run:" line of a run_lost record (a segment the CLI died with)."""
+    c = ev.content
+    epoch = c.get("last_epoch_seen")
+    seen = f", last epoch seen {epoch}" if epoch is not None else ""
+    return (f"lost run:   {c.get('run_id')} segment {c.get('segment')} had no run_result (the "
+            f"CLI died with it); run_lost {ev.evidence_id[:12]} ({c.get('duration_s')} s{seen}, "
+            "not an attempt)")  # fmt: skip
 
 
 def pipeline_failed(final: Mapping[str, Any]) -> bool:

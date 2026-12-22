@@ -18,7 +18,13 @@
   paper; evidence = the resolving evidence) and nothing is assumed. Then applied Reflexion
   lessons (`lessons`, LessonOverride, in order; a later lesson replaces an earlier one on the
   same flag): an arg change sets its flag (source paper, evidence = the lesson's paper
-  support), an eval_protocol change sets metric_source.which / conversion. The mapping (claim ->
+  support), an eval_protocol change sets metric_source.which / conversion. A lesson that
+  changes how the metric is read (every eval_protocol change; an arg change flagged
+  metric_protocol, e.g. an eval-split flag) is a metric-protocol change: it is recorded as a
+  "deviation" note (field metric_protocol:<target>), so the plan is not spec-faithful and the
+  claim is capped at inferred; which=best set by a lesson when the repo does not itself report
+  the best value (no running_best) adds the deviation metric_protocol:test_set_selection
+  (choosing the best test epoch is test-set selection). The mapping (claim ->
   flags / setup fields / metric line) is judgment and comes from the caller; every value in
   it is checked here and in the RunPlan contract.
 - render_command: the plan's argv (verified command order, replaced flags in place, new ones
@@ -574,6 +580,9 @@ class LessonOverride(_Frozen):
     target: str
     new_value: str | None
     evidence_id: str
+    # how a metric-protocol change was allowed ("support <kind> <id>" / "human approval
+    # <request id>"); set for every metric-protocol change (apply_lesson), None otherwise
+    metric_protocol: str | None = None
 
 
 # --- build ---------------------------------------------------------------------------------
@@ -846,17 +855,21 @@ def build_run_plan(
     # applied Reflexion lessons: arg changes (a later lesson replaces an earlier one)
     conversion: Conversion = mapping.conversion
     which_override: str | None = None
+    which_label = ""
     for lo in lessons:
         label = f"lesson {lo.lesson_id[:12]}"
+        if lo.kind == "eval_protocol" or lo.metric_protocol is not None:
+            how = lo.metric_protocol or "allowed before the metric-protocol gate"
+            notes.append(PlanNote(field=f"metric_protocol:{lo.target}", status="deviation",
+                                  detail=f"{lo.target} = {lo.new_value} ({label}; {how}): "
+                                         "metric protocol changed"))  # fmt: skip
         if lo.kind == "eval_protocol":
             if lo.target == "metric_source.which":
-                which_override = lo.new_value
+                which_override, which_label = lo.new_value, label
             elif lo.target == "metric_source.conversion":
                 conversion = lo.new_value  # type: ignore[assignment]  # MetricSource checks it
             else:
                 raise ValueError(f"{label}: unknown eval_protocol target {lo.target!r}")
-            notes.append(PlanNote(field=f"lesson:{lo.target}", status="override",
-                                  detail=f"{lo.target} = {lo.new_value} ({label})"))  # fmt: skip
             continue
         opt = find_option(spec, lo.target)
         if opt is None:
@@ -926,6 +939,12 @@ def build_run_plan(
         if which_override not in ("last", "best"):
             raise ValueError(f"metric_source.which {which_override!r} is neither last nor best")
         which = which_override  # type: ignore[assignment]
+        if which == "best" and mapping.running_best is None:
+            notes.append(PlanNote(
+                field="metric_protocol:test_set_selection", status="deviation",
+                detail=f"which=best set by {which_label}, not the repo's own reported value: "
+                       "the best test epoch is test-set selection",
+            ))  # fmt: skip
 
     data = {
         "claim_id": claim.claim_id,

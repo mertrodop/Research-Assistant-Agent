@@ -591,10 +591,13 @@ _EPOCH_RE = re.compile(r"[Ee]poch\s*[:#]?\s*(\d+)")
 _BAR_RE = re.compile(r"(\d+)/(\d+)\s*\[")
 
 
-def progress_line(log_tail: str, pattern: str, epochs: int | None) -> str | None:
+def progress_line(
+    log_tail: str, pattern: str, epochs: int | None, done_before: int = 0
+) -> str | None:
     """'epoch k/N' from the number of metric lines printed (one per epoch) and the last tqdm
-    bar; None when nothing is visible yet."""
-    done = len(re.findall(pattern, log_tail))
+    bar; None when nothing is visible yet. done_before: epochs a resumed run had done before
+    this segment (its checkpoint's epoch label), so k is the run's total progress."""
+    done = done_before + len(re.findall(pattern, log_tail))
     chunks = log_tail.replace("\r", "\n").split("\n")
     epoch = next((m[1] for c in reversed(chunks) if (m := _EPOCH_RE.search(c))), None)
     bar = next((f"{m[1]}/{m[2]}" for c in reversed(chunks) if (m := _BAR_RE.search(c))), None)
@@ -614,9 +617,10 @@ class _Progress:
 
     def __init__(
         self, log_path: Path, pattern: str, epochs: int | None, emit: Callable[[str], None],
-        every_s: float,
+        every_s: float, done_before: int = 0,
     ) -> None:  # fmt: skip
         self.log_path, self.pattern, self.epochs = log_path, pattern, epochs
+        self.done_before = done_before
         self.emit, self.every_s = emit, every_s
         self._stop = threading.Event()
         self._last: str | None = None
@@ -627,7 +631,7 @@ class _Progress:
             text = read_log(self.log_path)  # head + the rolling tail on disk
         except OSError:
             return
-        line = progress_line(text, self.pattern, self.epochs)
+        line = progress_line(text, self.pattern, self.epochs, self.done_before)
         if line is not None and line != self._last:
             self._last = line
             self.emit(line)
@@ -813,9 +817,10 @@ def execute_job(
                          f"({at}, kind {rs.kind}); run_resumed {resumed_id[:12]}")  # fmt: skip
             write_meta(run_dir, claim_id=job.claim_id, run_digest=job.run_digest,
                        log_name=log_path.name, segment=segment, argv=job.argv)  # fmt: skip
+            done_before = rs.epoch if rs is not None and rs.epoch is not None else 0
             with _Progress(log_path, job.metric.pattern, job.planned_epochs,
                            lambda s: progress(f"[{job.claim_id}] {s}"),
-                           progress_every_s), _sigterm_as_interrupt():  # fmt: skip
+                           progress_every_s, done_before), _sigterm_as_interrupt():  # fmt: skip
                 start = time.monotonic()
                 started = True
                 res = runner(

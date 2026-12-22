@@ -357,6 +357,10 @@ def test_plan_failed_claim_is_open_with_its_reason_never_blocked(claims, claim_e
     assert (ledger["c2"].status, ledger["c2"].status_reason) == ("open", f"plan_failed: {why}")
     assert ledger["c1"].status == "verified"  # a passing run still verifies
     assert ledger["c1"].status_reason == ""
+    # a claim on a dataset the repo has no loader for: not planned, shown as is
+    why = "not_planned: dataset_not_in_repo (cifar100): CIFAR100 is not loaded by the repo"
+    ledger = compute_ledger(claims, ev, {}, TOL, plan_failures={"c2": why})
+    assert ledger["c2"].status_reason.startswith("not_planned: dataset_not_in_repo (cifar100)")
 
 
 def _full_run_request(cid: str) -> Evidence:

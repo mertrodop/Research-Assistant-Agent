@@ -15,6 +15,18 @@ claim mapping is reused, no LLM call; the applied lesson ids enter the plan dige
                  0, links: lesson + original run (+ the new plan). It counts as a trial.
   none           nothing changes; lesson_applied outcome stopped_no_change: the claim stays
                  open ("reflexion stopped: no grounded change")
+Metric-protocol changes (metric_protocol_change: every eval_protocol change, and an arg change
+whose flag selects the eval split / scale) change how the metric is read. Such a change is
+applied only when it cites a paper or repo quote that supports it (metric_protocol_support:
+for metric_source.which the quote states the new value -- "best", or "last" / "final"; the
+conversion and arg checks of the Lesson contract already require such a quote). Without one
+it needs a HUMAN (approval action metric_protocol, human-only in every mode, fail-closed):
+approved -> applied; rejected, or unattended -> not applied, lesson_applied outcome
+"rejected" (the claim stays open); pending -> nothing recorded, action "stop" (the next
+reproduce finds the decision). An applied one records content metric_protocol {authorized_by,
+support or request}; the plan then carries it as a deviation (build_run_plan), so the run /
+re-evaluation is not spec-faithful and the claim is capped at inferred
+(metric_protocol_changed; which=best not reported by the repo also test_set_selection).
 An arg / assumption change whose re-built plan renders the SAME command as the run the lesson
 is about needs no run: action "evaluate" (ledger / fidelity recomputed, no trial consumed);
 a claim still missing then gets a fresh lesson from the changed inputs (routing.decide_reflect,
@@ -28,12 +40,21 @@ is), each lesson at most once (a stored lesson_applied for it is returned as is)
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from reproducer.domain.contracts import ExperimentResult
+from reproducer.domain.approval import (
+    ApprovalPolicy,
+    approval_request_evidence,
+    file_request,
+    gate,
+    request_digest,
+    unattended_rejection_evidence,
+)
+from reproducer.domain.contracts import EVAL_PROTOCOL_TARGETS, ExperimentResult
 from reproducer.domain.evaluate import run_plan_for
 from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.ledger import make_run_evidence
@@ -43,7 +64,12 @@ from reproducer.graph.nodes.diagnose import (
     read_log_tail,
     record_run_curve,
 )
-from reproducer.graph.nodes.execute import MetricSpec, raw_metric_name, read_metric
+from reproducer.graph.nodes.execute import (
+    MetricSpec,
+    plan_deviation_count,
+    raw_metric_name,
+    read_metric,
+)
 from reproducer.graph.nodes.orchestrator import run_orchestrator
 from reproducer.graph.nodes.reflect import current_lesson
 from reproducer.providers.llm import LLM
@@ -51,6 +77,10 @@ from reproducer.providers.store import RunStore
 
 ApplyAction = Literal["rerun", "reeval", "evaluate", "stop"]
 STOPPED_NO_CHANGE = "stopped_no_change"
+REJECTED = "rejected"  # a metric-protocol change not applied (no support, no human approval)
+# arg flags that select what the metric is computed on / how it is scaled
+_METRIC_PROTOCOL_FLAG_RE = re.compile(r"(?i)split|\beval|scale")
+_WHICH_WORDS = {"best": r"\bbest\b", "last": r"\b(?:last|final)\b"}
 REEVAL_LOG_BYTES = 64 * 1024 * 1024  # the whole log of a re-evaluated run (metric lines)
 
 
@@ -83,7 +113,42 @@ def applied_for_trial(
     return hits[-1] if hits else None
 
 
-def lesson_applied_evidence(lesson_ev: Evidence, outcome: str, detail: str) -> Evidence:
+def metric_protocol_change(kind: str, target: str) -> bool:
+    """The change alters how the metric is read: an eval_protocol change (metric_source.which /
+    conversion), or an arg change of a flag that selects the eval split or a scale."""
+    if kind == "eval_protocol":
+        return True
+    return kind == "arg" and bool(_METRIC_PROTOCOL_FLAG_RE.search(target))
+
+
+def metric_protocol_support(
+    change: Mapping[str, Any], evidence: Mapping[str, Evidence]
+) -> tuple[Evidence | None, str]:
+    """(support evidence, "") when the change cites a paper / repo quote that supports it,
+    else (None, why not): stored evidence with a locator, authority paper or repo (a human
+    answer goes through the approval gate instead), a non-empty quote, and for
+    metric_source.which a quote stating the new value."""
+    sup = change.get("support") or {}
+    ev = evidence.get(str(sup.get("evidence_id")))
+    quote = str(sup.get("quote") or "").strip()
+    if not sup or ev is None:
+        return None, "no supporting quote"
+    if ev.authority not in ("paper", "repo"):
+        return None, f"the support is {ev.authority} evidence, not a paper or repo quote"
+    if not quote or not ev.locator:
+        return None, "the support has no quote or locator"
+    value = str(change.get("new_value"))
+    if change.get("target") == EVAL_PROTOCOL_TARGETS[0]:
+        word = _WHICH_WORDS.get(value)
+        if word is None or not re.search(word, quote, re.IGNORECASE):
+            return None, f"the cited quote does not state which={value}: {quote[:80]!r}"
+    return ev, ""
+
+
+def lesson_applied_evidence(
+    lesson_ev: Evidence, outcome: str, detail: str, extra: Mapping[str, Any] | None = None
+) -> Evidence:
+    """extra: more content keys (metric_protocol for a metric-protocol change)."""
     c = lesson_ev.content
     ch: Mapping[str, Any] = c["lesson"].get("proposed_change") or {}
     sup = ch.get("support") or {}
@@ -102,6 +167,7 @@ def lesson_applied_evidence(lesson_ev: Evidence, outcome: str, detail: str) -> E
             "support_evidence_id": support_id,
             "outcome": outcome,
             "detail": detail,
+            **(extra or {}),
         },
         confidence="derived",
         authority="rule",
@@ -162,8 +228,9 @@ def _outcome_of(record: Evidence, reused: bool) -> ApplyOutcome:
     c = record.content
     out = str(c.get("outcome"))
     action: ApplyAction = (
-        "stop" if out == STOPPED_NO_CHANGE else "reeval" if out == "reeval" else "rerun"
-    )
+        "stop" if out in (STOPPED_NO_CHANGE, REJECTED) else "reeval" if out == "reeval"
+        else "rerun"
+    )  # fmt: skip
     return ApplyOutcome(str(c["claim_id"]), action, str(c.get("detail")), record, reused=reused)
 
 
@@ -237,7 +304,8 @@ def reevaluate(out: Path, store: RunStore, lesson_ev: Evidence, planned: Any) ->
     plan_like = {"run_plan", "preflight"}
     assumed = tuple(i for i in orig.links
                     if i not in evidence or evidence[i].kind not in plan_like)  # fmt: skip
-    faithful = bool(c.get("spec_faithful")) and not assumed
+    # the new plan's deviations (a metric-protocol change among them) make it unfaithful
+    faithful = bool(c.get("spec_faithful")) and not assumed and plan_deviation_count(planned) == 0
     run = make_run_evidence(
         result, spec_faithful=faithful, assumption_evidence_ids=() if faithful else assumed,
         source=orig.source,
@@ -262,10 +330,13 @@ def apply_change(
     *,
     input_digest: str,
     llm_factory: Callable[[], LLM] | None = None,
+    policy: ApprovalPolicy | None = None,
 ) -> ApplyOutcome:
     """Apply the lesson's one change (see the module docstring). Raises ValueError for a lesson
     that is not the current one for (claim, trial, input_digest) (a stale lesson is never
-    applied). An earlier application of the same lesson is returned as is (reused)."""
+    applied). An earlier application of the same lesson is returned as is (reused). policy:
+    the approval policy for an unsupported metric-protocol change (None: fail-closed, no
+    approver)."""
     if lesson_ev.kind != "lesson":
         raise ValueError(f"not a lesson: {lesson_ev.kind}")
     evidence = store.load_evidence()
@@ -284,8 +355,10 @@ def apply_change(
     kind = ch.get("kind", "none")
     repo_dir = out / "repo"
 
+    extra: dict[str, Any] = {}
+
     def record(outcome: str, detail: str) -> Evidence:
-        ev = lesson_applied_evidence(lesson_ev, outcome, detail)
+        ev = lesson_applied_evidence(lesson_ev, outcome, detail, extra)
         store.append_evidence(ev)
         return ev
 
@@ -294,6 +367,15 @@ def apply_change(
         return ApplyOutcome(cid, "stop", rec.content["detail"], rec)
 
     target, value = str(ch.get("target")), ch.get("new_value")
+    if metric_protocol_change(kind, target):
+        allowed = _metric_protocol_gate(store, lesson_ev, ch, policy or ApprovalPolicy())
+        if isinstance(allowed, ApplyOutcome):
+            return allowed
+        if allowed.get("authorized_by") == REJECTED:
+            extra["metric_protocol"] = allowed
+            rec = record(REJECTED, f"{target} = {value} not applied: {allowed['why']}")
+            return ApplyOutcome(cid, "stop", rec.content["detail"], rec)
+        extra["metric_protocol"] = allowed
     if kind == "assumption":
         sup = evidence.get(str((ch.get("support") or {}).get("evidence_id")))
         opened = next(
@@ -326,3 +408,51 @@ def apply_change(
         return ApplyOutcome(cid, "reeval", rec.content["detail"], rec, reeval_run=run)
 
     raise ValueError(f"unknown change kind {kind!r}")
+
+
+def _metric_protocol_gate(
+    store: RunStore, lesson_ev: Evidence, ch: Mapping[str, Any], policy: ApprovalPolicy
+) -> dict[str, Any] | ApplyOutcome:
+    """How a metric-protocol change may go ahead: {authorized_by: support, support_kind,
+    support_evidence_id} for a supported one; else the human-only approval gate ->
+    {authorized_by: human, request_id} when a human approved, {authorized_by: rejected, why,
+    request_id?} when rejected or unattended, an ApplyOutcome "stop" while it awaits a human."""
+    evidence = store.load_evidence()
+    sup, why = metric_protocol_support(ch, evidence)
+    if sup is not None:
+        return {"authorized_by": "support", "support_kind": sup.authority,
+                "support_evidence_id": sup.evidence_id}  # fmt: skip
+    c = lesson_ev.content
+    cid, target, value = str(c["claim_id"]), str(ch.get("target")), ch.get("new_value")
+    detail = {
+        "lesson_id": lesson_ev.evidence_id,
+        "target": target,
+        "new_value": value,
+        "rationale": ch.get("rationale", ""),
+        "unsupported": why,
+        "test_set_selection": target == EVAL_PROTOCOL_TARGETS[0] and value == "best",
+    }
+    digest = request_digest("metric_protocol", {"lesson_id": lesson_ev.evidence_id,
+                                                "target": target, "new_value": value})  # fmt: skip
+
+    def request(reason: str) -> Evidence:
+        return approval_request_evidence(
+            action="metric_protocol", subject=cid, cost={"changes": 1}, detail=detail,
+            input_digest=digest, source=lesson_ev.source, links=(lesson_ev.evidence_id,),
+            reason=reason,
+        )  # fmt: skip
+
+    g = gate(evidence, request(""), policy, 1.0)
+    if g.unattended:
+        store.append_evidence(unattended_rejection_evidence(g))
+        return {"authorized_by": REJECTED, "why": f"{why}; {g.rejection_text}"}
+    if g.status == "pending":
+        g = file_request(store.append_evidence, g, request(g.reason), policy)
+    rid = g.request.evidence_id if g.request is not None else None
+    if g.status == "approved":
+        return {"authorized_by": "human", "request_id": rid}
+    if g.status == "rejected":
+        return {"authorized_by": REJECTED, "why": f"{why}; {g.rejection_text}", "request_id": rid}
+    wait = (f"awaiting_approval: metric-protocol change {target} = {value} ({why}): request "
+            f"{str(rid)[:12]} (see `queue`)")  # fmt: skip
+    return ApplyOutcome(cid, "stop", wait, None)

@@ -56,6 +56,12 @@ Eval-code flag: the same for a critic_patch whose detail carries eval_code (it e
 eval file or a train script's eval region): a human always decides ("touches evaluation
 code"); approving it caps the claims at inferred, unattended it is rejected in code.
 
+Metric-protocol change (metric_protocol): a Reflexion lesson that changes how the metric is
+read (metric_source.which / conversion, an eval-split flag) and cites no paper / repo quote
+supporting it (graph/nodes/apply_lesson.py). It ALWAYS needs a human, in every mode including
+off; unattended it is rejected in code and the lesson is recorded as rejected. Approving it
+applies the change as a plan deviation: the claim is capped at inferred.
+
 Metric-computation flag: a critic_patch whose request detail carries metric_lines_touched
 (it edits a line that computes the reported metric, domain/metric_deps.py) ALWAYS needs a
 human, in every mode including off: it is never auto-applied. The queue shows it as
@@ -87,12 +93,12 @@ from reproducer.domain.unknowns import (
     unknown_id_for,
 )
 
-Action = Literal["full_run", "critic_patch", "shared_vault_write"]
+Action = Literal["full_run", "critic_patch", "shared_vault_write", "metric_protocol"]
 DecisionValue = Literal["approved", "rejected"]
 Status = Literal["approved", "rejected", "pending"]
 Mode = Literal["strict", "default", "off"]
 
-ACTIONS: tuple[Action, ...] = ("full_run", "critic_patch", "shared_vault_write")
+ACTIONS: tuple[Action, ...] = ("full_run", "critic_patch", "shared_vault_write", "metric_protocol")
 APPROVAL_ENV = "REPRODUCER_APPROVAL"
 GPU_HOURS_ENV = "REPRODUCER_APPROVE_GPU_HOURS"
 SHARED_VAULT_ENV = "REPRODUCER_SHARED_VAULT"
@@ -234,6 +240,9 @@ def needs_approval(
     disables only the optional ones."""
     if action not in ACTIONS:
         raise ValueError(f"unknown gated action {action!r}")
+    if action == "metric_protocol":
+        return True, ("lesson changes how the metric is read without a supporting paper / repo "
+                      "quote: always needs approval")  # fmt: skip
     if action == "critic_patch" and eval_files:
         return True, (f"patch touches evaluation code ({', '.join(eval_files)}): "
                       "always needs approval")  # fmt: skip
@@ -389,6 +398,8 @@ def requires_human(content: Mapping[str, Any], gpu_hours: float = DEFAULT_GPU_HO
     action = content.get("action")
     if action == "shared_vault_write":
         return "it writes to the shared vault"
+    if action == "metric_protocol":
+        return "it changes how the metric is read"
     if action == "full_run":
         raw = (content.get("cost") or {}).get("gpu_h")
         try:
@@ -660,6 +671,8 @@ def detail_summary(content: Mapping[str, Any], width: int = 100) -> str:
         text = str(d.get("command", ""))
     elif action == "critic_patch":
         text = f"{d.get('file')}: {d.get('rationale', '')}"
+    elif action == "metric_protocol":
+        text = f"{d.get('target')} -> {d.get('new_value')}: {d.get('rationale', '')}"
     else:
         notes = d.get("notes") or []
         text = f"{len(notes)} note(s): " + ", ".join(str(n) for n in notes[:3])
@@ -671,6 +684,15 @@ def detail_summary(content: Mapping[str, Any], width: int = 100) -> str:
 def request_warnings(content: Mapping[str, Any]) -> list[str]:
     """Warning lines for a request (a critic patch that edits metric computation lines, a
     shared train/eval file or evaluation code)."""
+    if content.get("action") == "metric_protocol":
+        d = content.get("detail") or {}
+        out = [f"WARNING: changes how the metric is read ({d.get('target')} -> "
+               f"{d.get('new_value')}) with no supporting quote; approving caps the claim at "
+               "inferred"]  # fmt: skip
+        if d.get("test_set_selection"):
+            out.append("WARNING: which=best not reported by the repo: picks the best test epoch "
+                       "(test_set_selection)")  # fmt: skip
+        return out
     if content.get("action") != "critic_patch":
         return []
     detail = content.get("detail") or {}

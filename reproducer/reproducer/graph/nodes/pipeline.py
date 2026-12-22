@@ -614,6 +614,7 @@ def apply_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, A
         return llm
 
     evidence = store.load_evidence()
+    policy = policy_from_env(deps.get("env", os.environ))  # metric-protocol changes
     for p in state.get("reflect_pending") or ():
         cid = p["claim_id"]
         lesson_ev = evidence.get(p["lesson_id"])
@@ -622,7 +623,7 @@ def apply_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, A
             if lesson_ev is None:
                 raise ValueError(f"lesson {p['lesson_id'][:12]} not in the store")
             res = apply_change(out, store, lesson_ev, input_digest=p["input_digest"],
-                               llm_factory=make_llm)  # fmt: skip
+                               llm_factory=make_llm, policy=policy)  # fmt: skip
         except (ValueError, LLMError, BudgetExceeded) as e:
             failures[cid] = {"trial": trial, "reason": f"apply: {e}"}
             log.append(f"[{cid}] trial {trial}: lesson not applied: {e}")
@@ -635,6 +636,8 @@ def apply_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, A
             log.append(f"[{cid}] trial {trial}: lesson already applied; no new input")
             continue
         log.append(f"[{cid}] trial {trial}: {res.action}: {res.detail}{extra}")
+        if res.action == "stop" and res.record is None:  # e.g. awaiting a human: not again now
+            failures[cid] = {"trial": trial, "reason": res.detail}
         if res.action == "rerun":
             rerun.append(cid)
         if res.record is not None:

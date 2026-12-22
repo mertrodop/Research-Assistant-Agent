@@ -384,6 +384,7 @@ def decide_reflect(
       verified                                 -> done
       reflection of this trial failed here     -> open  "reflection failed: ..."
       lesson of this trial was none            -> open  "reflexion stopped: no grounded change"
+      its metric-protocol change was rejected  -> open  "metric-protocol change rejected: ..."
       applied, command unchanged, changes >= MAX_CHANGES_PER_TRIAL -> open
       applied, command changed                 -> open  waiting for its run (e.g. approval)
       applied, command unchanged               -> (no trial used) the checks below: a fresh
@@ -402,6 +403,8 @@ def decide_reflect(
     applied = info.get("applied")
     if applied == "stopped_no_change":
         return "open", "reflexion stopped: no grounded change"
+    if applied == "rejected":
+        return "open", "metric-protocol change rejected: not applied"
     if applied is not None and info.get("unchanged"):
         if int(info.get("changes") or 1) >= MAX_CHANGES_PER_TRIAL:
             return "open", (

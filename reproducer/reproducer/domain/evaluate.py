@@ -10,7 +10,9 @@ Fidelity reasons (inferred_reasons) are what makes a result inferred, including 
 tolerance is the default bound, sigma None, because the paper states no std). A run resumed
 from a checkpoint (a later segment, run_result resumed_from) gets the protocol reason
 "resumed from checkpoint (epoch k, kind last|best)", plus "resumed from best epoch, not last"
-for a best-only checkpoint: such a run is at most inferred.
+for a best-only checkpoint: such a run is at most inferred. A plan whose metric protocol a
+lesson changed (run_plan deviation notes metric_protocol:<target>) gets metric_protocol_changed,
+and test_set_selection when the lesson set which=best that the repo does not itself report.
 
 
 Unknowns resolved AFTER a run (e.g. a human answer) are compared with the value the run
@@ -73,7 +75,10 @@ ReasonKind = Literal[
     "tolerance_default",  # the pre-registered tolerance is the default (paper states no std)
     "shared_file_patch",  # the run's patch stack edited a shared train/eval file (frozen.py)
     "eval_code_patched",  # ... or ran a human-approved patch to evaluation code (frozen.py)
+    "metric_protocol_changed",  # a lesson changed how the metric is read (plan deviation)
+    "test_set_selection",  # ... to which=best that the repo does not itself report
 ]
+METRIC_PROTOCOL_FIELD = "metric_protocol:"  # run_plan deviation notes of such a change
 Verdict = Literal["within_tolerance", "outside_tolerance", "no_completed_run"]
 UNPINNED_PREFIX = "unpinned:"
 ENV_PLAN_LOCATOR = "env_plan"
@@ -371,7 +376,13 @@ def _recorded_reasons(
         out.append(InferredReason(kind="plan_deviation", text=_deviation_text(d), evidence_ids=pid))
     notes = [n for n in pc.get("notes", ()) if isinstance(n, Mapping)]
     for n in notes:
-        if n.get("status") == "deviation":
+        field = str(n.get("field"))
+        if n.get("status") == "deviation" and field.startswith(METRIC_PROTOCOL_FIELD):
+            kind: ReasonKind = ("test_set_selection" if field.endswith(":test_set_selection")
+                                else "metric_protocol_changed")  # fmt: skip
+            out.append(InferredReason(kind=kind, text=f"{field}: {n.get('detail')}",
+                                      evidence_ids=pid))  # fmt: skip
+        elif n.get("status") == "deviation":
             out.append(InferredReason(kind="plan_deviation",
                                       text=f"{n.get('field')}: {n.get('detail')}",
                                       evidence_ids=pid))  # fmt: skip

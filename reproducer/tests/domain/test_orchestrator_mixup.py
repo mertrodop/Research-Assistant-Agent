@@ -469,8 +469,9 @@ def test_cifar100_claim_on_a_cifar10_only_script_is_not_planned(ctx: dict[str, A
     c100 = ClaimMap.model_validate(_claim("c100", [("--model", "ResNet18")]), context=ctx)
     assert dataset_unreachable(CLAIMS["c10"], c10, ev, SRC) is None
     assert dataset_unreachable(CLAIMS["c100"], c100, ev, SRC) == (
-        "dataset 'cifar100' (CIFAR100) is not loaded by the repo: no claim flag selects it and "
-        "the scanned dataset calls load only CIFAR10 (train.py:15), CIFAR10 (train.py:16)"
+        "not_planned: dataset_not_in_repo (cifar100): CIFAR100 is not loaded by the repo: no "
+        "claim flag selects it and the scanned dataset calls load only CIFAR10 (train.py:15), "
+        "CIFAR10 (train.py:16)"
     )
 
 

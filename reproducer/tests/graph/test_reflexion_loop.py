@@ -22,6 +22,7 @@ import pytest
 from test_pipeline import run_pipeline
 from test_setup_graph import Fakes
 
+from reproducer.domain.approval import register_approval_handler, unregister_approval_handler
 from reproducer.domain.evidence import Evidence
 from reproducer.graph.nodes.apply_lesson import apply_change, trial_causes
 from reproducer.graph.nodes.smoke import PROBE_OK
@@ -305,11 +306,8 @@ def test_toy_miss_then_paper_grounded_arg_lesson_then_verified(tmp_path: Path) -
     assert "reflect" not in again.llm_nodes and "orchestrator" not in again.llm_nodes
 
 
-def test_eval_protocol_lesson_reevaluates_without_running(tmp_path: Path) -> None:
-    out, spec = make_toy(tmp_path)
-
-    def log(dataset: str, epochs: int, noise: float) -> list[float]:
-        return [2.05, 2.0, 5.0] if dataset == "toyA" else [9.0, 9.0, 9.0]
+def which_best_reflector(support: Callable[[str], dict[str, Any] | None]) -> Reflector:
+    """toyA trial 1: switch metric_source.which last -> best (support: prompt -> citation)."""
 
     def reflector(cid: str, trial: int, prompt: str) -> dict[str, Any]:
         if cid == "toyA_err" and trial == 1:
@@ -317,7 +315,7 @@ def test_eval_protocol_lesson_reevaluates_without_running(tmp_path: Path) -> Non
                 "kind": "eval_protocol",
                 "target": "metric_source.which",
                 "new_value": "best",
-                "support": None,
+                "support": support(prompt),
                 "rationale": "the best epoch matches; the checkpoint is open",
             }
             return lesson(cid, trial, "eval_protocol", "The final epoch jumps to 5.0 while the "
@@ -325,19 +323,104 @@ def test_eval_protocol_lesson_reevaluates_without_running(tmp_path: Path) -> Non
                           ch)  # fmt: skip
         return stop(cid, trial, prompt)
 
-    fakes = ToyFakes(reflector=reflector, log=log)
-    final = run_toy(out, spec, fakes)
-    store = RunStore(out)
+    return reflector
+
+
+def jumpy_log(dataset: str, epochs: int, noise: float) -> list[float]:
+    return [2.05, 2.0, 5.0] if dataset == "toyA" else [9.0, 9.0, 9.0]
+
+
+BEST_HINT = "the reported numbers are the best epoch"
+
+
+def best_support(prompt: str) -> dict[str, Any]:
+    """A repo citation stating "best" (make_toy noise_help with BEST_HINT)."""
+    return {"evidence_id": alias_of(prompt, "train.py code"), "quote": BEST_HINT}
+
+
+def assert_reeval_capped(final: dict[str, Any], store: RunStore, fakes: ToyFakes) -> None:
+    """toyA verified by the re-evaluation (no new run) but capped at inferred."""
     assert statuses(final)["toyA_err"] == "verified"
     runs = [ev for ev in kinds(store, "run_result") if ev.content["claim_id"] == "toyA_err"]
     assert len(runs) == 2 and len([c for c in fakes.full_runs if "toyA" in c]) == 1
     reeval = runs[1].content
     assert reeval["reeval_of"] == runs[0].evidence_id and reeval["gpu_hours"] == 0.0
     assert reeval["metrics"]["test_error"] == pytest.approx(2.0)
+    assert reeval["spec_faithful"] is False  # the metric protocol changed
     les = next(ev for ev in kinds(store, "lesson") if ev.content["claim_id"] == "toyA_err")
     assert les.evidence_id in runs[1].links and runs[0].evidence_id in runs[1].links
     plan = [ev for ev in kinds(store, "run_plan") if ev.content["claim_id"] == "toyA_err"][-1]
     assert plan.content["plan"]["metric_source"]["which"] == "best"
+    dev = {n["field"] for n in plan.content["notes"] if n["status"] == "deviation"}
+    assert {"metric_protocol:metric_source.which", "metric_protocol:test_set_selection"} <= dev
+    ev_a = final["evaluations"]["toyA_err"]
+    assert ev_a.fidelity == "inferred" and ev_a.run_fidelity == "inferred"
+    reasons = {r.kind for r in ev_a.inferred_reasons}
+    # the toy repo prints every epoch, never a running best: which=best is test-set selection
+    assert {"metric_protocol_changed", "test_set_selection"} <= reasons
+
+
+def test_unsupported_which_switch_needs_a_human_unattended_rejected(tmp_path: Path) -> None:
+    out, spec = make_toy(tmp_path)
+    fakes = ToyFakes(reflector=which_best_reflector(lambda prompt: None), log=jumpy_log)
+    final = run_toy(out, spec, fakes)  # no approver configured: unattended, fail-closed
+    store = RunStore(out)
+    assert statuses(final)["toyA_err"] == "open"
+    runs = [ev for ev in kinds(store, "run_result") if ev.content["claim_id"] == "toyA_err"]
+    assert len(runs) == 1  # nothing re-evaluated
+    rec = next(ev for ev in kinds(store, "lesson_applied") if ev.content["claim_id"] == "toyA_err")
+    assert rec.content["outcome"] == "rejected"
+    assert rec.content["metric_protocol"]["authorized_by"] == "rejected"
+    assert "no supporting quote" in rec.content["detail"]
+    auto = [ev for ev in kinds(store, "approval_auto_rejected")
+            if ev.content["action"] == "metric_protocol"]  # fmt: skip
+    assert len(auto) == 1 and auto[0].content["reason"] == "no_approver"
+    plans = [ev for ev in kinds(store, "run_plan") if ev.content["claim_id"] == "toyA_err"]
+    assert all(p.content["plan"]["metric_source"]["which"] == "last" for p in plans)
+    assert final["evaluations"]["toyA_err"].our_value == pytest.approx(5.0)
+    log = "\n".join(final["reflexion_log"])
+    assert "[toyA_err] trial 1: stop: metric_source.which = best not applied" in log
+
+
+def test_eval_protocol_lesson_reevaluates_without_running(tmp_path: Path) -> None:
+    # the which switch is supported by a repo quote stating "best": applied without a human,
+    # re-evaluated (no run), recorded as a deviation and capped at inferred
+    out, spec = make_toy(tmp_path, noise_help=f"std of the input noise ({BEST_HINT})")
+
+    fakes = ToyFakes(reflector=which_best_reflector(best_support), log=jumpy_log)
+    final = run_toy(out, spec, fakes)
+    store = RunStore(out)
+    assert_reeval_capped(final, store, fakes)
+    rec = next(ev for ev in kinds(store, "lesson_applied") if ev.content["claim_id"] == "toyA_err")
+    mp = rec.content["metric_protocol"]
+    assert mp["authorized_by"] == "support" and mp["support_kind"] == "repo"
+    assert not [ev for ev in kinds(store, "approval_request")
+                if ev.content["action"] == "metric_protocol"]  # fmt: skip
+
+
+def test_approved_unsupported_which_switch_is_applied_capped(tmp_path: Path) -> None:
+    out, spec = make_toy(tmp_path)
+    seen: list[Evidence] = []
+
+    def human(request: Evidence) -> tuple[str, str]:
+        seen.append(request)
+        return "approved", "checked the paper's protocol"
+
+    register_approval_handler("relay", human, relays_human=True)  # type: ignore[arg-type]
+    try:
+        fakes = ToyFakes(reflector=which_best_reflector(lambda prompt: None), log=jumpy_log)
+        final, _ = run_pipeline(out, spec, fakes, reflect=True,
+                                env={"REPRODUCER_APPROVAL": "off",
+                                     "REPRODUCER_APPROVER": "relay"})  # fmt: skip
+    finally:
+        unregister_approval_handler("relay")
+    store = RunStore(out)
+    mp_req = [r for r in seen if r.content["action"] == "metric_protocol"]
+    assert len(mp_req) == 1 and mp_req[0].content["detail"]["test_set_selection"] is True
+    assert_reeval_capped(final, store, fakes)
+    rec = next(ev for ev in kinds(store, "lesson_applied") if ev.content["claim_id"] == "toyA_err")
+    assert rec.content["metric_protocol"] == {"authorized_by": "human",
+                                              "request_id": mp_req[0].evidence_id}  # fmt: skip
 
 
 def test_assumption_lesson_resolves_the_unknown_then_reruns(tmp_path: Path) -> None:
@@ -432,7 +515,8 @@ def test_only_claim_runs_and_reflects_one_claim_others_untouched(tmp_path: Path)
 
 
 def test_breaker_trips_after_three_trials(tmp_path: Path) -> None:
-    out, spec = make_toy(tmp_path)
+    # the which switch cites a repo quote (metric-protocol gate): it is applied
+    out, spec = make_toy(tmp_path, noise_help=f"std of the input noise ({BEST_HINT})")
 
     def reflector(cid: str, trial: int, prompt: str) -> dict[str, Any]:
         if cid == "toyA_err" or trial == 2:
@@ -441,7 +525,7 @@ def test_breaker_trips_after_three_trials(tmp_path: Path) -> None:
             "kind": "eval_protocol",
             "target": "metric_source.which",
             "new_value": "best",
-            "support": None,
+            "support": best_support(prompt),
             "rationale": "try the best epoch; the checkpoint is not stated",
         }
         return lesson(cid, trial, "eval_protocol", "The checkpoint is not stated; the best "
@@ -564,7 +648,8 @@ def test_repeated_unchanged_commands_stop_the_loop(tmp_path: Path) -> None:
 
 
 def test_max_trials_env_limits_the_loop(tmp_path: Path) -> None:
-    out, spec = make_toy(tmp_path)
+    # the which switch cites a repo quote (metric-protocol gate): it is applied
+    out, spec = make_toy(tmp_path, noise_help=f"std of the input noise ({BEST_HINT})")
 
     def reflector(cid: str, trial: int, prompt: str) -> dict[str, Any]:
         if cid == "toyA_err" or trial == 2:
@@ -573,7 +658,7 @@ def test_max_trials_env_limits_the_loop(tmp_path: Path) -> None:
             "kind": "eval_protocol",
             "target": "metric_source.which",
             "new_value": "best",
-            "support": None,
+            "support": best_support(prompt),
             "rationale": "the checkpoint is not stated",
         }
         return lesson(cid, trial, "eval_protocol", "The checkpoint is not stated.", ch)

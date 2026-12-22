@@ -293,6 +293,24 @@ def test_random_erasing_shape_resumes_in_same_workdir_with_resume_path(
     assert pf[-1].content["estimate_h"] == pytest.approx(600 / 3600, abs=1e-3)
 
 
+def test_resumed_segment_progress_counts_from_the_checkpoint_epoch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[int] = []
+    real = ex._Progress
+
+    class Recorder(real):  # type: ignore[misc, valid-type]
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            super().__init__(*a, **kw)
+            seen.append(self.done_before)
+
+    monkeypatch.setattr(ex, "_Progress", Recorder)
+    h = _harness(tmp_path, monkeypatch, RE_TRAIN, RE_SPEC, "python train.py --epochs 3")
+    _interrupt_first(h, Interrupted({"checkpoint/checkpoint.pth.tar": "w2"}, RE_LOG1))
+    h.reproduce(Finishing())
+    assert seen == [0, 2]  # the first segment from 0; the resumed one from its epoch label 2
+
+
 def test_mixup_shape_store_true_best_checkpoint_and_ledger_note(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -426,8 +444,10 @@ def test_killed_cli_without_run_result_is_recorded_then_resumed(
     (h.out / "evidence.jsonl").write_text("\n".join(keep) + "\n")
     h.store = RunStore(h.out)
     second = Finishing()
-    [run] = h.reproduce(second)
+    logged: list[str] = []
+    [run] = ex.run_claims(h.out, h.store, {**h.deps, "runner": second}, log=logged.append)
     assert second.cmd[-2:] == ["--resume", "checkpoint/checkpoint.pth.tar"]
+    assert any(ln.strip().startswith("lost run:") for ln in logged)  # printed when recorded
     killed = [e for e in h.kinds("run_result") if e.content.get("status") == "aborted"]
     assert len(killed) == 1 and killed[0].content["abort_reason"].startswith("lost:")
     assert killed[0].content["interruption"] == "lost"

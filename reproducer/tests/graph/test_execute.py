@@ -265,6 +265,16 @@ def test_progress_line() -> None:
     assert progress_line("loading...\n", PATTERN, 200) is None
 
 
+def test_progress_line_counts_a_resumed_run_from_its_epoch_label() -> None:
+    # resumed from epoch 115 of 200: the first metric line of the segment is epoch 116 of
+    # the run (total progress), not 1 of the 85 remaining
+    tail = "Epoch: 116\ntest_acc: 0.9\n"
+    line = progress_line(tail, PATTERN, 200, done_before=115)
+    assert line is not None and line.startswith("epoch 116/200 done")
+    assert progress_line("Epoch: 116\n", PATTERN, 200, done_before=115) == (
+        "epoch 115/200 done, current 'Epoch 116'")  # fmt: skip
+
+
 # --- spec_faithful ---------------------------------------------------------------------------
 
 CLEAN = {
