@@ -66,6 +66,15 @@ _INFRA_RE = re.compile(
 _NO_FILE_RE = re.compile(r"No such file or directory: '(?P<path>[^']+)'")
 _COMPILE_ERRORS = frozenset({"SyntaxError", "IndentationError", "TabError"})
 _NO_MODULE_RE = re.compile(r"No module named '(?P<mod>[\w.]+)'")
+# transformers' backend check: "<X> requires the SentencePiece library but it was not found"
+_BACKEND_RE = re.compile(
+    r"requires the (?:\S+ )?(?P<lib>[A-Za-z][\w-]*) library but it was not found"
+)
+_BACKEND_PIP = {
+    "sentencepiece": "sentencepiece",
+    "protobuf": "protobuf",
+    "tokenizers": "tokenizers",
+}  # never a framework (PyTorch, TensorFlow, Flax)
 _STTY_RE = re.compile(r"\bstty\b")
 _NO_TTY_MSG = "Inappropriate ioctl for device"
 ASYNC_KWARG_RE = re.compile(r"\.(?:cuda|to)\s*\((?:[^()]|\([^()]*\))*?\basync(?=\s*=)")
@@ -284,6 +293,14 @@ def classify(smoke: Mapping[str, Any], ctx: ClassifyContext) -> Classification:
         )  # fmt: skip
 
     if exc in ("ModuleNotFoundError", "ImportError"):
+        b = _BACKEND_RE.search(msg)
+        pkg = _BACKEND_PIP.get(b["lib"].lower()) if b else None
+        if pkg is not None:
+            return Classification(
+                cls="known", pattern="missing_module",
+                params={"module": pkg, "package": pkg},
+                reason=f"library {b['lib']!r} required by transformers is not installed",  # type: ignore[index]
+            )  # fmt: skip
         m = _NO_MODULE_RE.search(msg)
         if m:
             top = m["mod"].split(".", 1)[0]

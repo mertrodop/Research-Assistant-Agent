@@ -752,3 +752,51 @@ def reap_container(name: str) -> dict[str, Any]:
     except (OSError, subprocess.SubprocessError):
         pass
     return info
+
+
+_PACKAGES_SCRIPT = (
+    "import json\nfrom importlib import metadata\n"
+    "out = {}\n"
+    "for d in metadata.distributions():\n"
+    "    n = d.metadata.get('Name')\n"
+    "    if n:\n"
+    "        out.setdefault(n, d.version)\n"
+    "print('REPRODUCER_PACKAGES ' + json.dumps(out, sort_keys=True))\n"
+)
+
+
+def installed_packages(image: str, timeout_s: float = 120.0) -> dict[str, str]:
+    """name -> version of every distribution in the image (our script, network none, no repo
+    code). {} when the image cannot be inspected."""
+    import json
+    import subprocess
+
+    try:
+        r = subprocess.run(["docker", "run", "--rm", "--pull", "never", "--network", "none",
+                            "--entrypoint", "python", image, "-I", "-c", _PACKAGES_SCRIPT],
+                           capture_output=True, text=True, timeout=timeout_s)  # fmt: skip
+    except (subprocess.TimeoutExpired, OSError):
+        return {}
+    line = next((ln for ln in r.stdout.splitlines() if ln.startswith("REPRODUCER_PACKAGES ")), "")
+    return dict(json.loads(line.split(" ", 1)[1])) if line else {}
+
+
+def pip_check(image: str, timeout_s: float = 180.0, pull: bool = False) -> tuple[bool, str]:
+    """(ok, output) of `python -m pip check` in the image (network none, no repo code). pull:
+    fetch a missing image first (the public base image: a BuildKit build does not keep it in
+    the local image store); our own images are never pulled."""
+    import subprocess
+
+    try:
+        r = subprocess.run(["docker", "run", "--rm", "--pull", "missing" if pull else "never",
+                            "--network", "none",
+                            "--entrypoint", "python", image, "-I", "-m", "pip", "check",
+                            "--disable-pip-version-check"],
+                           capture_output=True, text=True,
+                           timeout=timeout_s + (600 if pull else 0))  # fmt: skip
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return False, f"pip check could not run: {type(e).__name__}"
+    out = (r.stdout + r.stderr).strip()[-4000:]
+    if r.returncode not in (0, 1):  # docker itself failed (e.g. 125: no such image), not pip
+        return True, f"pip check could not run (exit {r.returncode}): {out[-500:]}"
+    return r.returncode == 0, out

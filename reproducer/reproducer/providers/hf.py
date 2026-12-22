@@ -43,6 +43,21 @@ def hf_cache_dir(out_dir: Path, env: Mapping[str, str] | None = None) -> Path:
     return (Path(out_dir).resolve().parent / "_cache" / "hf").resolve()
 
 
+XET_ENV = "HF_XET_CACHE"
+
+
+def configure_host_env(out_dir: Path, env: Any = None) -> Path:
+    """At CLI start-up, before huggingface_hub / hf_xet are imported (both read their env once):
+    the xet client's chunk cache and logs go to <cache>/xet, not ~/.cache/huggingface/xet
+    (it resolves HF_XET_CACHE, then HF_HOME/xet, then ~/.cache/huggingface/xet). Telemetry off.
+    Returns the xet dir."""
+    env = os.environ if env is None else env
+    xet = hf_cache_dir(Path(out_dir), env) / "xet"
+    env[XET_ENV] = str(xet)
+    env.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+    return xet
+
+
 def redact(text: str, token: str | None) -> str:
     return text.replace(token, "***") if token else text
 
@@ -155,11 +170,27 @@ def image_versions(image: str, packages: tuple[str, ...] = PREPARE_PINNED) -> di
     return {} if line is None else dict(json.loads(line[len("HF_VERSIONS ") :]))
 
 
-def prepare_dockerfile(versions: Mapping[str, str]) -> str:
-    """The prepare image: base + pinned packages, nothing else (no COPY, no context)."""
+def prepare_dockerfile(versions: Mapping[str, str], cutoff: str | None = None) -> str:
+    """The prepare image: base + pinned packages, nothing else (no COPY, no context).
+    cutoff (the repo commit date, UTC): our pinned pip first, the exact versions without
+    dependencies and without a cutoff, then their dependencies resolved with
+    --uploaded-prior-to cutoff (env_rules: the repo image does the same). Without a cutoff,
+    compatibility bounds for datasets 2.x stand in (numpy < 2, pyarrow < 15, old fsspec)."""
+    from reproducer.domain.env_rules import RESOLVER_PIP
+
     if "datasets" not in versions:
         raise ValueError("no datasets version to build the prepare image with")
     pins = " ".join(f'"{n}=={v}"' for n, v in sorted(versions.items()))
+    if cutoff is not None:
+        lines = "".join(f"{n}=={v}\\n" for n, v in sorted(versions.items()))
+        return (f"FROM {PREPARE_BASE}\n"
+                "RUN pip install --no-cache-dir --disable-pip-version-check "
+                f"\"{RESOLVER_PIP}\" \\\n"
+                f"    && pip install --no-cache-dir --no-deps {pins} \\\n"
+                f"    && printf '{lines}' > /tmp/pins.txt \\\n"
+                f"    && pip install --no-cache-dir -c /tmp/pins.txt --uploaded-prior-to "
+                f"{cutoff} {pins} \\\n"
+                f"    && rm /tmp/pins.txt\n")  # fmt: skip
     major = int(str(versions["datasets"]).split(".")[0])
     extra = ' "numpy<2"' if major < 3 else ""  # datasets 2.x predates numpy 2
     if major < 3 and "pyarrow" not in versions:  # no repo image to read it from
@@ -171,24 +202,25 @@ def prepare_dockerfile(versions: Mapping[str, str]) -> str:
             f"RUN pip install --no-cache-dir {pins}{extra}\n")  # fmt: skip
 
 
-def prepare_image_tag(versions: Mapping[str, str]) -> str:
+def prepare_image_tag(versions: Mapping[str, str], cutoff: str | None = None) -> str:
     import hashlib
 
-    digest = hashlib.sha256(prepare_dockerfile(versions).encode()).hexdigest()[:12]
+    digest = hashlib.sha256(prepare_dockerfile(versions, cutoff).encode()).hexdigest()[:12]
     return f"reproducer/hf-prepare:datasets-{versions['datasets']}-{digest}"
 
 
 def ensure_prepare_image(versions: Mapping[str, str], *, log_path: Path,
-                         timeout_s: float = 1800.0) -> str:  # fmt: skip
+                         timeout_s: float = 1800.0, cutoff: str | None = None) -> str:  # fmt: skip
     """Build the prepare image once (tag = datasets version + Dockerfile digest); returns the
     tag. `docker build -` reads the Dockerfile from stdin: there is no build context."""
     import subprocess
 
-    tag = prepare_image_tag(versions)
+    tag = prepare_image_tag(versions, cutoff)
     if subprocess.run(["docker", "image", "inspect", tag], capture_output=True).returncode == 0:
         return tag
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    r = subprocess.run(["docker", "build", "-t", tag, "-"], input=prepare_dockerfile(versions),
+    r = subprocess.run(["docker", "build", "-t", tag, "-"],
+                       input=prepare_dockerfile(versions, cutoff),
                        capture_output=True, text=True, timeout=timeout_s)  # fmt: skip
     log_path.write_text(r.stdout + r.stderr)
     if r.returncode != 0:
@@ -274,3 +306,71 @@ def prepare_dataset(asset: HfAsset, revision: str, cache: Path, image: str, *, l
     res = json.loads(line[len(RESULT_PREFIX) :])
     return Prepared(True, tuple(res.get("dirs", ())), res.get("splits", {}),
                     res.get("datasets_version"))  # fmt: skip
+
+
+# --- offline probe: does this datasets version load the prepared dataset offline? ----------
+# Our script (never repo code), network none, in a clean prepare image: the call the repo makes
+# (load_dataset(id, config), no revision) with the containers' offline env.
+PROBE_SCRIPT = r"""
+import json, sys, traceback
+p = json.loads(sys.argv[1])
+try:
+    import datasets
+    from datasets import load_dataset
+    d = load_dataset(p["repo_id"], p.get("config"))
+    print("HF_PROBE_RESULT " + json.dumps({"ok": True, "datasets_version": datasets.__version__,
+                                           "splits": {k: len(v) for k, v in d.items()}}))
+except Exception as e:
+    tb = traceback.format_exc().strip().splitlines()
+    print("HF_PROBE_RESULT " + json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"[:600],
+                                           "where": tb[-3:]}))
+"""
+PROBE_PREFIX = "HF_PROBE_RESULT "
+# datasets releases tried, ascending, when the repo's pin cannot load offline (2.16.0 is the
+# first that reloads a Hub dataset from its processed cache); the lowest that works is used
+DATASETS_OFFLINE_CANDIDATES = ("2.16.0", "2.16.1", "2.17.0", "2.17.1", "2.18.0", "2.19.0",
+                               "2.19.1", "2.19.2", "2.20.0", "2.21.0", "3.0.0")  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Probe:
+    ok: bool
+    error: str | None = None
+    datasets_version: str | None = None
+
+
+def probe_args(image: str, cache: Path, payload: str, name: str) -> list[str]:
+    return ["docker", "run", "--rm", "--name", name, "--network", "none",
+            "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp:rw,size=1g",
+            "--memory", "4g", "--cpus", "2", "--pids-limit", "256",
+            "-e", "HOME=/tmp", "-e", f"HF_HOME={CONTAINER_HF}", "-e", "HF_HUB_OFFLINE=1",
+            "-e", "HF_DATASETS_OFFLINE=1", "-e", "TRANSFORMERS_OFFLINE=1",
+            "-e", "HF_HUB_DISABLE_TELEMETRY=1",
+            "-v", f"{Path(cache).resolve()}:{CONTAINER_HF}:rw", "-w", "/tmp",
+            "--entrypoint", "python", image, "-I", "-c", PROBE_SCRIPT, payload]  # fmt: skip
+
+
+def probe_offline(asset: HfAsset, cache: Path, image: str, *, log_path: Path,
+                  timeout_s: float = 900.0) -> Probe:  # fmt: skip
+    """Load the prepared dataset offline in `image` (a clean prepare image) as the repo would."""
+    import json
+    import subprocess
+    import uuid
+
+    payload = json.dumps({"repo_id": asset.repo_id, "config": asset.config})
+    name = f"reproducer-hf-probe-{uuid.uuid4().hex[:12]}"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        r = subprocess.run(probe_args(image, cache, payload, name), capture_output=True,
+                           text=True, timeout=timeout_s)  # fmt: skip
+    except subprocess.TimeoutExpired:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+        return Probe(False, error=f"offline probe timed out after {timeout_s:.0f}s")
+    log_path.write_text(r.stdout + r.stderr)
+    line = next((ln for ln in r.stdout.splitlines() if ln.startswith(PROBE_PREFIX)), None)
+    if line is None:
+        tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or [""]
+        return Probe(False, error=f"exit {r.returncode}: {tail[0][:300]}")
+    res = json.loads(line[len(PROBE_PREFIX) :])
+    return Probe(bool(res.get("ok")), res.get("error"), res.get("datasets_version"))

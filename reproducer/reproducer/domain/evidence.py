@@ -188,6 +188,30 @@ EvidenceKind = Literal[
     "triage_lift",  # the triage node's check of a human's lift of a repo_mismatch (rule,
     # derived): {claim_id, finding_id, answer_id, path, line, commit, valid, reason}; links:
     # the finding + the human_input. A valid lift makes the finding stop counting
+    "pin_conflict",  # subtask A stated a version for a package a requirement file lists with
+    # another one (rule, derived; domain/pins.py): {package, file_spec, file_path, line_no,
+    # llm_version, used}; links: the file's '#parsed' evidence + subtask A. The file wins
+    "env_deviation",  # a package version changed from the repo's pin after an observed failure
+    # (rule, derived; graph/nodes/data.py): {package, pinned, used, reason, error_evidence_id,
+    # tried}; links: the failure evidence. Runs in that image are inferred (env_version_deviation)
+    "dataset_offline_probe",  # our offline load of a prepared HF dataset in a clean prepare
+    # image (execution, observed): {repo_id, config, revision, datasets_version, image, ok,
+    # error}. Never repo code
+    "env_resolution",  # the packages an image resolved to with a date cutoff (execution,
+    # observed): {image, cutoff, resolver_pip, pip, packages {name: version}}; links: env_plan
+    "pypi_release",  # the PyPI upload date of an exact pin (execution, observed; our host
+    # code, providers/pypi.py): {package, version, upload_time, url}; the freeze date of
+    # date-matched resolution is the newest of them, capped at the commit date
+    "output_selector",  # D65: code's check of an LLM-proposed output selector against a real
+    # run's outputs (rule, derived): {claim_id, notebook, selector, conversion, ok, value,
+    # reason, run_evidence_id, run_id}; links: claim_mapping, the run's smoke/run evidence,
+    # paper_claim. ok false -> Unknown output_selector_<claim_id>, the claim is not planned
+    "smoke_reused_as_run",  # D65: an eval-only notebook whose smoke executed the whole notebook
+    # successfully: that execution is the claims' run (execution, observed): {notebook,
+    # smoke_evidence_id, run_id, run_digest, claim_ids, cells_executed}; links: the smoke
+    "command",  # a command made by code, not read from the repo (rule, derived): locator
+    # '<path>#commands', content {parser: commands, result: [{path, line, source}]}; for a
+    # notebook entrypoint the papermill command from its path + parameters cell. Never an LLM
     "store_repaired",  # `repair-store` moved a torn (newline-less) final line of a store file
     # aside, or a complete last line that is not JSON (rule, derived): {file, torn_path,
     # reason torn | corrupt_json, torn_bytes, torn_sha256, offset, at}
@@ -276,12 +300,28 @@ class Evidence(_Frozen):
 
     @model_validator(mode="after")
     def _check_triage_kinds(self) -> Self:
-        if self.kind in ("triage", "compute_estimate", "triage_lift", "no_entrypoint") and (
-            self.authority != "rule" or self.confidence != "derived"
-        ):
+        if self.kind in (
+            "triage",
+            "compute_estimate",
+            "triage_lift",
+            "no_entrypoint",
+            "pin_conflict",
+            "env_deviation",
+            "command",
+            "output_selector",
+        ) and (self.authority != "rule" or self.confidence != "derived"):
             raise ValueError(f"{self.kind} evidence requires authority='rule', "
                              f"confidence='derived', got authority={self.authority!r}, "
                              f"confidence={self.confidence!r}")  # fmt: skip
+        if self.kind in (
+            "dataset_offline_probe",
+            "env_resolution",
+            "smoke_reused_as_run",
+            "pypi_release",
+        ) and (self.authority != "execution" or self.confidence != "observed"):
+            raise ValueError(
+                f"{self.kind} evidence requires authority='execution', confidence='observed'"
+            )
         if self.kind == "paper_contradiction" and (
             self.authority != "paper" or self.confidence != "observed" or not self.links
         ):

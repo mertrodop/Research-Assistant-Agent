@@ -38,7 +38,7 @@ import os
 import posixpath
 import re
 import shlex
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -91,6 +91,12 @@ from reproducer.domain.setup_value import UNPARSEABLE
 from reproducer.domain.train_config import train_config_evidence
 from reproducer.domain.unknowns import Assumption, UnknownOpened, fold_unknowns, unknown_id_for
 from reproducer.graph.eviction import call_with_eviction, markdown_sections, shrink_prompt
+from reproducer.graph.nodes.shared_runs import (
+    SELECTOR_UNKNOWN,
+    notebook_runs,
+    selector_evidence,
+    selectors_prompt,
+)
 from reproducer.graph.nodes.subtasks import load_repo_facts
 from reproducer.providers.git import read_text
 from reproducer.providers.llm import LLM
@@ -593,7 +599,8 @@ def input_digest(
     facts = {f["evidence_id"] for per in context.get("scale_facts", {}).values()
              for f in per.values()}  # fmt: skip
     ns = {context["namespace_evidence_id"]} if context.get("namespace_evidence_id") else set()
-    used = sorted({*target.used_ids, *context["texts"], *facts, *ns})
+    runs = set(context.get("selector_run_ids", ()))  # D65: the runs selectors are checked on
+    used = sorted({*target.used_ids, *context["texts"], *facts, *ns, *runs})
     payload = canonical_json({"paper": paper, "source": target.source, "evidence_ids": used})
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -787,10 +794,13 @@ def setup_check_notes(
     return tuple(notes), tuple(devs)
 
 
-def _cited_ids(mapping: ClaimMapping) -> list[str]:
-    ids = {c.metric.metric_line_ref for c in mapping.claims}
-    ids |= {c.metric.metric_line_quote.evidence_id for c in mapping.claims}
-    ids |= {c.metric.scale_citation.evidence_id for c in mapping.claims}
+def _cited_ids(mapping: ClaimMapping, context: Mapping[str, Any] | None = None) -> list[str]:
+    ms = [c.metric for c in mapping.claims if c.metric is not None]  # D65: selector claims
+    ids = {m.metric_line_ref for m in ms}
+    if any(c.output_selector is not None for c in mapping.claims):  # the runs selectors read
+        ids |= set((context or {}).get("selector_run_ids", ()))
+    ids |= {m.metric_line_quote.evidence_id for m in ms}
+    ids |= {m.scale_citation.evidence_id for m in ms}
     ids |= {s.repo_citation.evidence_id for s in mapping.setup_checks}
     return sorted(ids)
 
@@ -916,6 +926,74 @@ def namespace_notes(
     return tuple(out)
 
 
+def notebook_entrypoints(evidence: Mapping[str, Evidence]) -> list[str]:
+    """Notebook entrypoints with a code-made papermill command (D63)."""
+    _, _, repo = repo_evidence(evidence)
+    _, scan = load_repo_facts(repo)
+    return [c.path for c in scan.candidates
+            if c.path.endswith(".ipynb") and _command_lines(repo, c.path)]  # fmt: skip
+
+
+def entry_spec(evidence: Mapping[str, Evidence], path: str) -> tuple[ArgOption, ...]:
+    """The argparse spec of an entrypoint (a notebook: its parameters cell as options)."""
+    _, _, repo = repo_evidence(evidence)
+    _, scan = load_repo_facts(repo)
+    for c in scan.candidates:
+        if c.path == path:
+            return tuple(ArgOption.model_validate(a.model_dump()) for a in c.arguments)
+    raise ValueError(f"{path} is not an entrypoint candidate")
+
+
+def plan_selector_claim(
+    cm: ClaimMap,
+    claim: ResultClaim,
+    claim_ev: Evidence,
+    mapping_evidence: Evidence,
+    evidence: Mapping[str, Evidence],
+    target: PlanTarget,
+    context: Mapping[str, Any],
+    all_claims: Sequence[ResultClaim],
+    paper_setup: Iterable[Evidence],
+    answers: Answers | None,
+    lessons: Sequence[LessonOverride],
+) -> tuple[Evidence, tuple[Any, ...] | None, str]:
+    """D65: (output_selector evidence, (plan, assumptions, notes, argv) or None, why not).
+    Code checks the selector against the newest of our runs of its notebook (exists,
+    numeric, key names the claim's dataset, model terms and metric); a failed check is
+    "not_planned: output_selector (...)" and opens Unknown output_selector_<claim_id>
+    (run_orchestrator). The plan runs the notebook's papermill command (D63)."""
+    sel = cm.output_selector
+    assert sel is not None
+    run = context.get("notebook_runs", {}).get(sel.notebook)
+    links = (mapping_evidence.evidence_id, claim_ev.evidence_id)
+    sel_ev = selector_evidence(sel, claim, all_claims, run, source=target.source, links=links)
+    if not sel_ev.content["ok"]:
+        return sel_ev, None, f"{NOT_PLANNED}: output_selector ({sel_ev.content['reason']})"
+    _, _, repo = repo_evidence(evidence)
+    lines = _command_lines(repo, sel.notebook)
+    if not lines:
+        return sel_ev, None, f"{NOT_PLANNED}: output_selector ({sel.notebook} has no command)"
+    try:
+        spec = entry_spec(evidence, sel.notebook)
+        pm = PlanMapping(
+            claim_id=cm.claim_id, entrypoint=sel.notebook,
+            base_command_evidence_id=lines[0][0], base_command=lines[0][1],
+            claim_args=tuple(ClaimArg(flag=a.flag, value=a.value) for a in cm.claim_args),
+            setup_args=tuple(SetupArg(setup=m.setup_name, flag=m.flag)
+                             for m in cm.setup_mappings),
+            metric_line_evidence_id=sel_ev.evidence_id, metric_line=sel.selector,
+            conversion=sel.conversion, output_selector=sel.selector,
+        )  # fmt: skip
+        plan, assumptions, notes = build_run_plan(
+            claim, pm, {**evidence, sel_ev.evidence_id: sel_ev}, spec, paper_setup,
+            repo_files=target.repo_files, answers=answers, lessons=lessons,
+        )  # fmt: skip
+        argv = tuple(render_command(plan, spec))
+    except ValueError as e:
+        return sel_ev, None, str(e)
+    return sel_ev, (plan, assumptions, notes, argv), "ok"
+
+
 def plan_claims(
     mapping: ClaimMapping,
     mapping_evidence: Evidence,
@@ -942,8 +1020,80 @@ def plan_claims(
     planned: list[PlannedClaim] = []
     errors: list[str] = []
     checks: list[Evidence] = []
+
+    def emit(
+        cm: ClaimMap,
+        claim: ResultClaim,
+        claim_ev: Evidence,
+        plan: RunPlan,
+        assumptions: Sequence[Assumption],
+        notes: Sequence[PlanNote],
+        argv: tuple[str, ...],
+        arch_ev: Evidence | None,
+        extra_links: Sequence[str] = (),
+    ) -> None:
+        """run_plan evidence + PlannedClaim for one built plan."""
+        noted = {n.field for n in notes}
+        grounding = namespace_notes(cm, target, context)
+        all_notes = (*notes, *(n for n in check_notes if n.field not in noted), *grounding)
+        inferred = (
+            bool(devs)
+            or bool(plan.depends_on_unknowns)
+            or any(a.source == "assumption" for a in plan.args)
+        )
+        fidelity = "inferred" if inferred else "spec_faithful"
+        tol = tolerances[cm.claim_id]
+        ev = make_evidence(
+            kind="run_plan",
+            source=target.source,
+            locator=f"run_plan:{cm.claim_id}",
+            content={
+                "claim_id": cm.claim_id,
+                "input_digest": digest,
+                "plan": plan.model_dump(mode="json"),
+                "command": shlex.join(argv),
+                "argv": list(argv),
+                "notes": [n.model_dump(mode="json") for n in all_notes],
+                "deviations": [d.model_dump(mode="json") for d in devs],
+                "assumptions": [a.model_dump(mode="json") for a in assumptions],
+                "fidelity": fidelity,
+            },
+            confidence="derived",
+            authority="rule",
+            links=(
+                mapping_evidence.evidence_id, claim_ev.evidence_id, tol.evidence_id,
+                *([context["namespace_evidence_id"]] if grounding else []), *extra_links,
+            ),
+        )  # fmt: skip
+        planned.append(
+            PlannedClaim(
+                claim=claim,
+                plan=plan,
+                argv=argv,
+                notes=tuple(all_notes),
+                deviations=devs,
+                assumptions=assumptions,
+                tolerance=tol,
+                evidence=ev,
+                fidelity=fidelity,
+                architecture=arch_ev,
+            )
+        )
+
     for cm in mapping.claims:
         claim, claim_ev = claims[cm.claim_id]
+        if cm.output_selector is not None:  # D65: a value of a shared notebook run
+            sel_ev, built, why = plan_selector_claim(
+                cm, claim, claim_ev, mapping_evidence, evidence, target, context,
+                [c for c, _ in claims.values()], setup.values(), answers,
+                (lessons or {}).get(cm.claim_id, ()),
+            )  # fmt: skip
+            checks.append(sel_ev)
+            if built is None:
+                errors.append(f"{cm.claim_id}: {why}")
+                continue
+            emit(cm, claim, claim_ev, *built, None, (sel_ev.evidence_id,))
+            continue
         unreachable = dataset_unreachable(claim, cm, evidence, target.source)
         if unreachable is not None:
             errors.append(f"{cm.claim_id}: {unreachable}")
@@ -994,52 +1144,7 @@ def plan_claims(
         except ValueError as e:  # includes pydantic ValidationError
             errors.append(f"{cm.claim_id}: {e}")
             continue
-        noted = {n.field for n in notes}
-        grounding = namespace_notes(cm, target, context)
-        all_notes = (*notes, *(n for n in check_notes if n.field not in noted), *grounding)
-        inferred = (
-            bool(devs)
-            or bool(plan.depends_on_unknowns)
-            or any(a.source == "assumption" for a in plan.args)
-        )
-        fidelity = "inferred" if inferred else "spec_faithful"
-        tol = tolerances[cm.claim_id]
-        ev = make_evidence(
-            kind="run_plan",
-            source=target.source,
-            locator=f"run_plan:{cm.claim_id}",
-            content={
-                "claim_id": cm.claim_id,
-                "input_digest": digest,
-                "plan": plan.model_dump(mode="json"),
-                "command": shlex.join(argv),
-                "argv": list(argv),
-                "notes": [n.model_dump(mode="json") for n in all_notes],
-                "deviations": [d.model_dump(mode="json") for d in devs],
-                "assumptions": [a.model_dump(mode="json") for a in assumptions],
-                "fidelity": fidelity,
-            },
-            confidence="derived",
-            authority="rule",
-            links=(
-                mapping_evidence.evidence_id, claim_ev.evidence_id, tol.evidence_id,
-                *([context["namespace_evidence_id"]] if grounding else []),
-            ),
-        )  # fmt: skip
-        planned.append(
-            PlannedClaim(
-                claim=claim,
-                plan=plan,
-                argv=argv,
-                notes=tuple(all_notes),
-                deviations=devs,
-                assumptions=assumptions,
-                tolerance=tol,
-                evidence=ev,
-                fidelity=fidelity,
-                architecture=arch_ev,
-            )
-        )
+        emit(cm, claim, claim_ev, plan, assumptions, notes, argv, arch_ev)
     return planned, errors, checks
 
 
@@ -1076,6 +1181,14 @@ def _prepare(
             for u in _result(ns_ev)
         }
         prompt += namespace_prompt(ns_ev, target)
+    notebooks = notebook_entrypoints(evidence)
+    if notebooks:  # D65: output selectors, checked against our own runs of these notebooks
+        runs = notebook_runs(evidence, run_dir) if run_dir is not None else {}
+        runs = {nb: r for nb, r in runs.items() if nb in notebooks}
+        context["notebook_entrypoints"] = frozenset(notebooks)
+        context["notebook_runs"] = runs
+        context["selector_run_ids"] = tuple(sorted(r.evidence.evidence_id for r in runs.values()))
+        prompt += selectors_prompt(runs)
     claims = context["claims"]
     context["running_best"] = running_bests(evidence, target, claims, repo_dir)
     printed = smoke_printed(evidence, target, claims, run_dir)
@@ -1174,7 +1287,10 @@ def scale_facts(
     smoke: tuple[Evidence, str] | None | bool = False  # read once, when first needed
     out: dict[str, dict[str, Evidence]] = {}
     for line, line_no, cid, idx, pidx in _claim_metric_lines(lines_ev, target, claims):
-        mp = parse_metric_line(line, pidx)
+        try:
+            mp = parse_metric_line(line, pidx)
+        except ValueError:  # no pattern can be built from it (as in the prompt): no fact
+            continue
         res = resolve_metric_value(read, target.repo_files, target.entrypoint, line_no, idx)
         base = {"metric_line": line, "value_name": mp.name, "scale": "percent"}
         if res.scale is not None:
@@ -1544,7 +1660,7 @@ def run_orchestrator(
             },  # fmt: skip
             confidence="derived",
             authority="rule",
-            links=[*_cited_ids(mapping), *(f.evidence_id for f in facts)],
+            links=[*_cited_ids(mapping, context), *(f.evidence_id for f in facts)],
         )
         store.append_evidence(mapping_ev)
     if mapping is None:
@@ -1588,7 +1704,7 @@ def run_orchestrator(
             },
             confidence="derived",
             authority="llm",
-            links=[*_cited_ids(mapping), *(f.evidence_id for f in facts)],
+            links=[*_cited_ids(mapping, context), *(f.evidence_id for f in facts)],
         )
         store.append_evidence(mapping_ev)
     assert mapping_ev is not None
@@ -1629,7 +1745,7 @@ def run_orchestrator(
                          "gate_attempts": retry.result.attempts,
                          "architecture_feedback": mismatch},
                 confidence="derived", authority="llm",
-                links=[*_cited_ids(mapping), *(f.evidence_id for f in facts)],
+                links=[*_cited_ids(mapping, context), *(f.evidence_id for f in facts)],
             )  # fmt: skip
             store.append_evidence(mapping_ev)
             evidence = {**evidence, mapping_ev.evidence_id: mapping_ev}
@@ -1642,6 +1758,7 @@ def run_orchestrator(
     for ev in checks:
         store.append_evidence(ev)
     opened = _open_plan_unknowns(store, events, planned, paper_setup_evidence(evidence))
+    opened += open_selector_unknowns(store, (*events, *opened), checks)
     events = (*events, *opened)
     for p in planned:
         store.append_evidence(p.evidence)
@@ -1687,6 +1804,27 @@ def run_orchestrator(
         reused=reused,
         plan_digest=pdigest,
     )
+
+
+def open_selector_unknowns(
+    store: RunStore, events: Sequence[Any], checks: Sequence[Evidence]
+) -> tuple[UnknownOpened, ...]:
+    """D65: Unknown output_selector_<claim_id> for each failed selector check (once)."""
+    have = {e.unknown_id for e in events if isinstance(e, UnknownOpened)}
+    out: list[UnknownOpened] = []
+    for ev in checks:
+        if ev.kind != "output_selector" or ev.content.get("ok"):
+            continue
+        name = SELECTOR_UNKNOWN.format(claim_id=ev.content["claim_id"])
+        uid = unknown_id_for(name)
+        if uid in have:
+            continue
+        e = UnknownOpened(unknown_id=uid, name=name, claim_ids=(str(ev.content["claim_id"]),),
+                          evidence_id=ev.evidence_id)  # fmt: skip
+        store.append_event(e)
+        have.add(uid)
+        out.append(e)
+    return tuple(out)
 
 
 def _open_plan_unknowns(

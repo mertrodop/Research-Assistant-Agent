@@ -390,7 +390,7 @@ def tiny_image(tmp_path_factory: pytest.TempPathFactory) -> str:
 
 def _run(image: str, code: str, tmp_path: Path, **kw: object):  # type: ignore[no-untyped-def]
     work, out = tmp_path / "work", tmp_path / "out"
-    work.mkdir(exist_ok=True)
+    work.mkdir(parents=True, exist_ok=True)
     name = f"reproducer-test-{uuid.uuid4().hex[:8]}"
     params: dict[str, object] = {
         "workdir": work,

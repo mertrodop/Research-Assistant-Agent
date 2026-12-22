@@ -1,0 +1,314 @@
+"""D65: output selectors checked against a real run, selector plans, shared runs (one
+execution, one run_result per claim with the shared run_id), smoke reused as the run."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from reproducer.domain import notebook as nbmod
+from reproducer.domain.contracts import OutputSelector, ResultClaim
+from reproducer.domain.evidence import Evidence, make_evidence
+from reproducer.domain.output_selector import (
+    check_selector,
+    read_selector,
+    run_outputs,
+    selector_pattern,
+)
+from reproducer.domain.run_plan import ClaimMapping as PlanMapping
+from reproducer.domain.run_plan import build_run_plan, render_command
+from reproducer.domain.unknowns import UnknownOpened
+from reproducer.graph.nodes.execute import spent_gpu_hours
+from reproducer.graph.nodes.orchestrator import open_selector_unknowns
+from reproducer.graph.nodes.shared_execute import record_reused_run, selector_result
+from reproducer.graph.nodes.shared_runs import (
+    NOTEBOOK_METRICS,
+    eval_only,
+    notebook_runs,
+    selector_evidence,
+    whole_notebook_executed,
+)
+from reproducer.providers.store import RunStore
+
+SOURCE = "repo:https://example.org/x@abc"
+NB = "Colab_Explainability_Evaluation.ipynb"
+RESULTS = {
+    "esnli": {"true": list(range(80)),
+              "xsmall": {"pred": [1] * 80, "accuracy": 0.9203},
+              "small": {"pred": [1] * 80, "accuracy": 0.9248}},
+    "mnli": {"xsmall": {"accuracy": 0.8781}},
+}  # fmt: skip
+TEXT = (
+    "model:  xsmall_nli\n"
+    "MNLI average aggregated comprehensiveness xsmall_nli:  0.7851\n"
+    "MNLI average aggregated comprehensiveness small_nli:  0.7902\n"
+    "- xsmall_nli macro_iou for 100 number of explanations (e-SNLI):  0.27125388337153045\n"
+    "- small_nli macro_iou for 100 number of explanations (e-SNLI):  0.2517\n"
+    "xsmall: 0.878\nxsmall: 0.920\n"  # printed twice (MNLI, e-SNLI) with different values
+    f"\n[file results.json]\n{json.dumps(RESULTS)}\n"
+)
+
+
+def _claim(cid: str, metric: str, dataset: str, size: str, value: float = 0.5) -> ResultClaim:
+    return ResultClaim(
+        claim_id=cid, metric=metric, value=value, dataset=dataset, split="test",
+        setting=f"DeBERTaV3-{size}, LIME", location="Table 1", quote="q",
+    )  # fmt: skip
+
+
+CLAIMS = [
+    _claim(f"{ds}_{size}_{m[:4]}", m, dsn, size)
+    for ds, dsn in (("mnli", "MNLI"), ("esnli", "e-SNLI"))
+    for size in ("xsmall", "small")
+    for m in ("accuracy", "comprehensiveness_agg", "iou")
+]
+BY_ID = {c.claim_id: c for c in CLAIMS}
+
+
+def test_run_outputs_list_printed_labels_and_fresh_json_leaves_but_not_long_lists() -> None:
+    sel = run_outputs(TEXT).selectors()
+    assert sel["output:MNLI average aggregated comprehensiveness xsmall_nli"] == 0.7851
+    assert sel["output:xsmall_nli macro_iou for 100 number of explanations (e-SNLI)"] == (
+        pytest.approx(0.27125388337153045)
+    )
+    assert sel["file:results.json#esnli.xsmall.accuracy"] == 0.9203
+    assert sel["output:xsmall"] is None  # ambiguous: printed with two values
+    assert not any(".pred." in s or ".true." in s for s in sel)  # per-example data skipped
+    assert "output:model" not in sel  # no number
+
+
+@pytest.mark.parametrize(("cid", "selector"), [
+    ("esnli_xsmall_accu", "file:results.json#esnli.xsmall.accuracy"),
+    ("mnli_xsmall_comp", "output:MNLI average aggregated comprehensiveness xsmall_nli"),
+    ("esnli_small_iou", "output:small_nli macro_iou for 100 number of explanations (e-SNLI)"),
+])  # fmt: skip
+def test_selector_naming_dataset_model_and_metric_passes(cid: str, selector: str) -> None:
+    got = check_selector(selector, BY_ID[cid], CLAIMS, run_outputs(TEXT))
+    assert got.ok, got.reason
+    assert got.value == read_selector(selector, TEXT)
+
+
+@pytest.mark.parametrize(("cid", "selector", "why"), [
+    ("esnli_small_accu", "file:results.json#esnli.xsmall.accuracy", "model terms"),
+    ("mnli_xsmall_accu", "file:results.json#esnli.xsmall.accuracy", "dataset"),
+    ("esnli_xsmall_accu", "file:results.json#esnli.large.accuracy", "not an output"),
+    ("mnli_xsmall_accu", "output:xsmall", "different values"),
+    ("mnli_xsmall_accu", "output:MNLI average aggregated comprehensiveness xsmall_nli", "metric"),
+    ("mnli_xsmall_comp", "results.json#mnli", "must start with"),
+])  # fmt: skip
+def test_selector_check_rejects(cid: str, selector: str, why: str) -> None:
+    got = check_selector(selector, BY_ID[cid], CLAIMS, run_outputs(TEXT))
+    assert not got.ok and why in got.reason
+
+
+def test_large_fresh_json_is_kept_as_its_scalars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(nbmod, "METRIC_FILE_MAX_BYTES", 300)
+    (tmp_path / "results.json").write_text(json.dumps(RESULTS))
+    assert (tmp_path / "results.json").stat().st_size > 300
+    files = nbmod.fresh_files(tmp_path, time.time() - 60, {})
+    assert [rel for rel, _ in files] == ["results.json"]
+    assert json.loads(files[0][1])["esnli"]["xsmall"] == {"accuracy": 0.9203}
+
+
+def _sel_ev(cid: str, selector: str, ok: bool = True) -> Evidence:
+    return make_evidence(kind="output_selector", source=SOURCE, locator=f"output_selector:{cid}",
+                         content={"claim_id": cid, "notebook": NB, "selector": selector,
+                                  "conversion": "identity", "ok": ok, "value": 0.9,
+                                  "reason": "ok" if ok else "x", "run_evidence_id": None,
+                                  "run_id": "smoke-1"},
+                         confidence="derived", authority="rule", links=["m"])  # fmt: skip
+
+
+def _plan_inputs(cid: str, sel_ev: Evidence) -> tuple[ResultClaim, PlanMapping, dict]:
+    cmd = make_evidence(kind="command", source=SOURCE, locator=f"{NB}#commands",
+                        content={"parser": "commands", "result": [
+                            {"path": NB, "line": f"papermill {NB} /out/executed.ipynb",
+                             "source": "code"}]},
+                        confidence="derived", authority="rule")  # fmt: skip
+    claim = BY_ID[cid]
+    paper = make_evidence(kind="paper_claim", source="paper:x", locator="Table 1",
+                          content=claim.model_dump(mode="json"), confidence="observed",
+                          authority="paper")  # fmt: skip
+    pm = PlanMapping(claim_id=cid, entrypoint=NB, base_command_evidence_id=cmd.evidence_id,
+                     base_command=f"papermill {NB} /out/executed.ipynb",
+                     metric_line_evidence_id=sel_ev.evidence_id,
+                     metric_line=str(sel_ev.content["selector"]), conversion="identity",
+                     output_selector=str(sel_ev.content["selector"]))  # fmt: skip
+    return claim, pm, {e.evidence_id: e for e in (cmd, paper, sel_ev)}
+
+
+def test_selector_plan_runs_the_notebook_and_reads_through_the_selector() -> None:
+    sel = "file:results.json#esnli.xsmall.accuracy"
+    claim, pm, evidence = _plan_inputs("esnli_xsmall_accu", _sel_ev("esnli_xsmall_accu", sel))
+    plan, _, notes = build_run_plan(claim, pm, evidence, (), [], repo_files={NB})
+    ms = plan.metric_source
+    assert ms.output_selector == sel and ms.pattern == selector_pattern(sel)
+    assert ms.metric_line_evidence_id == pm.metric_line_evidence_id and ms.which == "last"
+    assert plan.args == () and plan.entrypoint == NB
+    assert render_command(plan, ())[:2] == ["papermill", NB]
+    assert any("output selector" in n.detail for n in notes)
+
+
+def test_selector_plan_needs_a_passing_check() -> None:
+    sel = "file:results.json#esnli.xsmall.accuracy"
+    claim, pm, evidence = _plan_inputs("esnli_xsmall_accu",
+                                       _sel_ev("esnli_xsmall_accu", sel, ok=False))  # fmt: skip
+    with pytest.raises(ValueError, match="no passing output_selector evidence"):
+        build_run_plan(claim, pm, evidence, (), [], repo_files={NB})
+
+
+def test_failed_check_without_a_run_opens_the_selector_unknown_once(tmp_path: Path) -> None:
+    sel = OutputSelector(notebook=NB, selector="output:x 1", conversion="identity")
+    ev = selector_evidence(sel, BY_ID["mnli_xsmall_comp"], CLAIMS, None, source=SOURCE,
+                           links=("m",))  # fmt: skip
+    assert not ev.content["ok"] and "no run of" in ev.content["reason"]
+    store = RunStore(tmp_path / "s")
+    store.append_evidence(ev)
+    first = open_selector_unknowns(store, (), [ev])
+    assert [e.name for e in first] == ["output_selector_mnli_xsmall_comp"]
+    assert open_selector_unknowns(store, store.load_events(), [ev]) == ()
+    assert isinstance(store.load_events()[0], UnknownOpened)
+
+
+def _executed(n: int, run: int | None = None, error: bool = False) -> dict[str, Any]:
+    cells = [{"cell_type": "code", "source": f"x = {i}", "outputs": [],
+              "execution_count": None if run is not None and i >= run else i + 1}
+             for i in range(n)]  # fmt: skip
+    if error:
+        cells[-1]["outputs"] = [{"output_type": "error", "ename": "E", "evalue": "v"}]
+    return {"cells": cells}
+
+
+def test_whole_notebook_executed() -> None:
+    assert whole_notebook_executed(_executed(3))
+    assert not whole_notebook_executed(_executed(3, run=2))  # a cell never ran (time box)
+    assert not whole_notebook_executed(_executed(3, error=True))
+    assert not whole_notebook_executed(None)
+
+
+def _smoke(root: Path, name: str, *, passed: bool = True, whole: bool = True) -> Evidence:
+    run_dir = root / "runs" / name
+    (run_dir / "out").mkdir(parents=True)
+    (run_dir / "run.log").write_text("")
+    (run_dir / NOTEBOOK_METRICS).write_text(TEXT)
+    (run_dir / "out" / "executed.ipynb").write_text(json.dumps(_executed(4, None if whole else 2)))
+    return make_evidence(kind="smoke_result", source=SOURCE, locator=f"smoke:{name}",
+                         content={"passed": passed, "exit_code": 0 if passed else 1,
+                                  "timed_out": False, "log_ref": f"runs/{name}/run.log",
+                                  "duration_s": 1800.0, "command": f"papermill {NB} out.ipynb",
+                                  "image": "img", "notebook": {"path": NB}},
+                         confidence="observed", authority="execution")  # fmt: skip
+
+
+def test_newest_run_per_notebook_prefers_a_passed_one(tmp_path: Path) -> None:
+    a, b = _smoke(tmp_path, "smoke-a"), _smoke(tmp_path, "smoke-b", passed=False)
+    runs = notebook_runs({a.evidence_id: a, b.evidence_id: b}, tmp_path)
+    assert runs[NB].run_id == "smoke-a" and runs[NB].whole and runs[NB].passed
+    c = _smoke(tmp_path, "smoke-c", whole=False)
+    runs = notebook_runs({a.evidence_id: a, c.evidence_id: c}, tmp_path)
+    assert runs[NB].run_id == "smoke-c" and not runs[NB].whole
+
+
+def test_eval_only_from_subtask_c() -> None:
+    def wf(train: list[str]) -> dict[str, Evidence]:
+        ev = make_evidence(kind="workflow", source=SOURCE, locator="subtask:C",
+                           content={"train_scripts": train, "eval_scripts": [NB]},
+                           confidence="derived", authority="llm", links=["x"])  # fmt: skip
+        return {ev.evidence_id: ev}
+
+    assert eval_only(wf([]), SOURCE, NB)
+    assert not eval_only(wf(["train.py"]), SOURCE, NB)
+    assert not eval_only({}, SOURCE, NB)  # no workflow evidence: never assumed eval-only
+
+
+def _todo(cid: str, selector: str) -> Any:
+    ms = SimpleNamespace(
+        output_selector=selector,
+        conversion="identity",
+        metric_line_evidence_id=_sel_ev(cid, selector).evidence_id,
+    )
+    plan_ev = make_evidence(kind="run_plan", source=SOURCE, locator=f"run_plan:{cid}",
+                            content={"claim_id": cid}, confidence="derived", authority="rule",
+                            links=["m"])  # fmt: skip
+    return SimpleNamespace(
+        claim=BY_ID[cid], plan=SimpleNamespace(metric_source=ms), evidence=plan_ev
+    )
+
+
+def test_smoke_reused_as_run_gives_one_result_per_claim_on_the_shared_run(tmp_path: Path) -> None:
+    store = RunStore(tmp_path)
+    smoke = _smoke(tmp_path, "smoke-1")
+    store.append_evidence(smoke)
+    run = notebook_runs({smoke.evidence_id: smoke}, tmp_path)[NB]
+    todo = [
+        _todo("esnli_xsmall_accu", "file:results.json#esnli.xsmall.accuracy"),
+        _todo("mnli_xsmall_comp", "output:MNLI average aggregated comprehensiveness xsmall_nli"),
+        _todo("esnli_xsmall_iou",
+              "output:xsmall_nli macro_iou for 100 number of explanations (e-SNLI)"),
+    ]  # fmt: skip
+    runs = record_reused_run(tmp_path, store, run, todo, digest="d1", command="papermill",
+                             image="img", source=SOURCE,
+                             faithful=lambda p, n: (False, ()))  # fmt: skip
+    ev = store.load_evidence()
+    reuse = [e for e in ev.values() if e.kind == "smoke_reused_as_run"]
+    assert len(reuse) == 1 and reuse[0].content["smoke_evidence_id"] == smoke.evidence_id
+    assert reuse[0].content["cells_executed"] == 4 and reuse[0].confidence == "observed"
+    results = [e for e in ev.values() if e.kind == "run_result"]
+    assert [r.content["claim_id"] for r in results] == [p.claim.claim_id for p in todo]
+    assert {r.content["run_id"] for r in results} == {"smoke-1"}
+    assert {r.content["config_digest"] for r in results} == {"d1"}
+    got = {r.content["claim_id"]: r.content["metrics"] for r in results}
+    assert got["esnli_xsmall_accu"]["accuracy"] == 0.9203
+    assert got["mnli_xsmall_comp"]["comprehensiveness_agg"] == 0.7851
+    assert got["esnli_xsmall_iou"]["iou"] == pytest.approx(0.27125388337153045)
+    assert all(r.status == "ran" and r.report and r.report.completed for r in runs)
+    assert spent_gpu_hours(ev.values()) == pytest.approx(0.5)  # 1800 s once, not three times
+    assert all(reuse[0].evidence_id in r.links for r in results)
+
+
+def test_failed_shared_run_leaves_the_metric_out() -> None:
+    p = _todo("esnli_xsmall_accu", "file:results.json#esnli.xsmall.accuracy")
+    res, reading = selector_result(p, TEXT, run_id="r", exit_code=1, timed_out=False,
+                                   log_ref="l", digest="d", duration_s=10)  # fmt: skip
+    assert (
+        "accuracy" not in res.metrics
+        and res.metrics["raw:" + p.plan.metric_source.output_selector] == 0.9203
+    )
+    res, reading = selector_result(p, "nothing", run_id="r", exit_code=0, timed_out=False,
+                                   log_ref="l", digest="d", duration_s=10)  # fmt: skip
+    assert res.metrics == {} and "not in the run's outputs" in reading.note
+
+
+def test_prompt_lists_the_selectors_of_our_runs(tmp_path: Path) -> None:
+    from reproducer.graph.nodes.shared_runs import selectors_prompt
+
+    smoke = _smoke(tmp_path, "smoke-1")
+    text = selectors_prompt(notebook_runs({smoke.evidence_id: smoke}, tmp_path))
+    assert '"claim_args": []' in text and 'NO "metric"' in text
+    assert f"{NB} :: `file:results.json#esnli.xsmall.accuracy` (value 0.9203)" in text
+    assert "output:xsmall =" not in text  # ambiguous selectors are not offered
+    assert selectors_prompt({}) == ""
+
+
+def test_a_selector_only_mapping_links_the_runs_its_selectors_read() -> None:
+    from reproducer.domain.contracts import ClaimMap, ClaimMapping
+    from reproducer.graph.nodes.orchestrator import _cited_ids
+
+    sel = OutputSelector(notebook=NB, selector="output:x 1", conversion="identity")
+    claim = ClaimMap.model_construct(
+        claim_id="mnli_xsmall_comp",
+        claim_args=(),
+        setup_mappings=(),
+        metric=None,
+        output_selector=sel,
+    )
+    m = ClaimMapping.model_construct(claims=(claim,), unmapped_setup=(), setup_checks=())
+    assert _cited_ids(m, {"selector_run_ids": ("run-b", "run-a")}) == ["run-a", "run-b"]
+    assert _cited_ids(m) == []  # no context: nothing invented

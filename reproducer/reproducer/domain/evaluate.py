@@ -85,6 +85,7 @@ ReasonKind = Literal[
     "test_set_selection",  # ... to which=best that the repo does not itself report
     "resume_trim_unavailable",  # a resumed run whose earlier log has no "Epoch N" headers
     "value_from_figure",  # D59: the paper value was read off a figure (no quote)
+    "env_version_deviation",  # the image changed a repo package pin after an observed failure
 ]
 METRIC_PROTOCOL_FIELD = "metric_protocol:"  # run_plan deviation notes of such a change
 Verdict = Literal["within_tolerance", "outside_tolerance", "no_completed_run"]
@@ -529,8 +530,16 @@ def _recorded_reasons(
     env = env_plan_for(run, evidence, before)
     env_plan = env.content.get("plan", {}) if env is not None else {}
     for d in env_plan.get("deviations", ()) if isinstance(env_plan, Mapping) else ():
+        ids = (env.evidence_id,) if env else ()
+        if isinstance(d, Mapping) and str(d.get("field", "")).startswith("package:"):
+            # a repo pin changed after an observed failure (env_deviation, data stage)
+            ids += tuple(str(r)[len("evidence:"):] for r in d.get("rule_source", ())
+                         if str(r).startswith("evidence:"))  # fmt: skip
+            out.append(InferredReason(kind="env_version_deviation", text=_deviation_text(d),
+                                      evidence_ids=ids))  # fmt: skip
+            continue
         out.append(InferredReason(kind="env_deviation", text=_deviation_text(d),
-                                  evidence_ids=(env.evidence_id,) if env else ()))  # fmt: skip
+                                  evidence_ids=ids))  # fmt: skip
 
     plan = run_plan_for(run, evidence, before)
     pc = plan.content if plan is not None else {}

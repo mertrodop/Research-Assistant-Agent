@@ -311,6 +311,7 @@ from reproducer.graph.nodes.subtasks import (
     is_shell_script,
     load_repo_facts,
     metric_line_evidence,
+    notebook_command_evidence,
     run_subtask,
     version_evidence,
 )
@@ -532,7 +533,7 @@ def _cmd_subtasks(args: argparse.Namespace) -> int:
             read_clone if clone.is_dir() else None,
             [str(f["path"]) for f in inv_files if not f.get("is_symlink")],
         )
-        commands = command_evidence(evidence)
+        commands = (*command_evidence(evidence), *notebook_command_evidence(evidence))
         for ev in (*versions, *metric_lines, *commands):
             store.append_evidence(ev)
             evidence[ev.evidence_id] = ev
@@ -3256,6 +3257,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     # system=baseline_rules: same ids on re-read (domain/evidence.py system tag)
     baseline = bool(getattr(args, "baseline", None) or getattr(args, "baseline_dry", False))
     out = getattr(args, "out", None)
+    if isinstance(out, str):  # before any huggingface_hub import: xet cache in our HF cache
+        from reproducer.providers.hf import configure_host_env
+
+        configure_host_env(Path(out))
     tagged = baseline or (isinstance(out, str) and is_baseline_store(Path(out)))
     with system_tag(BASELINE_SYSTEM if tagged else None):
         return int(args.func(args))

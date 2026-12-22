@@ -92,7 +92,7 @@ from reproducer.graph.nodes.reflect import (
     reflect_claim,
 )
 from reproducer.graph.nodes.smoke import prepare_smoke
-from reproducer.graph.nodes.subtasks import SUBTASK_KINDS
+from reproducer.graph.nodes.subtasks import SUBTASK_KINDS, subtask_code_version
 from reproducer.graph.routing import full_pipeline, is_baseline, reflect_decisions, selected_claims
 from reproducer.graph.state import SubtaskSummary
 from reproducer.providers.docker_runner import DockerError
@@ -195,10 +195,13 @@ GPU_TURNS = GpuTurns()
 
 
 def stored_subtask_kinds(evidence: Mapping[str, Evidence], source: str) -> set[str]:
-    """Subtask kinds (A/B/C) whose gated output (locator subtask:<kind>) is stored for source."""
+    """Subtask kinds (A/B/C) whose gated output (locator subtask:<kind>) is stored for source
+    by the current code (code_version == subtask_code_version): stale records do not count."""
     locs = {f"subtask:{k}": k for k in SUBTASK_KINDS}
     return {locs[ev.locator] for ev in evidence.values()
-            if ev.source == source and ev.locator in locs}  # fmt: skip
+            if ev.source == source and ev.locator in locs
+            and ev.content.get("code_version")
+            == subtask_code_version(locs[ev.locator])}  # fmt: skip
 
 
 def setup_smoke_digest(

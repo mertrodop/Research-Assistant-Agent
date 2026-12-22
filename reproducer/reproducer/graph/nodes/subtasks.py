@@ -721,12 +721,14 @@ def _scan_module(path: str, tree: ast.Module) -> EntrypointCandidate | None:
 
 def notebook_candidate(path: str, view: str) -> EntrypointCandidate:
     """A notebook is always a candidate (its code view, domain/notebook.py): arguments are
-    the literals of its "parameters" cell, the only values papermill can pass."""
+    the literals of its "parameters" cell, the only values papermill can pass. Each is an
+    option `--<name>` (dest = the variable) so plans treat it like a flag; papermill gets it
+    as `-p <name> <value>` (run_plan.split_command / render_command)."""
     cell, params = notebook_parameters(view)
     return EntrypointCandidate(
         path=path, has_main_guard=False, uses_argparse=False, uses_click=False,
-        arg_names=tuple(p.name for p in params),
-        arguments=tuple(ArgSpec(option_strings=(p.name,), dest=p.name, type=p.type,
+        arg_names=tuple(f"--{p.name}" for p in params),
+        arguments=tuple(ArgSpec(option_strings=(f"--{p.name}",), dest=p.name, type=p.type,
                                 default=p.default) for p in params),
         notebook=True, parameters_cell=cell,
     )  # fmt: skip
@@ -1330,6 +1332,42 @@ def command_evidence(evidence: Mapping[str, Evidence]) -> tuple[Evidence, ...]:
     return tuple(out)
 
 
+PAPERMILL_OUTPUT = "/out/executed.ipynb"
+
+
+def papermill_line(path: str, arguments: Iterable[ArgSpec]) -> str:
+    """The papermill command of a notebook: its parameters cell's values as -p pairs."""
+    parts = ["papermill", shlex.quote(path), PAPERMILL_OUTPUT]
+    for a in arguments:
+        if a.dest is None or a.default is None:
+            continue
+        parts += ["-p", a.dest, shlex.quote(str(a.default))]
+    return " ".join(parts)
+
+
+def notebook_command_evidence(evidence: Mapping[str, Evidence]) -> tuple[Evidence, ...]:
+    """kind command (rule, derived; D63): for every notebook candidate, the papermill command
+    code makes from its path + parameters cell, at locator '<path>#commands' (parser
+    commands), so a RunPlan's base_command_evidence_id can point to it. Never an LLM."""
+    _, scan = load_repo_facts(evidence)
+    parsed = {ev.locator: ev.evidence_id for ev in evidence.values()
+              if ev.kind == "repo_file" and ev.locator.endswith("#parsed")}  # fmt: skip
+    source = next((ev.source for ev in evidence.values() if ev.locator == "inventory"), "repo")
+    out: list[Evidence] = []
+    for c in scan.candidates:
+        if not c.notebook:
+            continue
+        line = papermill_line(c.path, c.arguments)
+        link = parsed.get(f"{c.path}#parsed")
+        out.append(make_evidence(
+            kind="command", source=source, locator=f"{c.path}#commands",
+            content={"parser": "commands",
+                     "result": [{"path": c.path, "line": line, "source": "rule:papermill"}]},
+            confidence="derived", authority="rule", links=(link,) if link else (),
+        ))  # fmt: skip
+    return tuple(out)
+
+
 def unparsable_command_targets(
     evidence: Mapping[str, Evidence], scan: EntrypointScan
 ) -> dict[str, str]:
@@ -1442,7 +1480,28 @@ SubtaskKind = Literal["A", "B", "C"]
 SUBTASK_KINDS: tuple[SubtaskKind, ...] = ("A", "B", "C")
 # node metadata stored next to the schema fields in A/B/C evidence content (not schema data):
 # strip them before re-validating the content with the schema (extra="forbid")
-SUBTASK_META_KEYS = frozenset({"evicted", "gate_attempts", "model", SYSTEM_KEY})
+SUBTASK_META_KEYS = frozenset({"evicted", "gate_attempts", "model", "code_version", SYSTEM_KEY})
+
+
+def subtask_code_version(kind: str) -> str:
+    """Digest of the code a subtask's stored output depends on, recorded on its record
+    ("code_version"): A = env rules + pin rules + requirement parsers, B = entrypoint
+    candidates + the notebook code view, C = the metric-line / command scanners. A stored
+    record with another version is stale: recomputed, never reused (pipeline.resume_node,
+    env.stored_env_spec)."""
+    import inspect
+
+    from reproducer.domain import env_rules, notebook, pins
+
+    parts: dict[str, tuple[Any, ...]] = {
+        "A": (env_rules, pins, _parse_requirement, parse_requirements_txt, parse_pyproject,
+              parse_setup_cfg, parse_setup_py),
+        "B": (notebook, candidate_entrypoints, notebook_candidate, candidate_json),
+        "C": (find_example_commands, command_evidence),
+    }  # fmt: skip
+    return pins.rules_digest(kind, *(inspect.getsource(o) for o in parts.get(kind, ())))
+
+
 _SUBTASKS: dict[str, tuple[type[BaseModel], str, EvidenceKind]] = {
     "A": (EnvSpec, SYSTEM_A, "env_spec"),
     "B": (EntrypointList, SYSTEM_B, "entrypoints"),
@@ -1787,6 +1846,7 @@ def run_subtask(
     if call.evicted:
         content["evicted"] = list(call.evicted)
     content["gate_attempts"] = result.attempts  # additive: tries of the gate that answered
+    content["code_version"] = subtask_code_version(kind)  # additive: stale when it changes
     records = llm.records() if isinstance(llm, MeteredLLM) else ()
     if records:  # additive: "<backend>:<model>" of the call that gave the accepted output
         content["model"] = f"{records[-1].backend}:{records[-1].model}"

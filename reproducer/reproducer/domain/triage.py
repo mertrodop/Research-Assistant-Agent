@@ -8,7 +8,8 @@ Reasons, in pipeline order (the ledger's primary reason is the first that applie
                             repo has no local alternative (no repo: none)   (before configure)
     dataset_not_public      the claim dataset is unnamed, or the authors' own with no link, or
                             the setup's dataset field is an Unknown         (before configure)
-    repo_mismatch           subtask B/C evidence mentions none of the claim's metric terms
+    repo_mismatch           neither subtask B/C evidence nor the repo's code view (every .py
+                            file and notebook code view) mentions the claim's metric terms
                                                                             (after configure)
     compute_out_of_reach    params x bytes x factor exceeds the GPU memory  (before execute)
 
@@ -267,17 +268,36 @@ def _phrase_in(phrase: str, text: str) -> bool:
     return re.search(r"[\s_\-]?".join(words), text) is not None
 
 
-def repo_mismatch(claim: ResultClaim, searched: Sequence[tuple[str, Mapping]]) -> Finding | None:
-    """repo_mismatch when the searched evidence (subtask B/C: (evidence_id, content)) mentions
-    none of the claim's metric terms, or misses a method the claim setting defines by
-    abbreviation ('Irrelevant Step (IS)'). Undecided (None) without anything to look for or
-    without anything searched: never a block on no information."""
+def _term_in_code(term: str, code: str) -> bool:
+    """term as a word of the code, not inside a longer word ('comp' in 'comp_list', not in
+    'compute'; 'iou' in 'macro_iou'). code is lowercased."""
+    return re.search(rf"(?<![a-z]){re.escape(term)}(?![a-z])", code) is not None
+
+
+MAX_CITED_FILES = 30
+
+
+def repo_mismatch(
+    claim: ResultClaim,
+    searched: Sequence[tuple[str, Mapping]],
+    code: Mapping[str, str] | None = None,
+) -> Finding | None:
+    """repo_mismatch when neither the searched evidence (subtask B/C: (evidence_id, content))
+    nor the repo's code view (code: path -> text of every .py file and notebook code view)
+    mentions any of the claim's metric terms, or a method the claim setting defines by
+    abbreviation ('Irrelevant Step (IS)') is missing from both. In code a term counts as a
+    word ('comp_list' has comp, 'compute' does not). Undecided (None) without anything to look
+    for or without anything searched: never a block on no information."""
     terms, methods = metric_terms(claim), method_phrases(claim)
-    if not searched or not (terms or methods):
+    code = dict(code or {})
+    if not (searched or code) or not (terms or methods):
         return None
     texts = [json.dumps(content, ensure_ascii=False).lower() for _, content in searched]
-    missing = [m for m in methods if not any(_phrase_in(m, t) for t in texts)]
-    metric_found = not terms or any(t in text for text in texts for t in terms)
+    codes = [t.lower() for t in code.values()]
+    missing = [m for m in methods
+               if not any(_phrase_in(m, t) for t in (*texts, *codes))]  # fmt: skip
+    metric_found = (not terms or any(t in text for text in texts for t in terms)
+                    or any(_term_in_code(t, c) for c in codes for t in terms))  # fmt: skip
     if metric_found and not missing:
         return None
     what = (
@@ -285,9 +305,15 @@ def repo_mismatch(claim: ResultClaim, searched: Sequence[tuple[str, Mapping]]) -
         if missing
         else f"the claim metric {claim.metric!r} (searched terms {sorted(terms)})"
     )
+    files = sorted(code)
+    cited = ", ".join(files[:MAX_CITED_FILES]) + (
+        f" (+{len(files) - MAX_CITED_FILES} more)" if len(files) > MAX_CITED_FILES else ""
+    )
+    where = f"; searched code: {len(files)} file(s): {cited}" if files else ""
     return Finding(reason="repo_mismatch", claim_ids=(claim.claim_id,),
-                   field="evidence:" + ",".join(SEARCHED_KINDS),
-                   text=f"no entrypoint/workflow evidence mentions {what}",
+                   field="evidence:" + ",".join(SEARCHED_KINDS) + (",code" if files else ""),
+                   text=f"neither entrypoint/workflow evidence nor the repo code mentions "
+                        f"{what}{where}",
                    links=tuple(i for i, _ in searched))  # fmt: skip
 
 

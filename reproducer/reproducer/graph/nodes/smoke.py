@@ -61,7 +61,9 @@ from reproducer.domain.ledger import make_smoke_evidence
 from reproducer.domain.metric_resolve import feeding_line_texts
 from reproducer.domain.notebook import (
     METRIC_FILE_SUFFIXES,
+    cell_error,
     cell_of_line,
+    cells_ended,
     changed_cells,
     fresh_files,
     load_notebook,
@@ -192,6 +194,7 @@ class SmokeInputs:
     mem: str = "12g"
     tty: bool = False  # known fix no_tty: containers get a pseudo-TTY
     notebook: NotebookExec | None = None  # the entrypoint is a notebook (papermill)
+    full_run: bool = False  # D65: the whole run, no time box (a shared notebook run)
 
 
 @dataclass(frozen=True)
@@ -342,7 +345,8 @@ def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResul
         return early("imports", "import_error", res, tb)
 
     # 3. the repo run (no epoch / step budget argument: time-boxed)
-    time_box = min(TIME_BOX_S, inp.timeout_s) if plan.mode == "time_boxed" else None
+    time_box = (min(TIME_BOX_S, inp.timeout_s)
+                if plan.mode == "time_boxed" and not inp.full_run else None)  # fmt: skip
     work = prepare_workdir(inp.clone_dir, inp.patches, run_dir / "run-work", inp.prep_dirs,
                            inp.frozen, inp.approved_eval)  # fmt: skip
     collect = None
@@ -361,6 +365,7 @@ def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResul
     )  # fmt: skip
     duration = res.duration_s or (time.monotonic() - start)
     text = _read(logs["run"])
+    executed = None
     if nb_info is not None:  # metrics: the executed notebook's outputs + fresh files only
         executed = load_notebook(_read(out_dir / "executed.ipynb"))
         nb_text = metric_text(executed, collected)
@@ -369,7 +374,18 @@ def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResul
                        metric_files=[rel for rel, _ in collected])  # fmt: skip
         text = f"{text}\n{nb_text}"
     tb = parse_last_traceback(text, None if res.timed_out else res.exit_code)
+    err = cell_error(executed) if nb_info is not None and res.exit_code else None
+    if err is not None and tb is not None:  # the failing cell's own exception, not papermill's
+        nb_info["cell_error"] = {**err, "evalue": err["evalue"][:2000]}  # type: ignore[index]
+        tb = tb.model_copy(update={
+            "exc_type": err["ename"] or tb.exc_type,
+            "message": " ".join(err["evalue"].split())[:1000],
+            "raw": f"{tb.raw}\n[cell {err['cell']}] {err['ename']}: {err['evalue']}"[-4096:],
+        })  # fmt: skip
     progress = progress_seen(text, inp.metric_prefixes)
+    if nb_info is not None:  # a notebook progresses cell by cell (papermill's markers)
+        nb_info["cells_ended"] = cells_ended(text)
+        progress = progress or nb_info["cells_ended"] > 0
     signal = decide_signal(
         exit_code=res.exit_code,
         timed_out=res.timed_out,

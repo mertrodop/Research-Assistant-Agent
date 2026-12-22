@@ -330,6 +330,60 @@ class EnvPlan(_Frozen):
     # of our own, after the repo's packages, constrained to their pins). Left out of the
     # env_plan evidence when False, so other plans keep their ids.
     notebook_runner: bool = False
+    # Date-matched resolution (left out of the env_plan evidence when None, so other plans
+    # keep their ids): the repo commit's date (UTC). Our first step installs resolver_pip;
+    # the repo's exact pins go in without dependencies and without a cutoff, then everything
+    # else (unpinned packages and the pins' own dependencies) resolves with
+    # --uploaded-prior-to resolve_cutoff, constrained to the exact pins.
+    resolve_cutoff: str | None = None
+    resolver_pip: str | None = None
+    # where resolve_cutoff comes from (freeze_date): "pin:<name>==<version>" (the newest exact
+    # pin's PyPI upload date), "commit" (no exact pin, or the commit date caps the pin date)
+    # or "commit_fallback" (a pin's date could not be read from PyPI); freeze_cap = the commit
+    # date. Left out of the env_plan evidence when None.
+    freeze_source: str | None = None
+    freeze_cap: str | None = None
+
+
+# Ours, pinned: the first pip with --uploaded-prior-to that we verified (a 2023-07 cutoff
+# resolves pyarrow 12.0.1, not today's release). Needs python >= 3.9; older images keep the
+# plain resolution (no cutoff).
+RESOLVER_PIP = "pip==26.2.2"
+RESOLVER_MIN_PYTHON = (3, 9)
+
+
+def resolver_pip_for(python: str) -> str | None:
+    py = tuple(int(x) for x in python.split(".")[:2])
+    return RESOLVER_PIP if py >= RESOLVER_MIN_PYTHON else None
+
+
+def is_exact_pin(requirement: str) -> bool:
+    return "==" in requirement and not any(op in requirement for op in ("!=", "<", ">", "~"))
+
+
+def exact_pins(requirements: Iterable[str]) -> list[tuple[str, str]]:
+    """(name, version) of each exact pin ("datasets==2.13.1"; extras dropped)."""
+    out = []
+    for r in requirements:
+        if is_exact_pin(r):
+            name, _, version = r.partition("==")
+            out.append((name.split("[")[0].strip(), version.split(";")[0].strip()))
+    return out
+
+
+def freeze_date(pin_dates: Mapping[str, str | None], commit_date: str) -> tuple[str, str]:
+    """(cutoff, source): the upload date of the newest exact pin ("pin:<name>==<version>"),
+    capped at the commit date; no exact pin -> the commit date ("commit"); a pin whose date
+    is unknown (PyPI unreachable) -> the commit date ("commit_fallback"). Dates are ISO 8601
+    UTC strings ("...Z"), so they compare as text. pin_dates: "<name>==<version>" -> date."""
+    if not pin_dates:
+        return commit_date, "commit"
+    if any(d is None for d in pin_dates.values()):
+        return commit_date, "commit_fallback"
+    pin, newest = max(pin_dates.items(), key=lambda kv: str(kv[1]))
+    if str(newest) >= commit_date:
+        return commit_date, "commit"
+    return str(newest), f"pin:{pin}"
 
 
 # Pinned by us (never from the repo): papermill executes a notebook headless; ipykernel is
@@ -683,7 +737,22 @@ def render_dockerfile(plan: EnvPlan) -> str:
             f"-c /tmp/constraints.txt --extra-index-url {shlex.quote(plan.wheel_index)} "
             f"{shlex.quote(plan.torchvision_wheel)}; }}"
         )
-    if plan.pip_packages:
+    dated = plan.resolve_cutoff is not None and plan.resolver_pip is not None
+    if dated:  # ours, first: the pinned pip that knows --uploaded-prior-to
+        steps.insert(0, f"python -m pip install --disable-pip-version-check "
+                        f"{shlex.quote(str(plan.resolver_pip))}")  # fmt: skip
+    if plan.pip_packages and dated:
+        exact = [p for p in plan.pip_packages if is_exact_pin(p)]
+        if exact:  # 1: the repo's exact pins, no deps, no cutoff (later wheels still count)
+            steps.append("python -m pip install --no-deps -c /tmp/constraints.txt "
+                         + " ".join(shlex.quote(p) for p in exact))  # fmt: skip
+            lines_ = "".join(p + "\\n" for p in exact)  # printf turns \\n into newlines
+            steps.append(f"printf {shlex.quote(lines_)} >> /tmp/constraints.txt")
+        # 2: everything else, and the pins' dependencies, as of the commit date
+        reqs = " ".join(shlex.quote(p) for p in plan.pip_packages)
+        steps.append(f"python -m pip install -c /tmp/constraints.txt --uploaded-prior-to "
+                     f"{shlex.quote(str(plan.resolve_cutoff))} {reqs}")  # fmt: skip
+    elif plan.pip_packages:
         reqs = " ".join(shlex.quote(p) for p in plan.pip_packages)
         steps.append(f"python -m pip install -c /tmp/constraints.txt {reqs}")
     if steps:
@@ -719,6 +788,9 @@ def env_plan_to_evidence(
     content: dict[str, Any] = {"plan": plan.model_dump(mode="json")}
     if not plan.notebook_runner:
         content["plan"].pop("notebook_runner", None)
+    for key in ("resolve_cutoff", "resolver_pip", "freeze_source", "freeze_cap"):
+        if content["plan"].get(key) is None:
+            content["plan"].pop(key, None)
     if gpu is not None:
         content["gpu"] = gpu.model_dump(mode="json")
     return make_evidence(

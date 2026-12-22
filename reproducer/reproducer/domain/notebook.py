@@ -44,6 +44,7 @@ SHIM_MARK = "# reproducer colab_shim:"
 EXECUTED_NAME = "executed.ipynb"
 METRIC_FILE_SUFFIXES = (".json", ".csv", ".tsv", ".txt", ".log", ".yaml", ".yml")
 METRIC_FILE_MAX_BYTES = 2_000_000
+LARGE_JSON_MAX_BYTES = 64_000_000  # parsed and reduced to its scalars (json_scalars)
 
 
 class _Frozen(BaseModel):
@@ -290,16 +291,40 @@ def fresh_files(workdir: Path, started_at: float, shipped: Mapping[str, str]
         if not p.is_file() or p.is_symlink() or p.suffix.lower() not in METRIC_FILE_SUFFIXES:
             continue
         rel = p.relative_to(root).as_posix()
-        if rel.startswith(".reproducer/"):
-            continue
+        if rel.startswith((".reproducer/", "home/")) or ".cache" in rel.split("/"):
+            continue  # ours, the container's HOME and caches (fonts, hub): not run outputs
         st = p.stat()
-        if st.st_mtime < started_at or st.st_size > METRIC_FILE_MAX_BYTES:
+        big_json = p.suffix.lower() == ".json" and st.st_size <= LARGE_JSON_MAX_BYTES
+        if st.st_mtime < started_at or (st.st_size > METRIC_FILE_MAX_BYTES and not big_json):
             continue
         data = p.read_bytes()
         if rel in shipped and shipped[rel] == sha256_bytes(data):
             continue  # the repo's precomputed file, untouched by the run
-        out.append((rel, data.decode("utf-8", errors="replace")))
+        text = data.decode("utf-8", errors="replace")
+        if st.st_size > METRIC_FILE_MAX_BYTES:  # a large JSON file: its scalars only
+            text = json_scalars(text)
+            if text is None or len(text) > METRIC_FILE_MAX_BYTES:
+                continue
+        out.append((rel, text))
     return out
+
+
+def _drop_long_lists(obj: Any, max_items: int) -> Any:
+    if isinstance(obj, dict):
+        return {k: _drop_long_lists(v, max_items) for k, v in obj.items()
+                if not (isinstance(v, list) and len(v) > max_items)}  # fmt: skip
+    if isinstance(obj, list):
+        return [_drop_long_lists(v, max_items) for v in obj]
+    return obj
+
+
+def json_scalars(text: str, max_items: int = 50) -> str | None:
+    """A JSON document without its long lists (per-example data such as predictions), so the
+    metrics it holds fit the metric text; None if it does not parse."""
+    try:
+        return json.dumps(_drop_long_lists(json.loads(text), max_items), indent=1)
+    except ValueError:
+        return None
 
 
 def metric_text(executed: Mapping[str, Any] | None, files: Sequence[tuple[str, str]]) -> str:
@@ -307,3 +332,25 @@ def metric_text(executed: Mapping[str, Any] | None, files: Sequence[tuple[str, s
     parts = [outputs_text(executed)] if executed is not None else []
     parts += [f"\n[file {rel}]\n{text}\n" for rel, text in files]
     return "".join(parts)
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_CELL_END_RE = re.compile(r"^Ending Cell (\d+)-+\s*$", re.MULTILINE)
+
+
+def cells_ended(log_text: str) -> int:
+    """How many cells papermill (--log-output) reported finished: a notebook's progress."""
+    return len(set(_CELL_END_RE.findall(log_text)))
+
+
+def cell_error(nb: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The first error output of an executed notebook: {cell, ename, evalue} (the exception the
+    failing cell raised; papermill's own exception only wraps it). None without one."""
+    if nb is None:
+        return None
+    for i, cell in enumerate(nb.get("cells") or ()):
+        for out in cell.get("outputs") or ():
+            if isinstance(out, Mapping) and out.get("output_type") == "error":
+                return {"cell": i, "ename": str(out.get("ename", "")),
+                        "evalue": _ANSI_RE.sub("", str(out.get("evalue", "")))}  # fmt: skip
+    return None

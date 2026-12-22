@@ -84,7 +84,7 @@ def test_notebook_is_a_candidate_and_script_candidate_ids_are_unchanged() -> Non
     )
 
     c = notebook_candidate("eval.ipynb", code_view(FIXTURE) or "")
-    assert c.notebook and c.parameters_cell == 2 and c.arg_names == ("epochs", "lr", "name")
+    assert c.notebook and c.parameters_cell == 2 and c.arg_names == ("--epochs", "--lr", "--name")
     (script,) = candidate_entrypoints({"t.py": "if __name__ == '__main__':\n    pass\n"}).candidates
     assert "notebook" not in candidate_json(script)  # script evidence content as before
     assert candidate_json(c)["notebook"] is True
@@ -275,3 +275,36 @@ def test_notebook_metric_cell_is_frozen_in_the_manifest(tmp_path: Path) -> None:
     assert region is not None and quote in region.seed_lines
     cells = {cell_of_line(view, n) for a, b in region.ranges for n in range(a, b + 1)}
     assert 3 in cells  # the cell computing and printing the metric
+
+
+def test_papermill_cell_markers_are_a_notebooks_progress() -> None:
+    from reproducer.domain.notebook import cells_ended
+    from reproducer.domain.smoke_plan import decide_signal
+
+    log = (
+        "Executing Cell 1-----\nEnding Cell 1------\nExecuting Cell 2-----\n"
+        "Ending Cell 2------\nExecuting Cell 3-----\n[reproducer] killed after 180s timeout\n"
+    )
+    assert cells_ended(log) == 2 and cells_ended("Executing Cell 1-----\n") == 0
+    # time-boxed with finished cells and no traceback: the smoke passes on progress
+    assert (
+        decide_signal(
+            exit_code=137,
+            timed_out=True,
+            oom_killed=False,
+            progress=cells_ended(log) > 0,
+            traceback=None,
+        )
+        == "passed_progress"
+    )
+
+
+def test_fresh_files_skip_home_and_caches(tmp_path: Path) -> None:
+    import time
+
+    from reproducer.domain.notebook import fresh_files
+
+    for rel in ("results.json", "home/.cache/matplotlib/fontlist.json", "x/.cache/a.json"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text('{"a": 1}')
+    assert [r for r, _ in fresh_files(tmp_path, time.time() - 60, {})] == ["results.json"]

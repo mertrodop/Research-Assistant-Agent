@@ -203,6 +203,24 @@ def head_sha(repo_dir: Path, timeout_s: int = 30) -> str:
     return sha
 
 
+def commit_date_utc(repo_dir: Path, timeout_s: int = 30) -> str:
+    """Committer date of HEAD as an ISO 8601 UTC string ("2024-04-26T14:28:22Z"); read-only
+    (git log) in a checkout whose top level is repo_dir (head_sha's checks). A shallow clone
+    keeps it. Raises CloneError."""
+    from datetime import datetime, timezone
+
+    head_sha(repo_dir, timeout_s)
+    root = Path(repo_dir).resolve()
+    raw = _run_git(["log", "-1", "--format=%cI", "HEAD"], cwd=root,
+                   deadline=time.monotonic() + timeout_s,
+                   extra_env={"GIT_CEILING_DIRECTORIES": str(root.parent)})  # fmt: skip
+    try:
+        when = datetime.fromisoformat(raw.strip())
+    except ValueError:
+        raise CloneError(f"{repo_dir}: unexpected commit date {raw!r}") from None
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def list_files(repo_dir: Path) -> tuple[FileInfo, ...]:
     """All regular files and symlinks under repo_dir, sorted, skipping .git/. No link follows."""
     root = Path(repo_dir)

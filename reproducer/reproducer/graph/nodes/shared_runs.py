@@ -1,0 +1,161 @@
+"""Shared runs and output selectors (D65): what our notebook runs produced, checked by code.
+
+A notebook that computes a whole results table runs once for all its claims. Per notebook the
+newest of our runs (smoke or full run) with outputs is the "real run" an LLM-proposed selector
+is checked against (domain/output_selector.py); the check is stored as output_selector
+evidence (rule, derived). An eval-only notebook (subtask C names no train script) whose smoke
+executed every code cell without an error is reused as the claims' run (smoke_reused_as_run).
+Only reads stored evidence and our own run directories; never executes anything."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from reproducer.domain.contracts import OutputSelector, ResultClaim
+from reproducer.domain.evidence import Evidence, make_evidence
+from reproducer.domain.notebook import cell_error
+from reproducer.domain.output_selector import (
+    RunOutputs,
+    check_selector,
+    prompt_lines,
+    run_outputs,
+)
+
+NOTEBOOK_METRICS = "notebook_metrics.txt"  # written by smoke.run_smoke next to run.log
+SELECTOR_UNKNOWN = "output_selector_{claim_id}"
+
+
+@dataclass(frozen=True)
+class NotebookRun:
+    notebook: str
+    evidence: Evidence  # the smoke_result (or run_result) of that execution
+    run_id: str
+    run_dir: Path
+    metric_text: str
+    outputs: RunOutputs
+    passed: bool
+    whole: bool  # exit 0, not timed out, every code cell executed, no error output
+
+
+def whole_notebook_executed(executed: Mapping[str, Any] | None) -> bool:
+    """Every code cell of the executed notebook ran (execution_count set) and none failed."""
+    if executed is None or cell_error(executed) is not None:
+        return False
+    cells = [c for c in executed.get("cells") or () if c.get("cell_type") == "code"
+             and "".join(c.get("source") or "").strip()]  # fmt: skip
+    return bool(cells) and all(c.get("execution_count") is not None for c in cells)
+
+
+def _read_json(path: Path) -> Mapping[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(errors="replace"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, Mapping) else None
+
+
+def notebook_run_of(ev: Evidence, root: Path) -> NotebookRun | None:
+    """The notebook run a smoke_result records, None when it is not a notebook run or its
+    outputs are gone."""
+    c = ev.content
+    nb = c.get("notebook")
+    if ev.kind != "smoke_result" or not isinstance(nb, Mapping) or not c.get("log_ref"):
+        return None
+    run_dir = (root / str(c["log_ref"])).parent
+    try:
+        text = (run_dir / NOTEBOOK_METRICS).read_text(errors="replace")
+    except OSError:
+        return None
+    ok = c.get("exit_code") == 0 and not c.get("timed_out")
+    executed = _read_json(run_dir / "out" / "executed.ipynb")
+    return NotebookRun(
+        notebook=str(nb.get("path")),
+        evidence=ev,
+        run_id=run_dir.name,
+        run_dir=run_dir,
+        metric_text=text,
+        outputs=run_outputs(text),
+        passed=bool(c.get("passed")) and ok,
+        whole=ok and whole_notebook_executed(executed),
+    )
+
+
+def notebook_runs(evidence: Mapping[str, Evidence], root: Path) -> dict[str, NotebookRun]:
+    """notebook path -> the newest of our runs of it with outputs (a passed run first)."""
+    best: dict[str, NotebookRun] = {}
+    for ev in evidence.values():  # evidence order = append order: later wins
+        run = notebook_run_of(ev, root)
+        if run is None:
+            continue
+        prev = best.get(run.notebook)
+        if prev is None or run.passed or not prev.passed:
+            best[run.notebook] = run
+    return best
+
+
+def selectors_prompt(runs: Mapping[str, NotebookRun]) -> str:
+    """The prompt section listing every selector our runs can answer."""
+    if not runs:
+        return ""
+    lines = [
+        "\n\n## Notebook run outputs (from our own runs; output selectors)",
+        "A claim that no flag selects (a notebook computing a whole table in one run) gets",
+        '"claim_args": [] and "output_selector": {"notebook": "<notebook path>", "selector":',
+        '"<one selector below, copied exactly without the backticks and value>", "conversion":',
+        '"identity" or another allowed',
+        'conversion}, and NO "metric". Pick the selector whose key names the claim\'s dataset,',
+        "model and metric. Code checks it against the run.",
+    ]
+    for nb, run in runs.items():
+        lines.append(f"### {nb} (run {run.run_id}, {'complete' if run.whole else 'partial'})")
+        lines += prompt_lines(nb, run.outputs)
+    return "\n".join(lines)
+
+
+def selector_evidence(
+    sel: OutputSelector,
+    claim: ResultClaim,
+    claims: Sequence[ResultClaim],
+    run: NotebookRun | None,
+    *,
+    source: str,
+    links: Sequence[str],
+) -> Evidence:
+    """output_selector evidence: code's check of the selector against the notebook's run."""
+    if run is None:
+        ok, value, reason = False, None, f"no run of {sel.notebook} has outputs yet"
+    else:
+        chk = check_selector(sel.selector, claim, claims, run.outputs)
+        ok, value, reason = chk.ok, chk.value, chk.reason
+    return make_evidence(
+        kind="output_selector",
+        source=source,
+        locator=f"output_selector:{claim.claim_id}",
+        content={
+            "claim_id": claim.claim_id,
+            "notebook": sel.notebook,
+            "selector": sel.selector,
+            "conversion": sel.conversion,
+            "ok": ok,
+            "value": value,
+            "reason": reason,
+            "run_evidence_id": None if run is None else run.evidence.evidence_id,
+            "run_id": None if run is None else run.run_id,
+        },
+        confidence="derived",
+        authority="rule",
+        links=[*links, *([run.evidence.evidence_id] if run is not None else [])],
+    )
+
+
+def eval_only(evidence: Mapping[str, Evidence], source: str, notebook: str) -> bool:
+    """Subtask C's workflow names no train script (or not this notebook as one)."""
+    wf = [ev for ev in evidence.values() if ev.kind == "workflow" and ev.source == source]
+    if not wf:
+        return False
+    train = wf[-1].content.get("train_scripts") or []
+    return notebook not in train and not train

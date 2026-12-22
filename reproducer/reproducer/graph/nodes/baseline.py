@@ -86,6 +86,7 @@ from reproducer.graph.nodes.subtasks import (
     load_repo_facts,
     parse_requirements_txt,
     parse_setup_py,
+    subtask_code_version,
     subtask_sections,
     unparsable_command_targets,
 )
@@ -333,7 +334,8 @@ def rule_subtask_node(
         kind=_SUBTASKS[kind][2],
         source=state["source"],
         locator=f"subtask:{kind}",
-        content=value.model_dump(mode="json"),
+        # code_version: stale when the code it depends on changes (subtask_code_version)
+        content={**value.model_dump(mode="json"), "code_version": subtask_code_version(kind)},
         confidence="derived",
         authority="rule",
         links=sorted(_cited_ids(value)),

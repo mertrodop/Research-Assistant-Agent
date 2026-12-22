@@ -229,7 +229,11 @@ BAD_CASES = [
         _mutate(["claims", 0, "claim_args", 1], {"flag": "-d", "value": "cifar10"}),
         "set more than once",
     ),
-    ("no claim_args", _mutate(["claims", 0, "claim_args"], []), "at least 1 item"),
+    (
+        "no claim_args",
+        _mutate(["claims", 0, "claim_args"], []),
+        r"at least one flag \(or an output_selector\)",
+    ),
     (
         "metric line quote not in metric lines",
         _mutate(
@@ -303,3 +307,37 @@ def test_missing_context_fails_closed(ctx: dict[str, Any]) -> None:
     partial = {k: v for k, v in ctx.items() if k != "metric_conversions"}
     with pytest.raises(ValidationError, match="requires validation context"):
         _validate(VALID, partial)
+
+
+SELECTOR = {"notebook": "eval.ipynb", "selector": "file:results.json#cifar10.resnet18.acc",
+            "conversion": "accuracy_fraction_to_error_percent"}  # fmt: skip
+
+
+def _with_selector(ctx: dict[str, Any], **claim: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    data = copy.deepcopy(VALID)
+    data["claims"][0] = {"claim_id": C10, **claim}
+    return data, {**ctx, "notebook_entrypoints": frozenset({"eval.ipynb"})}
+
+
+def test_d65_empty_claim_args_with_an_output_selector_passes_the_gate(
+    ctx: dict[str, Any],
+) -> None:
+    data, sctx = _with_selector(ctx, claim_args=[], output_selector=SELECTOR)
+    cm = _validate(data, sctx).claims[0]
+    assert cm.claim_args == () and cm.metric is None
+    assert cm.output_selector is not None and cm.output_selector.selector == SELECTOR["selector"]
+
+
+@pytest.mark.parametrize(("claim", "match"), [
+    ({"claim_args": [], "output_selector": SELECTOR, "metric": METRIC}, "leave it out"),
+    ({"claim_args": [], "metric": METRIC}, r"at least one flag \(or an output_selector\)"),
+    ({"claim_args": [{"flag": "--dataset", "value": "cifar10"}]}, "required without"),
+    ({"claim_args": [], "output_selector": {**SELECTOR, "notebook": "other.ipynb"}},
+     "not a notebook entrypoint"),
+    ({"claim_args": [], "output_selector": {**SELECTOR, "selector": "results.json"}},
+     "must start with"),
+])  # fmt: skip
+def test_d65_selector_gate_rejects(ctx: dict[str, Any], claim: dict[str, Any], match: str) -> None:
+    data, sctx = _with_selector(ctx, **claim)
+    with pytest.raises(ValidationError, match=match):
+        _validate(data, sctx)

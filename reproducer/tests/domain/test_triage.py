@@ -211,6 +211,28 @@ def test_repo_mismatch_cites_what_was_searched_and_never_blocks_on_no_informatio
     assert repo_mismatch(c("comprehensiveness"), []) is None  # nothing searched: undecided
 
 
+def test_repo_mismatch_searches_the_whole_code_view_and_cites_the_files() -> None:
+    from reproducer.domain.contracts import ResultClaim
+
+    def c(metric: str) -> ResultClaim:
+        return ResultClaim.model_validate(_claim(metric=metric))
+
+    searched = [("e2", {"metric_outputs": ["accuracy_score(y, pred)"]})]  # subtask C's list
+    code = {
+        "model_eval.py": "acc = accuracy_score(y, pred)\n",
+        "explain.ipynb": "# %% [cell 3]\ncomp_list = []\niou_scores = [macro_iou(a, b)]\n",
+    }
+    # the terms are only in a notebook subtask C did not list: not blocked
+    assert repo_mismatch(c("comprehensiveness_agg"), searched, code) is None
+    assert repo_mismatch(c("iou"), searched, code) is None
+    # a word, not a part of one: 'compute' has no 'comp'
+    f = repo_mismatch(c("comprehensiveness_agg"), searched, {"a.py": "compute(x)\n"})
+    assert f is not None and "searched code: 1 file(s): a.py" in f.text
+    assert f.field == "evidence:entrypoints,workflow,code"
+    f = repo_mismatch(c("bleu"), searched, code)
+    assert f is not None and "explain.ipynb, model_eval.py" in f.text  # every searched file
+
+
 def test_all_reasons_recorded_primary_is_first_in_pipeline_order() -> None:
     fs = [Finding(reason="compute_out_of_reach", claim_ids=("c1",), field="f", text="t"),
           Finding(reason="dataset_not_public", claim_ids=(), field="f", text="t"),
@@ -445,7 +467,7 @@ def test_quote_check_folds_ligatures_on_both_sides_only() -> None:
     assert not q("fidelity", "fixdelity") and not q("", "fidelity")
 
 
-TASKS_PY = "def irrelevant_step(x):\n    return x  # IS control\n"
+TASKS_PY = "def control_task(x):  # the code never names the method\n    return x\n"
 
 
 def _lift(store: Any, note: str) -> int:

@@ -56,6 +56,7 @@ from reproducer.graph.nodes.orchestrator import (
     paper_setup_evidence,
     repo_evidence,
 )
+from reproducer.providers.git import read_text
 
 TRIAGE_NODE = "triage"
 _RESULT = "result"
@@ -101,6 +102,19 @@ def repo_quantization(
     return None, ""
 
 
+def code_view(inv: RepoInventory, repo_dir: Path) -> dict[str, str]:
+    """path -> text of every .py file and notebook (its code view, domain/notebook.py) the
+    inventory lists, read from the clone; unreadable files are left out."""
+    out: dict[str, str] = {}
+    for f in inv.files:
+        if f.path.endswith((".py", ".ipynb")):
+            try:
+                out[f.path] = read_text(repo_dir, f.path)[0]
+            except (ValueError, OSError):
+                continue
+    return out
+
+
 def _reader(repo_dir: Path) -> Callable[[str], str | None]:
     def read(rel: str) -> str | None:
         try:
@@ -136,7 +150,9 @@ def post_configure_triage(
     ids = {cid: ev.evidence_id for cid, (_, ev) in claims.items()}
     findings = api_findings([c for c, _ in claims.values()], setup, packages)
     searched = searched_evidence(repo)
-    findings += [f for c, _ in claims.values() if (f := repo_mismatch(c, searched)) is not None]
+    code = code_view(inv, repo_dir)
+    findings += [f for c, _ in claims.values()
+                 if (f := repo_mismatch(c, searched, code)) is not None]  # fmt: skip
     out = [finding_evidence(f, source, ids, digest) for f in findings]
     quant, where = repo_quantization(packages, inv, _reader(repo_dir))
     for claim, claim_ev in claims.values():

@@ -195,6 +195,7 @@ def configure(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
         file_evidence,
         is_shell_script,
         metric_line_evidence,
+        notebook_command_evidence,
         version_evidence,
     )
     from reproducer.providers.git import (
@@ -262,6 +263,7 @@ def configure(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
         *metric_line_evidence(evidence, read_repo, repo_paths),
     )
     scans += command_evidence(evidence)
+    scans += notebook_command_evidence(evidence)  # D63: papermill commands, made by code
     for ev in scans:
         evidence.setdefault(ev.evidence_id, ev)
     hf_ev, hf_events = hf_scan(repo_dir, inv, source)  # Hugging Face ids the repo states

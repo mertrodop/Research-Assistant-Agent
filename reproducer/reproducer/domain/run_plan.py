@@ -558,6 +558,9 @@ class ClaimMapping(_Frozen):
     # the printed value is a running best (metric_resolve: best = max(..., best)): where, as
     # "path:line: code"; the plan then reads which=best (eval_checkpoint assumption)
     running_best: str | None = None
+    # D65: the value is read through this output selector; metric_line_evidence_id is then the
+    # passing output_selector evidence and metric_line the selector
+    output_selector: str | None = None
 
 
 # deviation: the repo differs from a stated paper setup value that no flag can change
@@ -621,6 +624,8 @@ def split_command(
     i = 0
     while i < len(tokens) and _ENV_ASSIGN_RE.match(tokens[i]):
         i += 1
+    if i < len(tokens) and tokens[i] == PAPERMILL and entrypoint.endswith(".ipynb"):
+        return _split_papermill(command, tokens, i, entrypoint, spec)
     if i >= len(tokens) or tokens[i] not in _PYTHONS:
         raise ValueError(f"not a python command: {command!r}")
     i += 1
@@ -656,6 +661,31 @@ def split_command(
         out.append((flag, value))
         j += 1
     return tokens[: i + 1], out
+
+
+PAPERMILL = "papermill"
+
+
+def _split_papermill(
+    command: str, tokens: list[str], i: int, entrypoint: str, spec: Sequence[ArgOption]
+) -> tuple[list[str], list[tuple[str, str | None]]]:
+    """D63: `papermill <notebook> <output> -p <name> <value> ...` (the code-made command of a
+    notebook entrypoint): prefix up to the output path; each -p pair is the option --<name>
+    of the notebook's parameters cell."""
+    if len(tokens) < i + 3 or normalize_repo_path(tokens[i + 1]) != entrypoint:
+        raise ValueError(f"command does not run {entrypoint}: {command!r}")
+    rest = tokens[i + 3 :]
+    out: list[tuple[str, str | None]] = []
+    j = 0
+    while j < len(rest):
+        if rest[j] != "-p" or j + 2 >= len(rest):
+            raise ValueError(f"papermill argument {rest[j]!r} in {command!r}: not -p NAME VALUE")
+        flag = f"--{rest[j + 1]}"
+        if find_option(tuple(spec), flag) is None:
+            raise ValueError(f"{rest[j + 1]!r} is not a parameter of {entrypoint}")
+        out.append((flag, rest[j + 2]))
+        j += 3
+    return tokens[: i + 3], out
 
 
 def command_flags(
@@ -913,6 +943,10 @@ def build_run_plan(
             notes.append(PlanNote(field=f"lesson:{lo.target}", status="override",
                                   detail=f"{lo.target} ({label})"))  # fmt: skip
 
+    if mapping.output_selector is not None:  # D65: one value of a shared run's outputs
+        return _selector_plan(claim, mapping, evidence, spec, slots, assumptions, notes,
+                              conversion, base_ev, ep, repo_files, config_keys)  # fmt: skip
+
     # metric source
     metric_ev = evidence.get(mapping.metric_line_evidence_id)
     if metric_ev is None or metric_ev.locator != f"{ep}#metric_lines":
@@ -1008,6 +1042,71 @@ def build_run_plan(
     return plan, tuple(assumptions), tuple(notes)
 
 
+def _selector_plan(
+    claim: ResultClaim,
+    mapping: ClaimMapping,
+    evidence: Mapping[str, Evidence],
+    spec: Sequence[ArgOption],
+    slots: Sequence[_Slot],
+    assumptions: Sequence[Assumption],
+    notes: list[PlanNote],
+    conversion: Conversion,
+    base_ev: Evidence,
+    ep: str,
+    repo_files: Set[str],
+    config_keys: Set[str],
+) -> tuple[RunPlan, tuple[Assumption, ...], tuple[PlanNote, ...]]:
+    """The RunPlan of a selector claim (D65): metric_source names the output_selector evidence
+    (code checked the selector against a real run of this notebook), the pattern code built
+    from the selector, which=last (a selector names one value)."""
+    from reproducer.domain.output_selector import selector_conversions, selector_pattern
+
+    sel = str(mapping.output_selector)
+    sel_ev = evidence.get(mapping.metric_line_evidence_id)
+    if (
+        sel_ev is None or sel_ev.kind != "output_selector" or not sel_ev.content.get("ok")
+        or sel_ev.content.get("selector") != sel or sel_ev.content.get("notebook") != ep
+        or sel_ev.content.get("claim_id") != claim.claim_id
+    ):  # fmt: skip
+        raise ValueError(f"output selector {sel!r} has no passing output_selector evidence")
+    notes.append(PlanNote(field="eval_checkpoint", status="consistent",
+                          detail=f"one value read through output selector {sel}"))  # fmt: skip
+    pattern = selector_pattern(sel)
+    data = {
+        "claim_id": claim.claim_id,
+        "entrypoint": ep,
+        "base_command_evidence_id": base_ev.evidence_id,
+        "base_command": mapping.base_command,
+        "depends_on_unknowns": sorted({a.unknown_id for a in assumptions}),
+        "args": [s.model_dump() for s in slots],
+        "config": None,
+        "config_overrides": [],
+        "dataset": claim.dataset,
+        "metric": claim.metric,
+        "metric_unit": claim.unit,
+        "metric_source": {
+            "metric_line_evidence_id": sel_ev.evidence_id,
+            "pattern": pattern,
+            "which": "last",
+            "conversion": conversion,
+            "output_selector": sel,
+        },
+    }
+    lines = frozenset(r["line"] for r in _result_lines(base_ev) if r.get("path") == ep)
+    plan = make_run_plan(
+        data,
+        repo_files=repo_files,
+        config_keys=config_keys,
+        claims={claim.claim_id: claim},
+        evidence_ids=set(evidence),
+        argparse_spec=spec,
+        command_evidence={ep: {base_ev.evidence_id: lines}},
+        metric_sources={sel_ev.evidence_id: {pattern: selector_conversions(sel, claim)}},
+        human_input_ids={i for i, ev in evidence.items() if ev.kind == "human_input"},
+    )
+    return plan, tuple(assumptions), tuple(notes)
+
+
 def render_command(plan: RunPlan, argparse_spec: Sequence[ArgOption]) -> list[str]:
     """argv from plan.base_command: its prefix (interpreter and its options, script) kept
     verbatim (leading env assignments are not rendered: see strip_env_prefix), then the plan's
@@ -1031,10 +1130,15 @@ def render_command(plan: RunPlan, argparse_spec: Sequence[ArgOption]) -> list[st
     while n_env < len(prefix) and _ENV_ASSIGN_RE.match(prefix[n_env]):
         n_env += 1
     argv = list(prefix[n_env:])
+    papermill = bool(argv) and argv[0] == PAPERMILL  # a notebook: -p <name> <value>
     for a in plan.args:
         opt = find_option(spec, a.flag)
         assert opt is not None
-        if opt.takes_value:
+        if papermill:
+            if a.value is None or opt.dest is None:
+                raise ValueError(f"{a.flag} needs a value (papermill -p)")
+            argv += ["-p", opt.dest, a.value]
+        elif opt.takes_value:
             if a.value is None:
                 raise ValueError(f"{a.flag} needs a value")
             argv += [a.flag, a.value]

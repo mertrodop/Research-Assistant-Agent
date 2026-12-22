@@ -197,7 +197,14 @@ def _data_deps(store: Any, tmp_path: Path, api: _Api) -> dict[str, Any]:
             "data_cache_dir": lambda: tmp_path / "tv", "hf_download": dl, "env": env,
             "hf_prepare": _prepare, "hf_parquet": lambda repo_id: None,
             "hf_versions": lambda image: {"datasets": "2.19.2", "pyarrow": "16.1.0"},
-            "hf_prepare_image": lambda vs: "reproducer/hf-prepare:test"}  # fmt: skip
+            "hf_prepare_image": lambda vs: "reproducer/hf-prepare:test",
+            "hf_probe": _probe_ok}  # fmt: skip
+
+
+def _probe_ok(asset: HfAsset, cache: Path, image: str, *, log_path: Path) -> Any:
+    from reproducer.providers.hf import Probe
+
+    return Probe(True, None, "2.19.2")
 
 
 PREPARED: list[str] = []
@@ -382,16 +389,141 @@ def test_loading_script_dataset_uses_the_pinned_parquet_conversion(tmp_path: Pat
     assert rec.content["prepared"]["image"] == "reproducer/hf-prepare:test"  # not the repo's
 
 
-def test_old_datasets_cannot_load_offline_and_stops_with_the_reason(tmp_path: Path) -> None:
+def _deviation_case(
+    tmp_path: Path,
+    monkeypatch: Any,
+    works: set[str],
+    prepare_fails: set[str] = frozenset(),
+    code: str = "from datasets import load_dataset\nload_dataset('org/d')\n",
+    prepare_fails_for: set[tuple[str, str]] = frozenset(),
+) -> tuple[Any, Any, list]:
+    """Repo image with datasets 2.13.1 (pinned in requirements.txt); the fake probe loads
+    offline only with the versions in `works`. Returns (data_node update, store, images)."""
+    from reproducer.domain.evidence import make_evidence
+    from reproducer.graph.nodes import env as env_mod
     from reproducer.graph.nodes.data import data_node
+    from reproducer.providers.hf import Probe
 
-    store = _store_with_scan(tmp_path, "from datasets import load_dataset\nload_dataset('org/d')\n")
+    store = _store_with_scan(tmp_path, code)
+    src = next(e.source for e in store.load_evidence().values() if e.locator == "inventory")
+    req = make_evidence(kind="repo_file", source=src, locator="requirements.txt#parsed",
+                        content={"parser": "requirements_txt", "result": {"includes": [],
+                                 "unsupported": [], "requirements": [
+                                     {"name": "datasets", "spec": "==2.13.1", "extras": [],
+                                      "marker": None, "raw": "datasets==2.13.1", "line_no": 1}]}},
+                        confidence="derived", authority="repo")  # fmt: skip
+    store.append_evidence(req)
     deps = _data_deps(store, tmp_path, _Api())
-    deps["hf_versions"] = lambda image: {"datasets": "2.13.1"}
-    built: list[Any] = []
-    deps["hf_prepare_image"] = lambda vs: built.append(vs) or "x"
+    deps["hf_versions"] = lambda image: {"datasets": "2.13.1", "pyarrow": "12.0.1"}
+    images: list[dict] = []
+    deps["hf_prepare_image"] = lambda vs: images.append(dict(vs)) or f"prep:{vs['datasets']}"
+
+    def probe(asset: HfAsset, cache: Path, image: str, *, log_path: Path) -> Any:
+        v = image.split(":", 1)[1]
+        return (
+            Probe(True, None, v)
+            if v in works
+            else Probe(False, "ConnectionError: Couldn't reach 'org/d' on the Hub (offline)", v)
+        )
+
+    deps["hf_probe"] = probe
+
+    def prep(asset: HfAsset, revision: str, cache: Path, image: str, *, log_path: Path) -> Any:
+        from reproducer.providers.hf import Prepared
+
+        v = image.split(":", 1)[1]
+        if v in prepare_fails or (asset.repo_id, v) in prepare_fails_for:
+            return Prepared(False, error="AttributeError: module 'pyarrow' has no attribute "
+                                         "'PyExtensionType'")  # fmt: skip
+        return _prepare(asset, revision, cache, image, log_path=log_path)
+
+    deps["hf_prepare"] = prep
+    rebuilt: list[Any] = []
+    monkeypatch.setattr(
+        env_mod,
+        "env_node",
+        lambda st, dp: (
+            rebuilt.append(1) or {"env_ok": True, "image_tag": "img:rebuilt", "env_builds": 2}
+        ),
+    )
     upd = data_node({"out_dir": str(store.root), "image_tag": "img",
                      "spec": SimpleNamespace(datasets=())}, deps)  # fmt: skip
-    assert upd["setup_status"] == "data_failed"
-    assert "datasets 2.13.1" in upd["stop_detail"] and ">= 2.16" in upd["stop_detail"]
-    assert built == []  # no prepare image for a version that cannot work
+    return upd, store, images if not rebuilt else [*images, "rebuilt"]
+
+
+def test_pinned_datasets_that_loads_offline_needs_no_deviation(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    upd, store, images = _deviation_case(tmp_path, monkeypatch, works={"2.13.1"})
+    ev = list(store.load_evidence().values())
+    assert upd["data_ok"] is True and "image_tag" not in upd
+    assert [e.content["ok"] for e in ev if e.kind == "dataset_offline_probe"] == [True]
+    assert not [e for e in ev if e.kind == "env_deviation"]  # no failure observed -> none
+    assert images == [{"datasets": "2.13.1", "pyarrow": "12.0.1"}]  # no candidate tried
+
+
+def test_pinned_datasets_failing_offline_bumps_to_the_lowest_working_version(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    upd, store, images = _deviation_case(tmp_path, monkeypatch, works={"2.16.1", "2.17.0"})
+    ev = list(store.load_evidence().values())
+    probes = [e for e in ev if e.kind == "dataset_offline_probe"]
+    assert [(p.content["datasets_version"], p.content["ok"]) for p in probes] == [
+        ("2.13.1", False),
+        ("2.16.0", False),
+        ("2.16.1", True),
+    ]
+    (dev,) = [e for e in ev if e.kind == "env_deviation"]
+    assert dev.content["package"] == "datasets" and dev.content["pinned"] == "2.13.1"
+    assert dev.content["used"] == "2.16.1"  # ascending from 2.16.0, the lowest that loads
+    assert dev.content["error_evidence_id"] == probes[0].evidence_id  # the observed failure
+    assert "Couldn't reach" in dev.content["reason"] and dev.links == (probes[0].evidence_id,)
+    # only datasets moves (no other pin), then the repo image is rebuilt with it
+    assert images[1:] == [{"datasets": "2.16.0"}, {"datasets": "2.16.1"}, "rebuilt"]
+    assert upd["data_ok"] is True and upd["image_tag"] == "img:rebuilt"
+    asset = next(e for e in ev if e.kind == "hf_asset")
+    assert asset.content["prepared"]["image"] == "prep:2.16.1"
+
+
+def test_a_dataset_failing_to_prepare_before_a_deviation_is_retried_with_it(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    code = ("from datasets import load_dataset\nload_dataset('org/a', 'v1.11')\n"
+            "load_dataset('org/b')\n")  # fmt: skip
+    upd, store, images = _deviation_case(tmp_path, monkeypatch, works={"2.16.0"}, code=code,
+                                         prepare_fails_for={("org/a", "2.13.1")})  # fmt: skip
+    ev = list(store.load_evidence().values())
+    (dev,) = [e for e in ev if e.kind == "env_deviation"]  # observed on org/b's offline load
+    probe_b = next(e for e in ev if e.kind == "dataset_offline_probe"
+                   and e.content["repo_id"] == "org/b" and not e.content["ok"])  # fmt: skip
+    assert dev.content["error_evidence_id"] == probe_b.evidence_id
+    # org/a failed to prepare with 2.13.1 first: prepared + probed again with 2.16.0
+    probes_a = [
+        (e.content["datasets_version"], e.content["ok"])
+        for e in ev
+        if e.kind == "dataset_offline_probe" and e.content["repo_id"] == "org/a"
+    ]
+    assert probes_a == [("2.16.0", True)]
+    assets = {e.content["repo_id"]: e for e in ev if e.kind == "hf_asset"}
+    assert assets["org/a"].content["prepared"]["image"] == "prep:2.16.0"
+    assert upd["data_ok"] is True and upd["image_tag"] == "img:rebuilt"
+
+
+def test_no_version_loading_offline_fails_with_every_reason(tmp_path: Path,
+                                                             monkeypatch: Any) -> None:  # fmt: skip
+    upd, store, images = _deviation_case(tmp_path, monkeypatch, works=set())
+    assert upd["setup_status"] == "data_failed" and "rebuilt" not in images
+    assert "offline load fails with datasets 2.13.1" in upd["stop_detail"]
+    assert not [e for e in store.load_evidence().values() if e.kind == "env_deviation"]
+
+
+def test_failed_prepare_with_the_pinned_version_is_no_reason_to_deviate(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    upd, store, images = _deviation_case(tmp_path, monkeypatch, works={"2.16.0"},
+                                         prepare_fails={"2.13.1"})  # fmt: skip
+    ev = list(store.load_evidence().values())
+    assert upd["setup_status"] == "data_failed" and "PyExtensionType" in upd["stop_detail"]
+    assert not [e for e in ev if e.kind == "env_deviation"]  # no offline load was observed
+    assert not [e for e in ev if e.kind == "dataset_offline_probe"]
+    assert "rebuilt" not in images and len(images) == 1  # no candidate image built

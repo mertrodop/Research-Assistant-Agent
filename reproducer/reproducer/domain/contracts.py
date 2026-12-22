@@ -270,12 +270,17 @@ class MetricSource(_Frozen):
     """Where the run's metric is read: a code-found metric line, the regex code built from it,
     which match counts, and the conversion to the claim's metric/unit. Context
     "metric_sources": evidence_id -> {pattern: allowed conversions}, built by code
-    (run_plan.build_run_plan); the pattern and conversion must be in it."""
+    (run_plan.build_run_plan); the pattern and conversion must be in it. D65: output_selector
+    set -> the value is read through that selector from the run's outputs (executed notebook
+    outputs / fresh files, domain/output_selector.py); metric_line_evidence_id is then the
+    output_selector evidence code wrote when it checked the selector against a real run, and
+    pattern the one code built from the selector (selector_pattern)."""
 
     metric_line_evidence_id: EvidenceRef
     pattern: str
     which: Literal["last", "best"]
     conversion: Conversion
+    output_selector: str | None = None
 
     @model_validator(mode="after")
     def _check_code_built(self, info: ValidationInfo) -> Self:
@@ -425,6 +430,10 @@ def make_run_plan(
 
 
 class ExperimentResult(_Frozen):
+    """One claim's result of one execution. D65: claims sharing a config digest share one
+    execution; each gets its own ExperimentResult with the shared run_id (its metric read
+    through its own output selector); GPU time is counted once per run_id."""
+
     claim_id: str
     run_id: str
     exit_code: int
@@ -1292,8 +1301,42 @@ def _namespace_check(
     return None
 
 
+class OutputSelector(_Frozen):
+    """D65: where a notebook run's output holds the claim's value, for a claim no flag selects
+    (one execution computes many claims). notebook: the notebook entrypoint whose run produces
+    it (context "notebook_entrypoints", when given); selector: "output:<printed label>" or
+    "file:<relpath>#<dotted key path>" (domain/output_selector.py); conversion: printed value
+    -> claim value. The gate checks the form only; code checks the selector against a real
+    run's outputs when it plans (exists, numeric, key names the claim's dataset and model
+    terms), else Unknown output_selector_<claim_id> and the claim is not planned."""
+
+    notebook: str
+    selector: str = Field(min_length=1, max_length=300)
+    conversion: Conversion
+
+    @model_validator(mode="after")
+    def _check(self, info: ValidationInfo) -> Self:
+        from reproducer.domain.output_selector import selector_error
+
+        err = selector_error(self.selector)
+        if err is not None:
+            raise ValueError(f"output_selector: {err}")
+        ctx: Any = info.context
+        nbs = ctx.get("notebook_entrypoints") if isinstance(ctx, Mapping) else None
+        if nbs is not None and self.notebook not in nbs:
+            raise ValueError(
+                f"output_selector: {self.notebook!r} is not a notebook entrypoint; "
+                f"notebooks: {sorted(nbs)}"
+            )
+        return self
+
+
 class ClaimMap(_Frozen):
-    """Checks (context): known claim_id; each claim_args flag is a value-taking argparse option,
+    """D65: claim_args may be empty iff output_selector is set; a claim with an
+    output_selector has no metric line (metric is None): its value is read through the
+    selector. Otherwise claim_args has at least one flag and metric is required.
+
+    Checks (context): known claim_id; each claim_args flag is a value-taking argparse option,
     set once, its value named by the claim (appears_in its setting, dataset or quote) and
     grounded: one of the option's choices, or, for an option without choices, passed with
     that same value by a verified example command of the entrypoint (context
@@ -1310,9 +1353,10 @@ class ClaimMap(_Frozen):
     scale citation matches the conversion."""
 
     claim_id: str
-    claim_args: tuple[ClaimFlag, ...] = Field(min_length=1)
+    claim_args: tuple[ClaimFlag, ...] = ()
     setup_mappings: tuple[SetupFlag, ...] = ()
-    metric: MetricMap
+    metric: MetricMap | None = None
+    output_selector: OutputSelector | None = None
 
     @model_validator(mode="after")
     def _check(self, info: ValidationInfo) -> Self:
@@ -1322,6 +1366,13 @@ class ClaimMap(_Frozen):
         if claim is None:
             raise ValueError(f"unknown claim_id {self.claim_id!r}; claims: {sorted(ctx['claims'])}")
         errors: list[str] = []
+        if self.output_selector is None:
+            if not self.claim_args:
+                errors.append("claim_args: at least one flag (or an output_selector)")
+            if self.metric is None:
+                errors.append("metric: required without an output_selector")
+        elif self.metric is not None:
+            errors.append("metric: leave it out with an output_selector (the selector is read)")
 
         def option(flag: str, what: str) -> ArgOption | None:
             opt = find_option(spec, flag)
@@ -1407,6 +1458,8 @@ class ClaimMap(_Frozen):
                         "fields in the spec (one value per field), or leave it unmapped"
                     )
         try:
+            if self.metric is None:
+                raise _NoMetric
             ref = self.metric.metric_line_ref
             line = metric_line_of(ctx["texts"][ref], self.metric.metric_line_quote.quote)
             per_line = ctx["metric_conversions"][ref]
@@ -1434,11 +1487,17 @@ class ClaimMap(_Frozen):
                 self.metric.conversion, claim.unit, self.metric.scale_citation.quote,
                 ctx.get("scale_facts", {}).get(line, {}).get(self.claim_id),
             )  # fmt: skip
+        except _NoMetric:
+            pass
         except ValueError as e:
             errors.append(f"metric: {e}")
         if errors:
             raise ValueError("; ".join(errors))
         return self
+
+
+class _NoMetric(Exception):
+    """A selector claim: no metric line to check."""
 
 
 class UnmappedSetup(_Frozen):

@@ -329,10 +329,17 @@ def caps_from_env(env: Mapping[str, str], spent_h: float) -> Caps:
 
 
 def spent_gpu_hours(evidence: Iterable[Evidence]) -> float:
-    """GPU hours of every stored run_result (completed or not: the GPU was used)."""
+    """GPU hours of every stored run_result (completed or not: the GPU was used). A shared run
+    (D65: one execution, a run_result per claim, shared_run true) counts once per run_id."""
     total = 0.0
+    shared: set[str] = set()
     for ev in evidence:
         if ev.kind == "run_result":
+            if ev.content.get("shared_run"):
+                rid = str(ev.content.get("run_id"))
+                if rid in shared:
+                    continue
+                shared.add(rid)
             v = ev.content.get("gpu_hours")
             if isinstance(v, (int, float)) and math.isfinite(v):
                 total += float(v)
@@ -1410,18 +1417,23 @@ def run_claims(
     (caps), smoke_timeout_s, build_timeout_s. Raises ValueError when there is nothing to
     plan from or the claim is unknown. partial_plans: claims that do not plan are left out
     instead of failing every claim (load_current_plans(partial=True))."""
+    from reproducer.graph.nodes.shared_execute import is_selector_plan, run_selector_plans
+
     current = load_current_plans(store, repo_dir=out / "repo", partial=partial_plans)
-    # every claim's metric lines seed the frozen eval regions (all plans, not only claim_id)
+    # every claim's metric lines seed the frozen eval regions (all plans, not only claim_id;
+    # D65 selector plans read run outputs, not a metric line)
     ensure_claim_manifest(out, store, [
         ClaimMetric(claim_id=p.claim.claim_id, entrypoint=p.plan.entrypoint,
                     metric_line_evidence_id=p.plan.metric_source.metric_line_evidence_id,
                     pattern=p.plan.metric_source.pattern)
-        for p in current.plans
+        for p in current.plans if not is_selector_plan(p)
     ], progress)  # fmt: skip
     plans = [p for p in current.plans if claim_id is None or p.claim.claim_id == claim_id]
     if not plans:
         known = [p.claim.claim_id for p in current.plans]
         raise ValueError(f"no current plan for claim {claim_id!r}; plans: {known}")
+    shared = [p for p in plans if is_selector_plan(p)]  # D65: one execution per notebook
+    plans = [p for p in plans if not is_selector_plan(p)]
     spec = current.target.argparse_spec
     env: Mapping[str, str] = deps.get("env", os.environ)
     caps_from_env(env, 0.0)  # fail on a bad cap before any run
@@ -1429,6 +1441,9 @@ def run_claims(
     policy = policy_from_env(env)  # and on a bad approval policy
     deps["unload"]()
     out_runs: list[ClaimRun] = []
+    if shared:
+        out_runs += run_selector_plans(out, store, deps, shared, plan_digest=current.input_digest,
+                                       preflight_only=preflight_only, log=log)  # fmt: skip
     for p in plans:
         cid = p.claim.claim_id
         tri = triage_before_execute(store, p.claim)

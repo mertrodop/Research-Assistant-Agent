@@ -111,7 +111,8 @@ def test_import_citations_into_a_digest_revalidate_in_env_planning(tmp_path: Pat
 
     planned = plan_env(out, True, gpu_query=lambda: None)  # raised "quote not found" before
     env = EnvSpec.model_validate(
-        {k: v for k, v in spec_ev.content.items() if k not in ("gate_attempts", "model")},
+        {k: v for k, v in spec_ev.content.items()
+         if k not in ("gate_attempts", "model", "code_version")},
         context={"texts": {cited: citable_text(src)}, "evidence_ids": frozenset({cited}),
                  "aliases": {}, "evidence_kinds": {cited: src.kind},
                  "allowed_unknowns": frozenset()},
