@@ -126,6 +126,13 @@ class ClaimOutcome(_Frozen):
         return self.status + (f" ({why})" if why and self.status != "verified" else "")
 
 
+def baseline_stop_text(c: ClaimOutcome, dry: bool) -> str:
+    """Where a baseline claim stops; a dry baseline store (--baseline-dry: setup + plan only,
+    never a full run) shows "dry (plan only)" for a claim with no completed run."""
+    text = c.stop_text()
+    return "dry (plan only)" if dry and text == "open (no completed run)" else text
+
+
 class BaselineRow(_Frozen):
     claim_id: str
     agent_stop: str

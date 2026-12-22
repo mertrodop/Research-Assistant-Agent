@@ -149,6 +149,7 @@ from reproducer.domain.eval_report import (
     BaselineReport,
     BaselineRow,
     PaperReport,
+    baseline_stop_text,
     build_report,
     not_run,
     paper_report,
@@ -2724,7 +2725,8 @@ def baseline_report(paper: ManifestPaper, agent: PaperReport,
     except ValueError as e:
         return BaselineReport(store=paper.baseline, status="error", reason=str(e))
     a_stop = {c.claim_id: c.stop_text() for c in agent.claims}
-    b_stop = {c.claim_id: c.stop_text() for c in b.claims}
+    dry = (Path(paper.baseline) / "baseline_dry.json").is_file()  # --baseline-dry: no full run
+    b_stop = {c.claim_id: baseline_stop_text(c, dry) for c in b.claims}
     rows = []
     for cid in ids:
         r = comps[cid]

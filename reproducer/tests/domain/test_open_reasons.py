@@ -174,3 +174,15 @@ def test_vault_claim_note_shows_the_open_reason_and_inferred_reasons(
     assert "## Inferred because" in note
     assert any(line.startswith("- [") for line in
                note.split("## Inferred because", 1)[1].splitlines())  # fmt: skip
+
+
+def test_more_runs_than_the_paper_reads_n_runs_paper_reports_m() -> None:
+    more = open_reason(paper=10.0, tol=TOL, values=[(12.0, False), (13.0, False)],
+                       has_runs=True, runs_required=1, blocking_unknowns=("unk:seed",),
+                       budget_stopped=False, gpu_hours=0.0)  # fmt: skip
+    assert more is not None and "2 run(s) (paper reports 1)" in more.text
+    assert "of 1 run(s) the paper reports" not in more.text
+    fewer = open_reason(paper=10.0, tol=TOL, values=[(12.0, False)], has_runs=True,
+                        runs_required=3, blocking_unknowns=("unk:seed",),
+                        budget_stopped=False, gpu_hours=0.0)  # fmt: skip
+    assert fewer is not None and "1 of 3 run(s) the paper reports" in fewer.text

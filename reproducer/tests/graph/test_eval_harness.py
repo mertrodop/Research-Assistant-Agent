@@ -241,3 +241,21 @@ def test_claims_table_and_baseline_section_render() -> None:
 
 def _repeat_doc(store: str, group: str) -> LessonDoc:
     return LessonDoc(store, "paper:p", "c", 1, "eval_protocol", SIG, "t", f"id-{store}", group)
+
+
+def test_dry_baseline_store_shows_plan_only() -> None:
+    from reproducer.domain.eval_report import baseline_stop_text
+
+    def outcome(**kw: Any) -> ClaimOutcome:
+        base = dict(claim_id="c1", metric="m", unit="%", paper=4.0, ours=None, abs_diff=None,
+                    tolerance=0.3, within_tolerance=None, status="open", fidelity=None,
+                    run_fidelity=None, inferred_reasons={}, decimals=2)  # fmt: skip
+        return ClaimOutcome(**{**base, **kw})
+
+    no_run = outcome()
+    assert baseline_stop_text(no_run, dry=True) == "dry (plan only)"
+    assert baseline_stop_text(no_run, dry=False) == "open (no completed run)"
+    not_planned = outcome(status_reason="not_planned: no_rule_fix")
+    assert baseline_stop_text(not_planned, dry=True) == "open (not_planned: no_rule_fix)"
+    ran = outcome(ours=4.1, abs_diff=0.1, within_tolerance=True, status="verified")
+    assert baseline_stop_text(ran, dry=True) == "verified"

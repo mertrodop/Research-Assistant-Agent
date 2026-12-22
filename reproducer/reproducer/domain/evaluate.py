@@ -292,7 +292,8 @@ def open_reason(
     faithful = [v for v, f in values if f]
     sides = {side(v) for v in nums}
     spread = max(nums) - min(nums) if nums else 0.0
-    runs_txt = f"{done} of {runs_required} run(s) the paper reports"
+    runs_txt = (f"{done} run(s) (paper reports {runs_required})" if done > runs_required
+                else f"{done} of {runs_required} run(s) the paper reports")  # fmt: skip
     fmt = lambda v: "-" if v is None else f"{v:g}"  # noqa: E731
     found: list[tuple[OpenReasonKind, str]] = []
     if blocking_unknowns and not faithful:
