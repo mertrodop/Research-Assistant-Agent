@@ -37,6 +37,9 @@ Trajectory per paper
                        (approval.decision_for: approved / rejected / pending)
   lessons              per lesson evidence: claim, trial, step, change kind, and what code did
                        with it (lesson_applied outcome, "-" if not applied)
+  lesson effect        per claim (domain/lesson_effect.py): lessons, of them with a next
+                       attempt, next attempt passed; whether the lesson -> attempt link was
+                       inferred (a store predating lessons_used)
   trials               run_result evidence per claim (ledger.attempt_keys: a run counts once;
                        a resumed or an interrupted segment is not a new trial)
   breaker trips        breaker_state over the store (GPU cap / token budget / max trials given)
@@ -65,6 +68,7 @@ from reproducer.domain.contracts import ResultClaim
 from reproducer.domain.evaluate import ClaimEvaluation, evaluate_claims
 from reproducer.domain.evidence import Evidence
 from reproducer.domain.ledger import attempt_keys
+from reproducer.domain.lesson_effect import lesson_effect
 from reproducer.domain.metric_deps import TOUCH_KEY
 from reproducer.domain.metric_format import format_metric, metric_decimals
 from reproducer.domain.telemetry import LOCAL_BACKENDS, CallRecord
@@ -122,6 +126,14 @@ class LessonRow(_Frozen):
     outcome: str  # lesson_applied outcome, "-" if none
 
 
+class LessonEffectStat(_Frozen):
+    claim_id: str
+    lessons: int
+    tried: int  # lessons followed by an attempt that used them
+    passed: int  # of tried: the next attempt passed the evaluator
+    inferred: bool  # link inferred from lesson_applied / plan order (no lessons_used)
+
+
 class NodeUsage(_Frozen):
     node: str
     calls: int
@@ -156,6 +168,7 @@ class Trajectory(_Frozen):
     fallbacks: int
     fallbacks_by_reason: dict[str, int]
     evictions: int
+    lesson_effect: tuple[LessonEffectStat, ...] = ()
 
 
 class Efficiency(_Frozen):
@@ -424,6 +437,16 @@ def trajectory(
         fallbacks=len(fallback_reasons),
         fallbacks_by_reason=dict(sorted(Counter(fallback_reasons).items())),
         evictions=sum(1 for r in calls if r.evicted),
+        lesson_effect=tuple(
+            LessonEffectStat(
+                claim_id=cid,
+                lessons=e.lessons,
+                tried=e.tried,
+                passed=e.passed,
+                inferred=e.inferred and e.tried > 0,
+            )
+            for cid, e in lesson_effect(evidence, claim_ids).claims.items()
+        ),  # fmt: skip
     )
 
 
@@ -618,6 +641,9 @@ def render_markdown(report: EvalReport) -> str:
              f"{tr.approvals_approved} / {tr.approvals_rejected} / {tr.approvals_pending}"],
             ["trials per claim", _counts(tr.trials_per_claim)],
             ["lessons per claim", _counts(tr.lessons_per_claim)],
+            ["lesson effect (next attempt passed / with a next attempt)",
+             "; ".join(f"{x.claim_id} {x.passed}/{x.tried}" + (" (inferred link)" if x.inferred
+                       else "") for x in tr.lesson_effect if x.lessons) or "none"],
             ["breaker trips", "; ".join(tr.breaker_trips) or "none"],
             ["fallbacks", f"{tr.fallbacks}" + (f" ({_counts(tr.fallbacks_by_reason)})"
                                                if tr.fallbacks_by_reason else "")],

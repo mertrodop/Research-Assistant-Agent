@@ -84,7 +84,12 @@ from reproducer.graph.nodes.orchestrator import (
     plan_failures,
     run_orchestrator,
 )
-from reproducer.graph.nodes.reflect import REFLECT_NODE, newest_run, reflect_claim
+from reproducer.graph.nodes.reflect import (
+    REFLECT_NODE,
+    default_lessons_root,
+    newest_run,
+    reflect_claim,
+)
 from reproducer.graph.nodes.smoke import prepare_smoke
 from reproducer.graph.nodes.subtasks import SUBTASK_KINDS
 from reproducer.graph.routing import full_pipeline, is_baseline, reflect_decisions, selected_claims
@@ -625,7 +630,8 @@ def reflect_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str,
     for cid in want:
         trial = (state.get("reflect_info") or {}).get(cid, {}).get("trial")
         try:
-            r = reflect_claim(store, by_id[cid], breaker, llm_factory=factory)
+            root = default_lessons_root(store, deps.get("env"))
+            r = reflect_claim(store, by_id[cid], breaker, llm_factory=factory, lessons_root=root)
         except (ValueError, LLMError, BudgetExceeded) as e:
             failures[cid] = {"trial": trial, "reason": f"{type(e).__name__}: {e}"}
             log.append(f"[{cid}] trial {trial}: reflection failed: {type(e).__name__}: {e}")

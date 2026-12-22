@@ -22,7 +22,8 @@ the quote must occur verbatim, whitespace-normalized, in the stored paper / repo
 cites, at that evidence's locator (grounding.quote_in_evidence; recorded as quote_verified
 true / false); for metric_source.which it also states the new value -- "best", or "last" /
 "final"; the conversion and arg checks of the Lesson contract already require a quote). An
-invented or altered quote counts as no support. Without one
+invented or altered quote counts as no support, and so does a hint from another claim
+(hints_used, reflect): it is never evidence for this claim. Without one
 it needs a HUMAN (approval action metric_protocol, human-only in every mode, fail-closed):
 approved -> applied; rejected, or unattended -> not applied, lesson_applied outcome
 "rejected" (the claim stays open); pending -> nothing recorded, action "stop" (the next
@@ -62,6 +63,7 @@ from reproducer.domain.evaluate import run_plan_for
 from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.grounding import quote_in_evidence
 from reproducer.domain.ledger import make_run_evidence
+from reproducer.domain.lesson_memory import HINT_LABEL
 from reproducer.domain.unknowns import UnknownOpened, resolve
 from reproducer.graph.nodes.diagnose import (
     curve_spec_for,
@@ -138,6 +140,8 @@ def metric_protocol_support(
     quote = str(sup.get("quote") or "").strip()
     if not sup or ev is None:
         return None, "no supporting quote"
+    if ev.kind == "hints_used":
+        return None, f"the support is a {HINT_LABEL} (hints_used)"
     if ev.authority not in ("paper", "repo"):
         return None, f"the support is {ev.authority} evidence, not a paper or repo quote"
     if not quote or not ev.locator:
@@ -159,7 +163,9 @@ def support_quote_verified(change: Mapping[str, Any], evidence: Mapping[str, Evi
     not count). False without a support, quote or such evidence."""
     sup = change.get("support") or {}
     ev = evidence.get(str(sup.get("evidence_id")))
-    if ev is None or ev.authority not in ("paper", "repo") or not ev.locator:
+    if ev is None or ev.kind == "hints_used":  # a hint never satisfies the quote check
+        return False
+    if ev.authority not in ("paper", "repo") or not ev.locator:
         return False
     cited = sup.get("locator")
     if cited is not None and cited != ev.locator:

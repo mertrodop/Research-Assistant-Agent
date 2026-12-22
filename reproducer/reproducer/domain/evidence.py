@@ -149,6 +149,15 @@ EvidenceKind = Literal[
     "claim_crashed",  # an unexpected exception in one claim worker (rule, derived): {claim_id,
     # phase plan | run, exception_type, message, traceback_tail}; the other claims go on and
     # the claim stays open: not_planned | run_failed: internal_error
+    "lessons_used",  # the lessons a run plan was given (orchestrator; rule, derived): content
+    # {claim_id, trial (the claim's run_results so far + 1), lesson_ids (the claim's own
+    # plan-changing applied lessons, store order; [] on trial 1), run_plan_evidence_id}; links:
+    # the run_plan + the lessons. domain/lesson_effect.py links lessons to their next attempt
+    "hints_used",  # the cross-claim / cross-paper lesson hints one reflection got (reflect;
+    # rule, derived; domain/lesson_memory.py): content {claim_id, trial, signature,
+    # hints: [{lesson_id, store, paper, claim_id, trial, step, signature, text, score, bm25,
+    # boost}]}; frozen per (claim, trial). A hint is never evidence for the claim: never
+    # citable support, never satisfies the metric-protocol quote check
     "architecture_check",  # the semantic architecture check of a run plan (rule, derived;
     # domain/architecture.py): {claim_id, status accepted | rejected | not_in_repo | unknown,
     # reason, flag, value, claim_model, factory {value, name, path, line, construction, depth,

@@ -171,6 +171,7 @@ from reproducer.domain.ledger import (
     stored_tolerance_evidence,
     unplanned_ledger,
 )
+from reproducer.domain.lesson_effect import lesson_effect
 from reproducer.domain.metric_format import (
     RAW_PREFIX,
     format_metric,
@@ -259,7 +260,12 @@ from reproducer.graph.nodes.pipeline import (
     write_store_vault,
 )
 from reproducer.graph.nodes.reflect import DEFAULT_MAX_TOKENS as REFLECT_MAX_TOKENS
-from reproducer.graph.nodes.reflect import REFLECT_NODE, ReflectOutcome, reflect_claim
+from reproducer.graph.nodes.reflect import (
+    REFLECT_NODE,
+    ReflectOutcome,
+    default_lessons_root,
+    reflect_claim,
+)
 from reproducer.graph.nodes.smoke import (
     DEFAULT_TIMEOUT_S,
     Iteration,
@@ -2039,11 +2045,13 @@ def print_ledger_report(
     records = store.load_call_records()
     if unplanned is None:
         unplanned = stored_plan_failures(store, out_dir)
+    effect = lesson_effect(evidence, [c.claim_id for c in claims])
     print(f"=== ledger: {out_dir} (read-only, recomputed from evidence) ===")
     for c in claims:
         cid = c.claim_id
         skip = plan_failure_reason(unplanned[cid]) if cid in unplanned else None
         print_evaluation(evals[cid], metric_decimals(c), skip or skip_reason(evidence, cid))
+        print(f"  lessons:      {effect.claims[cid].line()}")
     runs = [ev for ev in evidence.values() if ev.kind == "run_result"]
     tokens = token_totals(records)
     by_status = Counter(e.status for e in evals.values())
@@ -2054,6 +2062,7 @@ def print_ledger_report(
           f"({len(runs)} run_result(s))")  # fmt: skip
     print(f"  tokens:       api={tokens['api']} local={tokens['local']} "
           f"calls={len(records)}")  # fmt: skip
+    print(f"  lessons:      {effect.totals_line()}")
 
 
 def print_unplanned_ledger(out_dir: Path, store: RunStore, claims: Sequence[ResultClaim]) -> None:
@@ -2283,6 +2292,7 @@ def _cmd_reflect(args: argparse.Namespace) -> int:
                 force=args.force,
                 dry_run=args.dry_run,
                 max_tokens=args.max_tokens,
+                lessons_root=default_lessons_root(store),
             )  # fmt: skip
             for d in diags
             if args.claim is None or d.claim.claim_id == args.claim

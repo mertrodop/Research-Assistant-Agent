@@ -640,6 +640,24 @@ def metric_protocol_label(content: Mapping[str, Any]) -> str | None:
     return f"supported by {mp.get('support_kind')} {str(mp.get('support_evidence_id'))[:12]}"
 
 
+def lessons_used_evidence(p: PlannedClaim, evidence: Mapping[str, Evidence]) -> Evidence:
+    """Which lessons a run plan was given, for the trial it is built for (the claim's
+    run_results so far + 1): the claim's own plan-changing applied lessons, in store order
+    (none on trial 1). Lessons of other claims never enter a plan (only reflect's labelled
+    hints, hints_used)."""
+    cid = p.claim.claim_id
+    trial = 1 + sum(1 for ev in evidence.values()
+                    if ev.kind == "run_result" and ev.content.get("claim_id") == cid)  # fmt: skip
+    ids = list(dict.fromkeys(str(ev.content.get("lesson_id")) for ev in applied_lessons(evidence)
+                             if ev.content.get("claim_id") == cid))  # fmt: skip
+    return make_evidence(
+        kind="lessons_used", source=p.evidence.source, locator=f"lessons_used:{cid}:trial{trial}",
+        content={"claim_id": cid, "trial": trial, "lesson_ids": ids,
+                 "run_plan_evidence_id": p.evidence.evidence_id},
+        confidence="derived", authority="rule", links=(p.evidence.evidence_id, *ids),
+    )  # fmt: skip
+
+
 def lesson_overrides(evidence: Mapping[str, Evidence]) -> dict[str, tuple[LessonOverride, ...]]:
     """claim_id -> the applied arg / eval_protocol changes, in store order (an assumption
     change acts through its resolved unknown instead)."""
@@ -1627,6 +1645,7 @@ def run_orchestrator(
     events = (*events, *opened)
     for p in planned:
         store.append_evidence(p.evidence)
+        store.append_evidence(lessons_used_evidence(p, evidence))
 
     # Assumption events: open unknowns each plan depends on; none for resolved ones, none twice
     stored = {**evidence, **{p.evidence.evidence_id: p.evidence for p in planned}}

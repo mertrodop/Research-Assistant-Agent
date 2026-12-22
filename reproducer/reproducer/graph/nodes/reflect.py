@@ -22,6 +22,14 @@ It writes a lesson; it never applies a change (M4-S3 does). LLM node "reflect"
             digest for the same trial) produce a fresh lesson, stored as a new one; the old one
             stays in the store and reads as stale. Only current_lesson (same key) may ever be
             applied: a stale lesson never is.
+  hints     episodic memory beyond the claim (domain/lesson_memory.py): the top-2 lessons of
+            OTHER claims / papers from every store under the lessons root
+            (providers/lesson_index.py), BM25 + signature / step boost, shown as a labelled
+            section [X1], [X2] ("hint from another claim, not evidence for this claim"). The
+            aliases name the hints_used record (rule evidence): the gate never accepts it as
+            support. Retrieved once per (claim, trial) and frozen in hints_used, so the same
+            trial always gets the same prompt; a trial already reflected on without hints
+            keeps none (its stored lesson stays current). No lessons root -> no hints.
 """
 
 from __future__ import annotations
@@ -29,6 +37,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import ValidationError
@@ -47,12 +56,20 @@ from reproducer.domain.curve import CurveSummary
 from reproducer.domain.evaluate import inferred_reasons
 from reproducer.domain.evidence import Evidence, canonical_json, make_evidence
 from reproducer.domain.grounding import CITATION_MAX_QUOTE_CHARS
+from reproducer.domain.lesson_memory import (
+    HINT_LABEL,
+    HintQuery,
+    hint_line,
+    outcome_signature,
+    rank_hints,
+)
 from reproducer.domain.metric_format import format_metric, metric_decimals
 from reproducer.domain.run_plan import allowed_conversions, metric_direction
 from reproducer.domain.unknowns import UnknownState, fold_unknowns
 from reproducer.graph.eviction import call_with_eviction, markdown_sections, shrink_prompt
 from reproducer.graph.nodes.diagnose import ClaimDiagnosis, RunDiagnosis, curve_spec_for
 from reproducer.graph.nodes.orchestrator import plan_target
+from reproducer.providers.lesson_index import lessons_root, load_lesson_docs, store_name
 from reproducer.providers.llm import LLM
 from reproducer.providers.store import RunStore
 
@@ -275,6 +292,48 @@ class ReflectInputs:
     context: dict[str, Any]
     prompt: str
     input_digest: str
+    signature: str = ""  # the failure signature of the run reflected on (lesson_memory)
+
+
+def failure_signature(d: ClaimDiagnosis) -> str:
+    hit = newest_run(d)
+    return outcome_signature(hit[1].outcome.cls, hit[1].outcome.direction) if hit else ""
+
+
+def hint_query(d: ClaimDiagnosis, evidence: Mapping[str, Evidence], store: str) -> HintQuery:
+    """What the claim's reflection searches other lessons with: its failure signature, the
+    claim (metric, dataset, setting), the code reason and its own earlier lessons."""
+    claim = d.claim
+    hit = newest_run(d)
+    reason = hit[1].outcome.reason if hit else ""
+    own = lessons_for(evidence, claim.claim_id)
+    text = " ".join([claim.metric, claim.dataset, claim.setting or "", reason,
+                     *(str(ev.content["lesson"].get("text", "")) for ev in own)])  # fmt: skip
+    prev = str(own[-1].content["lesson"].get("step")) if own else None
+    return HintQuery(store, claim.claim_id, failure_signature(d), text, prev)
+
+
+def hints_used_evidence(
+    claim_id: str, trial: int, signature: str, hints: Sequence[Mapping[str, Any]], source: str
+) -> Evidence:
+    return make_evidence(
+        kind="hints_used", source=source, locator=f"hints_used:{claim_id}:trial{trial}",
+        content={"claim_id": claim_id, "trial": trial, "signature": signature,
+                 "hints": [dict(h) for h in hints]},
+        confidence="derived", authority="rule",
+    )  # fmt: skip
+
+
+def stored_hints(evidence: Mapping[str, Evidence], claim_id: str, trial: int) -> Evidence | None:
+    """The hints_used record of (claim, trial) (the newest), else None."""
+    hits = [
+        ev
+        for ev in evidence.values()
+        if ev.kind == "hints_used"
+        and ev.content.get("claim_id") == claim_id
+        and ev.content.get("trial") == trial
+    ]
+    return hits[-1] if hits else None
 
 
 def build_reflect_inputs(
@@ -283,9 +342,11 @@ def build_reflect_inputs(
     unknowns: Mapping[str, UnknownState],
     *,
     argparse_spec: Sequence[ArgOption] | None = None,
+    hints: Evidence | None = None,
 ) -> ReflectInputs:
     """Validation context + prompt + input digest for the claim's newest run (pure). Raises
-    ValueError without a run. argparse_spec: default from the stored repo evidence."""
+    ValueError without a run. argparse_spec: default from the stored repo evidence. hints: the
+    hints_used record of this trial (its hints shown as [X*], never citable support)."""
     hit = newest_run(d)
     if hit is None:
         raise ValueError(f"{d.claim.claim_id}: no run_result to reflect on")
@@ -310,6 +371,11 @@ def build_reflect_inputs(
     cites = citable_texts(evidence, plan_ev, run.source)
     for c in cites:
         aliases[c.alias] = c.evidence.evidence_id
+    hint_rows = [h for h in (hints.content.get("hints", ()) if hints is not None else ())
+                 if isinstance(h, Mapping)]  # fmt: skip
+    hint_lines = [hint_line(f"X{i}", h) for i, h in enumerate(hint_rows, start=1)]
+    for i in range(1, len(hint_rows) + 1):
+        aliases[f"X{i}"] = hints.evidence_id  # type: ignore[union-attr]
 
     # plan
     args = [a for a in body.get("args", ()) if isinstance(a, Mapping)]
@@ -406,6 +472,16 @@ def build_reflect_inputs(
             "\n## Previous lessons for this claim (episodic memory; LLM-written, unverified)",
             *prev_lines,
             f"previous step: {prev_step or '(none)'}",
+            *(
+                [
+                    f"\n## Hints from other claims ({HINT_LABEL})",
+                    "Lessons of OTHER claims or papers, retrieved by similarity; LLM-written and "
+                    "unverified. Never cite [X*] as support; quote only the citable evidence.",
+                    *hint_lines,
+                ]
+                if hint_lines
+                else []
+            ),
             "\n## Citable evidence (support quotes one of these)",
             *[f"[{c.alias}] {c.shown}" for c in cites],
             "\n## Allowed changes",
@@ -421,6 +497,9 @@ def build_reflect_inputs(
     subject = {run.evidence_id, *([r.curve_evidence_id] if r.curve_evidence_id else [])}
     known = {*texts, *subject, *([plan_ev.evidence_id] if plan_ev is not None else [])}
     authority = {i: evidence[i].authority for i in known if i in evidence}
+    if hint_rows and hints is not None:  # citable as context, never as support (rule)
+        known.add(hints.evidence_id)
+        authority[hints.evidence_id] = hints.authority
     context: dict[str, Any] = {
         "claim_id": claim.claim_id,
         "trial": trial,
@@ -440,7 +519,8 @@ def build_reflect_inputs(
     payload = canonical_json({"system": SYSTEM, "prompt": prompt,
                               "aliases": dict(sorted(aliases.items()))})  # fmt: skip
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-    return ReflectInputs(claim.claim_id, trial, run, context, prompt, digest)
+    sig = outcome_signature(o.cls, o.direction)
+    return ReflectInputs(claim.claim_id, trial, run, context, prompt, digest, sig)
 
 
 _PROMPT_TAIL = "Return the JSON now."
@@ -456,6 +536,7 @@ _SECTION_PRIORITY = (
     ("Setup checks", 60),
     ("Deviations", 55),
     ("Previous lessons", 40),
+    ("Hints from other claims", 35),
 )
 
 
@@ -497,6 +578,7 @@ def lesson_evidence(
             "input_digest": inputs.input_digest,
             "run_evidence_id": inputs.run.evidence_id,
             "lesson": lesson.model_dump(mode="json"),
+            **({"failure_signature": inputs.signature} if inputs.signature else {}),
             **({"evicted": list(evicted)} if evicted else {}),
             **({"gate_attempts": gate_attempts} if gate_attempts is not None else {}),
         },
@@ -543,6 +625,33 @@ class ReflectOutcome:
     forced: bool = False
 
 
+def hints_for(
+    store: RunStore, d: ClaimDiagnosis, evidence: Mapping[str, Evidence], root: Path | None
+) -> Evidence | None:
+    """The hints_used record for the claim's newest trial: the stored one (frozen), else none
+    when the trial already has a lesson (reflected on without hints) or there is no lessons
+    root, else retrieved now (top-2, lesson_memory.rank_hints) and returned for storing."""
+    hit = newest_run(d)
+    if hit is None:
+        return None
+    trial, run = hit[0], hit[1].run
+    cid = d.claim.claim_id
+    frozen = stored_hints(evidence, cid, trial)
+    if frozen is not None:
+        return frozen
+    if root is None or any(ev.content["trial"] == trial for ev in all_lessons(evidence, cid)):
+        return None
+    q = hint_query(d, evidence, store_name(store.root, root))
+    ranked = rank_hints(load_lesson_docs(root), q)
+    return hints_used_evidence(cid, trial, q.signature, [h.as_content() for h in ranked],
+                               run.source)  # fmt: skip
+
+
+def default_lessons_root(store: RunStore, env: Mapping[str, str] | None = None) -> Path | None:
+    """$REPRODUCER_LESSONS_ROOT, else the runs folder holding the store (lesson_index)."""
+    return lessons_root(store.root, env)
+
+
 def reflect_claim(
     store: RunStore,
     d: ClaimDiagnosis,
@@ -554,11 +663,13 @@ def reflect_claim(
     dry_run: bool = False,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     argparse_spec: Sequence[ArgOption] | None = None,
+    lessons_root: Path | None = None,
 ) -> ReflectOutcome:
     """The node for one claim (see the module docstring). Appends at most one lesson evidence;
     nothing when dry_run, and a forced lesson (force on a non-triggering outcome) is never
     stored (ValueError unless dry_run). The LLM is `llm`, else made by `llm_factory` only when
-    a call is needed. BudgetExceeded / LLMError propagate."""
+    a call is needed. lessons_root: where other stores' lessons are indexed for hints (None:
+    no hints; see hints_for). BudgetExceeded / LLMError propagate."""
     cid = d.claim.claim_id
     why = skip_reason(d, breaker, force=force)
     if why is not None:
@@ -568,7 +679,11 @@ def reflect_claim(
         raise ValueError("a forced lesson is never stored: use dry_run with force")
     evidence = store.load_evidence()
     unknowns = fold_unknowns(store.load_events(), evidence)
-    inputs = build_reflect_inputs(d, evidence, unknowns, argparse_spec=argparse_spec)
+    hints = hints_for(store, d, evidence, lessons_root)
+    if hints is not None and not dry_run:
+        store.append_evidence(hints)
+    inputs = build_reflect_inputs(d, evidence, unknowns, argparse_spec=argparse_spec,
+                                  hints=hints)  # fmt: skip
 
     old = stale_lessons(evidence, cid, inputs.trial, inputs.input_digest)
     stale = tuple(ev.evidence_id for ev in old)
