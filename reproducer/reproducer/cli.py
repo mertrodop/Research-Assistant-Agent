@@ -1329,8 +1329,27 @@ class Counted:
         return self.fn(*args, **kwargs)
 
 
+def print_prerun(pre: Any) -> None:
+    """Whole-notebook runs before plan (graph/nodes/notebook_prerun.py)."""
+    if pre is None or (not pre.items and not pre.claims_without_selector):
+        return
+    print("\n=== whole-notebook runs before plan ===")
+    print(f"claims without a selector: {len(pre.claims_without_selector)} ({pre.note})")
+    for i in pre.items:
+        est = "" if i.estimate_h is None else f"  estimate={i.estimate_h:g} GPU h"
+        print(f"  {i.notebook}: {i.status}{est}  {i.reason}")
+        if i.command:
+            print(f"    command:    {i.command}")
+            print(f"    image:      {i.image}  config={i.digest[:12]}")
+        if i.request is not None:
+            print(f"    request:    {i.request.evidence_id[:12]}")
+        if i.run is not None:
+            print(f"    run:        {i.run.kind} {i.run.evidence_id[:12]}")
+
+
 def print_pipeline(final: Mapping[str, Any], out_dir: Path, store: RunStore) -> None:
     """Plan line, per-claim pre-flight / run lines, ledger, vault (whatever the run reached)."""
+    print_prerun(final.get("prerun"))
     out = final.get("plan_outcome")
     if out is None and final.get("setup_status") != "plan_failed":
         return
@@ -2592,6 +2611,8 @@ def print_queue(out_dir: Path, store: RunStore) -> int:
                 f"{a.get('approver')}: {' '.join(str(a.get('note', '')).split())[:160]}"
             )
         print(f"      detail:  {detail_summary(c)}")
+        if (c.get("detail") or {}).get("mode"):
+            print(f"      mode:    {c['detail']['mode']}")
         for w in request_warnings(c):
             print(f"      {w}")
         if c.get("reason"):

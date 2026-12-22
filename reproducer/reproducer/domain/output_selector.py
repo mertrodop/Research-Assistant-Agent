@@ -13,6 +13,10 @@ Selector forms (string):
                                  during the run, bytes differ from the repo's), dotted key path
                                  (list items by index)
 
+Blind selection: the LLM is shown selector names only (never a value), and code accepts a
+selector by terms only (dataset, model terms, metric), never by closeness to the paper's
+value; a claim more than one selector matches by terms is ambiguous (not planned).
+
 The text a run's outputs are read from is the smoke/run metric text (domain/notebook.py
 metric_text): the executed notebook's outputs, then "[file <rel>]" sections.
 
@@ -122,6 +126,11 @@ class RunOutputs:
                 out[f"{FILE_PREFIX}{rel}#{path}"] = v
         return out
 
+    def selector_names(self) -> tuple[str, ...]:
+        """The selectors with one numeric value, NAMES ONLY (blind selection: what the LLM is
+        shown never carries a value)."""
+        return tuple(s for s, v in self.selectors().items() if v is not None)
+
 
 def run_outputs(metric_text: str, *, leaf_limit: int = 5000) -> RunOutputs:
     """Parse a run's metric text (notebook outputs, then "[file <rel>]" sections)."""
@@ -191,15 +200,48 @@ class SelectorCheck:
     ok: bool
     value: float | None
     reason: str
+    ambiguous: bool = False  # more than one selector of the run matches the claim's terms
+    candidates: tuple[str, ...] = ()  # the selectors that match (ambiguous: all of them)
+
+
+def term_mismatch(selector: str, claim: ResultClaim, claims: Sequence[ResultClaim]) -> str | None:
+    """Why the selector's key does not match the claim BY TERMS (None: it matches): it must
+    contain the claim's dataset and the setting terms that tell the claim apart from its
+    siblings (a key naming a sibling's term instead is rejected) and name the claim's metric
+    (selector_conversions not empty). Never looks at a value."""
+    key = selector_key(selector)
+    if not appears_in(claim.dataset, key):
+        return f"key {key!r} does not name the dataset {claim.dataset!r}"
+    terms = model_terms(claim, claims)
+    if not any(_token_hit(t, key) for t in terms):
+        return f"key {key!r} names none of the claim's model terms {terms}"
+    others = {
+        normalize_token(t)
+        for c in claims
+        if c.claim_id != claim.claim_id
+        for t in model_terms(c, claims)
+    } - {normalize_token(t) for t in terms}
+    wrong = sorted(o for o in others if _token_hit(o, key))
+    if wrong:
+        return f"key {key!r} names another claim's term(s) {wrong}"
+    if not selector_conversions(selector, claim):
+        return f"key {key!r} does not name the claim's metric {claim.metric!r}"
+    return None
+
+
+def matching_selectors(
+    claim: ResultClaim, claims: Sequence[ResultClaim], outputs: RunOutputs
+) -> tuple[str, ...]:
+    """Every selector of the run (one numeric value) whose key matches the claim by terms."""
+    return tuple(s for s in outputs.selector_names() if term_mismatch(s, claim, claims) is None)
 
 
 def check_selector(
     selector: str, claim: ResultClaim, claims: Sequence[ResultClaim], outputs: RunOutputs
 ) -> SelectorCheck:
-    """The selector must name an output of this run, be numeric (one value), and its key must
-    contain the claim's dataset and the setting terms that tell the claim apart from its
-    siblings (a key naming a sibling's term instead is rejected) and name the claim's metric
-    (selector_conversions not empty)."""
+    """By terms only, never by closeness to the paper value: the selector must name an output
+    of this run, be numeric (one value), match the claim's terms (term_mismatch), and be the
+    ONLY selector of the run that does (two or more -> ambiguous, not ok)."""
     err = selector_error(selector)
     if err is not None:
         return SelectorCheck(False, None, err)
@@ -209,28 +251,15 @@ def check_selector(
     value = available[selector]
     if value is None:
         return SelectorCheck(False, None, f"{selector!r} was printed with different values")
-    key = selector_key(selector)
-    if not appears_in(claim.dataset, key):
-        return SelectorCheck(False, value, f"key {key!r} does not name the dataset "
-                                           f"{claim.dataset!r}")  # fmt: skip
-    terms = model_terms(claim, claims)
-    hit = [t for t in terms if _token_hit(t, key)]
-    if not hit:
-        return SelectorCheck(False, value, f"key {key!r} names none of the claim's model "
-                                           f"terms {terms}")  # fmt: skip
-    others = {
-        normalize_token(t)
-        for c in claims
-        if c.claim_id != claim.claim_id
-        for t in model_terms(c, claims)
-    } - {normalize_token(t) for t in terms}
-    wrong = sorted(o for o in others if _token_hit(o, key))
-    if wrong:
-        return SelectorCheck(False, value, f"key {key!r} names another claim's term(s) {wrong}")
-    if not selector_conversions(selector, claim):
-        return SelectorCheck(False, value, f"key {key!r} does not name the claim's metric "
-                                           f"{claim.metric!r}")  # fmt: skip
-    return SelectorCheck(True, value, "ok")
+    why = term_mismatch(selector, claim, claims)
+    if why is not None:
+        return SelectorCheck(False, value, why)
+    matches = matching_selectors(claim, claims, outputs)
+    if len(matches) > 1:
+        return SelectorCheck(False, None, f"ambiguous: {len(matches)} selectors of the run "
+                             f"match the claim's terms: {list(matches)}", ambiguous=True,
+                             candidates=matches)  # fmt: skip
+    return SelectorCheck(True, value, "ok", candidates=matches)
 
 
 def _token_hit(term: str, key: str) -> bool:
@@ -246,13 +275,13 @@ def read_selector(selector: str, metric_text: str) -> float | None:
 
 
 def prompt_lines(
-    notebook: str, outputs: RunOutputs, limit: int = MAX_PROMPT_SELECTORS
+    notebook: str, names: Sequence[str], limit: int = MAX_PROMPT_SELECTORS
 ) -> list[str]:
-    """The selectors of one run, for the orchestrator prompt."""
-    items = [(s, v) for s, v in outputs.selectors().items() if v is not None]
-    lines = [f"- {notebook} :: `{s}` (value {v:g})" for s, v in items[:limit]]
-    if len(items) > limit:
-        lines.append(f"[... {len(items) - limit} more]")
+    """The selector NAMES of one run, for the orchestrator prompt (blind: it is given names
+    only, RunOutputs.selector_names, so no value can reach the prompt)."""
+    lines = [f"- {notebook} :: `{s}`" for s in names[:limit]]
+    if len(names) > limit:
+        lines.append(f"[... {len(names) - limit} more]")
     return lines
 
 

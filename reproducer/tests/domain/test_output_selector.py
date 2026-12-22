@@ -286,15 +286,87 @@ def test_failed_shared_run_leaves_the_metric_out() -> None:
     assert res.metrics == {} and "not in the run's outputs" in reading.note
 
 
-def test_prompt_lists_the_selectors_of_our_runs(tmp_path: Path) -> None:
+def _run_values(text: str) -> set[str]:
+    """Every number the run printed or wrote, in the spellings a prompt could carry."""
+    import re
+
+    vals: set[str] = set()
+    for v in run_outputs(text).selectors().values():
+        if v is not None:
+            vals |= {repr(v), f"{v:g}", f"{v:.4f}", f"{v:.3f}", f"{v * 100:.2f}"}
+    vals |= set(re.findall(r"\d+\.\d+", text))
+    return vals
+
+
+def test_prompt_is_blind_it_lists_selector_names_never_values(tmp_path: Path) -> None:
     from reproducer.graph.nodes.shared_runs import selectors_prompt
 
     smoke = _smoke(tmp_path, "smoke-1")
-    text = selectors_prompt(notebook_runs({smoke.evidence_id: smoke}, tmp_path))
+    runs = notebook_runs({smoke.evidence_id: smoke}, tmp_path)
+    text = selectors_prompt(runs)
     assert '"claim_args": []' in text and 'NO "metric"' in text
-    assert f"{NB} :: `file:results.json#esnli.xsmall.accuracy` (value 0.9203)" in text
-    assert "output:xsmall =" not in text  # ambiguous selectors are not offered
+    assert f"{NB} :: `file:results.json#esnli.xsmall.accuracy`" in text
+    assert "`output:xsmall`" not in text  # ambiguous selectors are not offered
+    leaked = sorted(v for v in _run_values(TEXT) if v in text)
+    assert not leaked, f"run values in the prompt: {leaked}"
+    # stripped at the source: the run's listing holds names only, no value
+    assert all(isinstance(n, str) for n in runs[NB].selector_names)
+    assert "file:results.json#esnli.xsmall.accuracy" in runs[NB].selector_names
     assert selectors_prompt({}) == ""
+
+
+def test_selector_is_accepted_by_terms_never_by_closeness_to_the_paper_value() -> None:
+    sel = "file:results.json#esnli.xsmall.accuracy"  # run value 0.9203
+    far = _claim("esnli_xsmall_accu", "accuracy", "e-SNLI", "xsmall", value=12.5)
+    claims = [far if c.claim_id == far.claim_id else c for c in CLAIMS]
+    got = check_selector(sel, far, claims, run_outputs(TEXT))
+    assert got.ok and got.value == 0.9203  # far from 12.5: still the claim's output by terms
+    # the selector whose value equals the paper value but names another model: rejected
+    near = _claim("esnli_small_accu", "accuracy", "e-SNLI", "small", value=0.9203)
+    claims = [near if c.claim_id == near.claim_id else c for c in CLAIMS]
+    got = check_selector(sel, near, claims, run_outputs(TEXT))
+    assert not got.ok and "model terms" in got.reason
+
+
+AMBIG_TEXT = TEXT + (
+    "\n[file other.json]\n" + json.dumps({"esnli": {"xsmall": {"accuracy": 0.5}}}) + "\n"
+)
+
+
+def test_two_selectors_matching_a_claims_terms_are_ambiguous(tmp_path: Path) -> None:
+    claim = BY_ID["esnli_xsmall_accu"]
+    outputs = run_outputs(AMBIG_TEXT)
+    got = check_selector("file:results.json#esnli.xsmall.accuracy", claim, CLAIMS, outputs)
+    assert not got.ok and got.ambiguous and got.value is None
+    assert set(got.candidates) == {"file:results.json#esnli.xsmall.accuracy",
+                                   "file:other.json#esnli.xsmall.accuracy"}  # fmt: skip
+    # an unambiguous sibling claim in the same run still passes
+    ok = check_selector("output:MNLI average aggregated comprehensiveness xsmall_nli",
+                        BY_ID["mnli_xsmall_comp"], CLAIMS, outputs)  # fmt: skip
+    assert ok.ok and ok.candidates == ("output:MNLI average aggregated comprehensiveness "
+                                       "xsmall_nli",)  # fmt: skip
+
+
+def test_an_ambiguous_claim_opens_ambiguous_selector_and_is_not_planned(tmp_path: Path) -> None:
+    run_dir = tmp_path / "runs" / "smoke-1"
+    smoke = _smoke(tmp_path, "smoke-1")
+    (run_dir / NOTEBOOK_METRICS).write_text(AMBIG_TEXT)
+    run = notebook_runs({smoke.evidence_id: smoke}, tmp_path)[NB]
+    sel = OutputSelector(notebook=NB, selector="file:results.json#esnli.xsmall.accuracy",
+                         conversion="identity")  # fmt: skip
+    ev = selector_evidence(sel, BY_ID["esnli_xsmall_accu"], CLAIMS, run, source=SOURCE,
+                           links=("m",))  # fmt: skip
+    assert not ev.content["ok"] and ev.content["ambiguous"]
+    assert len(ev.content["candidates"]) == 2 and "ambiguous" in ev.content["reason"]
+    store = RunStore(tmp_path / "s")
+    store.append_evidence(ev)
+    (opened,) = open_selector_unknowns(store, (), [ev])
+    assert opened.name == "ambiguous_selector_esnli_xsmall_accu"
+    assert opened.claim_ids == ("esnli_xsmall_accu",)
+    # not planned: build_run_plan refuses a selector without a passing check
+    claim, pm, evidence = _plan_inputs("esnli_xsmall_accu", ev)
+    with pytest.raises(ValueError, match="no passing output_selector evidence"):
+        build_run_plan(claim, pm, evidence, (), [], repo_files={NB})
 
 
 def test_a_selector_only_mapping_links_the_runs_its_selectors_read() -> None:

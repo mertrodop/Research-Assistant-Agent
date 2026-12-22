@@ -77,6 +77,7 @@ from reproducer.graph.nodes.apply_lesson import (
 from reproducer.graph.nodes.baseline import baseline_rule_mapping
 from reproducer.graph.nodes.diagnose import diagnose
 from reproducer.graph.nodes.execute import ClaimRun, RunSetupError, caps_from_env, run_claims
+from reproducer.graph.nodes.notebook_prerun import prerun_notebooks
 from reproducer.graph.nodes.orchestrator import (
     ORCHESTRATOR_NODE,
     baseline_unplanned,
@@ -270,7 +271,10 @@ def plan_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
     """run_orchestrator on the store: reuses the stored claim_mapping for the current input
     digest (no LLM call; the orchestrator LLM is made only when a call is needed). A claim
     that does not plan is recorded in plan_failures (it stays open) and the others go on;
-    no claim planned -> setup_status plan_failed (the graph ends). plans: spec claim order."""
+    no claim planned -> setup_status plan_failed (the graph ends). plans: spec claim order.
+    First (not for the rules-only baseline): a notebook whose stored runs match no claim by
+    terms runs whole once (graph/nodes/notebook_prerun.py); a pending approval for it stops
+    here (awaiting_approval, no LLM call)."""
     store = deps["store"]
     out = Path(state["out_dir"])
 
@@ -285,21 +289,36 @@ def plan_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
 
     # rules-only baseline: the mapping comes from rules (graph/nodes/baseline.py), no LLM
     extra = {"rule_mapper": baseline_rule_mapping} if is_baseline(state) else {}
+    prerun = None
+    if not extra and "runner" in deps:
+        try:
+            prerun = prerun_notebooks(out, store, deps, log=deps.get("log", lambda s: None))
+        except (ValueError, OSError) as e:
+            return failed(f"pre-plan notebook run: {type(e).__name__}: {e}")
+        if prerun.pending:
+            who = ", ".join(f"{i.notebook} (request {i.request.evidence_id[:12]}, "
+                            f"{i.estimate_h:g} GPU h)" for i in prerun.pending
+                            if i.request is not None)  # fmt: skip
+            return {"setup_status": "awaiting_approval", "stop_reason": "awaiting_approval",
+                    "stop_detail": f"whole-notebook run(s) before plan await approval: {who}",
+                    "plans": [], "prerun": prerun}  # fmt: skip
+    pre = {"prerun": prerun} if prerun is not None else {}
     try:
         outcome = run_orchestrator(store, llm_factory=make_llm, repo_dir=out / "repo", **extra)
     except (ValueError, LLMError, BudgetExceeded) as e:
-        return failed(f"{type(e).__name__}: {e}")
+        return {**failed(f"{type(e).__name__}: {e}"), **pre}
     stored = list(paper_claims(store.load_evidence()))  # store order
     spec = state.get("spec")
     in_spec = [c.claim_id for c in spec.claims] if spec is not None else []
     claim_ids = [c for c in in_spec if c in stored] + [c for c in stored if c not in in_spec]
     if not outcome.plans:
-        update = failed("; ".join(outcome.errors) or "no plans", outcome)
+        update = {**failed("; ".join(outcome.errors) or "no plans", outcome), **pre}
         if extra:  # baseline: every claim's rule reason (open, not_planned) for the ledger
             update["plan_failures"] = plan_failures(claim_ids, [], outcome.errors)
         return update
     planned = {p.claim.claim_id for p in outcome.plans}
     return {
+        **pre,
         "plan_outcome": outcome,
         "plans": [cid for cid in claim_ids if cid in planned],
         "plan_failures": plan_failures(claim_ids, sorted(planned), outcome.errors),

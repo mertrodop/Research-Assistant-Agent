@@ -92,6 +92,7 @@ from reproducer.domain.train_config import train_config_evidence
 from reproducer.domain.unknowns import Assumption, UnknownOpened, fold_unknowns, unknown_id_for
 from reproducer.graph.eviction import call_with_eviction, markdown_sections, shrink_prompt
 from reproducer.graph.nodes.shared_runs import (
+    AMBIGUOUS_UNKNOWN,
     SELECTOR_UNKNOWN,
     notebook_runs,
     selector_evidence,
@@ -1809,13 +1810,15 @@ def run_orchestrator(
 def open_selector_unknowns(
     store: RunStore, events: Sequence[Any], checks: Sequence[Evidence]
 ) -> tuple[UnknownOpened, ...]:
-    """D65: Unknown output_selector_<claim_id> for each failed selector check (once)."""
+    """D65: Unknown output_selector_<claim_id> for each failed selector check (once);
+    ambiguous_selector_<claim_id> when more than one selector matched the claim's terms."""
     have = {e.unknown_id for e in events if isinstance(e, UnknownOpened)}
     out: list[UnknownOpened] = []
     for ev in checks:
         if ev.kind != "output_selector" or ev.content.get("ok"):
             continue
-        name = SELECTOR_UNKNOWN.format(claim_id=ev.content["claim_id"])
+        fmt = AMBIGUOUS_UNKNOWN if ev.content.get("ambiguous") else SELECTOR_UNKNOWN
+        name = fmt.format(claim_id=ev.content["claim_id"])
         uid = unknown_id_for(name)
         if uid in have:
             continue

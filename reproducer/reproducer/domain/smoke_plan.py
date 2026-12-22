@@ -357,12 +357,14 @@ def notebook_paths(path: str) -> tuple[str, str, str]:
 
 
 def plan_notebook_smoke(
-    path: str, arguments: Iterable[BudgetArg], fixes: Sequence[Override] = ()
-) -> tuple[SmokePlan, tuple[str, ...]]:
+    path: str, arguments: Iterable[BudgetArg], fixes: Sequence[Override] = (),
+    budget: bool = True,
+) -> tuple[SmokePlan, tuple[str, ...]]:  # fmt: skip
     """(papermill smoke plan, names a fix wants to set that the notebook's parameters cell does
     not declare). Values go only through `-p name value` for declared parameters (arguments
     are the parameters cell's literals); a budget parameter (epochs / steps) gets the smoke
-    budget; a missing name is returned (an Unknown), never injected into a cell."""
+    budget (not for a whole run: budget=False); a missing name is returned (an Unknown),
+    never injected into a cell."""
     from reproducer.domain.notebook import NotebookParam, papermill_args, papermill_argv
 
     args = list(arguments)
@@ -371,12 +373,14 @@ def plan_notebook_smoke(
     overrides: list[Override] = []
     modes: set[BudgetMode] = set()
     for a in args:  # a parameter is an option for the budget rules (named like --epochs)
-        budget = _budget_value(a.model_copy(update={"option_strings": (f"--{a.dest}",)}))
-        if budget is not None and a.dest:
-            wanted[a.dest] = budget[0]
-            modes.add(budget[1])
+        if not budget:
+            break
+        cut = _budget_value(a.model_copy(update={"option_strings": (f"--{a.dest}",)}))
+        if cut is not None and a.dest:
+            wanted[a.dest] = cut[0]
+            modes.add(cut[1])
             prev = None if a.default is None else str(a.default)
-            overrides.append(Override(dest=a.dest, option=f"-p {a.dest}", value=budget[0],
+            overrides.append(Override(dest=a.dest, option=f"-p {a.dest}", value=cut[0],
                                       previous=prev))  # fmt: skip
     for f in fixes:
         wanted[f.dest] = f.value

@@ -9,10 +9,14 @@ counted once per run_id (execute.spent_gpu_hours).
 
 Run source, in order:
   1. a completed run_result of this claim with the same config digest -> already_completed;
-  2. eval-only notebook (subtask C names no train script) whose newest smoke executed every
+  2. the whole notebook already ran before plan with this config digest (notebook_run,
+     graph/nodes/notebook_prerun.py) -> that execution is the run, whatever its outcome:
+     notebook_run_reused_as_run evidence (execution, observed), nothing executes (never the
+     same config twice);
+  3. eval-only notebook (subtask C names no train script) whose newest smoke executed every
      code cell without an error (exit 0, not timed out) -> that execution is the run:
      smoke_reused_as_run evidence (execution, observed), nothing executes;
-  3. otherwise the whole notebook runs once (papermill, no time box, the per-run GPU cap as
+  4. otherwise the whole notebook runs once (papermill, no time box, the per-run GPU cap as
      timeout and estimate: a notebook has no epoch timing), behind the usual approval gate and
      GPU reservation.
 Untrusted code runs only in the locked-down container (smoke.run_smoke)."""
@@ -125,6 +129,15 @@ def reused_evidence(
     *, notebook: str, smoke: Evidence, run_id: str, digest: str, claim_ids: Sequence[str],
     cells: int, source: str,
 ) -> Evidence:  # fmt: skip
+    if smoke.kind == "notebook_run":  # the whole notebook ran once before plan
+        return make_evidence(
+            kind="notebook_run_reused_as_run", source=source,
+            locator=f"notebook_run_reused_as_run:{notebook}",
+            content={"notebook": notebook, "notebook_run_evidence_id": smoke.evidence_id,
+                     "run_id": run_id, "run_digest": digest, "claim_ids": sorted(claim_ids),
+                     "cells_executed": cells},
+            confidence="observed", authority="execution", links=(smoke.evidence_id,),
+        )  # fmt: skip
     return make_evidence(
         kind="smoke_reused_as_run", source=source, locator=f"smoke_reused_as_run:{notebook}",
         content={"notebook": notebook, "smoke_evidence_id": smoke.evidence_id, "run_id": run_id,
@@ -223,8 +236,10 @@ def run_selector_plans(
                 assumption_evidence_ids=a_ids,
             ), a_ids  # fmt: skip
 
-        reusable = (nb_run is not None and nb_run.whole and nb_run.passed
-                    and eval_only(evidence, setup.source, nb))  # fmt: skip
+        prerun = (nb_run is not None and nb_run.full_run
+                  and nb_run.evidence.content.get("config_digest") == digest)  # fmt: skip
+        reusable = prerun or (nb_run is not None and nb_run.whole and nb_run.passed
+                              and eval_only(evidence, setup.source, nb))  # fmt: skip
         if reusable:
             assert nb_run is not None
             runs_out += record_reused_run(
@@ -233,7 +248,7 @@ def run_selector_plans(
             )  # fmt: skip
             continue
 
-        # 3. the whole notebook, once (no epoch timing: the per-run cap bounds the estimate)
+        # 4. the whole notebook, once (no epoch timing: the per-run cap bounds the estimate)
         caps = caps_from_env(env, spent_gpu_hours(evidence.values()))
         estimate = caps.run_h
         decision, reason = decide(True, estimate, caps, 0.0)
@@ -335,23 +350,26 @@ def record_reused_run(
     faithful: Callable[[PlannedClaim, int], tuple[bool, tuple[str, ...]]],
     log: Callable[[str], None] = lambda s: None,
 ) -> list[ClaimRun]:
-    """The smoke that executed the whole eval-only notebook is the claims' run: one
-    smoke_reused_as_run record, then per claim a run_result (shared run_id) whose metric is
-    read through the claim's selector. Nothing executes."""
+    """The smoke that executed the whole eval-only notebook (or the whole-notebook run before
+    plan) is the claims' run: one smoke_reused_as_run (notebook_run_reused_as_run) record,
+    then per claim a run_result (shared run_id) whose metric is read through the claim's
+    selector, with that execution's exit code. Nothing executes."""
     reuse = reused_evidence(
         notebook=nb_run.notebook, smoke=nb_run.evidence, run_id=nb_run.run_id, digest=digest,
         claim_ids=[p.claim.claim_id for p in todo], cells=_code_cells(nb_run.run_dir),
         source=source,
     )  # fmt: skip
     store.append_evidence(reuse)
-    log(f"  reused:       smoke {nb_run.run_id} ran the whole notebook (eval-only): "
-        f"smoke_reused_as_run {reuse.evidence_id[:12]}")  # fmt: skip
+    log(f"  reused:       {nb_run.run_id} ran the whole notebook: {reuse.kind} "
+        f"{reuse.evidence_id[:12]}")  # fmt: skip
     log_ref = make_ref(out, nb_run.run_dir / NOTEBOOK_METRICS)
     n_patches = len(nb_run.evidence.content.get("patches_applied") or ())
     runs: list[ClaimRun] = []
     for p in todo:
         result, reading = selector_result(
-            p, nb_run.metric_text, run_id=nb_run.run_id, exit_code=0, timed_out=False,
+            p, nb_run.metric_text, run_id=nb_run.run_id,
+            exit_code=nb_run.evidence.content.get("exit_code", 0) if nb_run.full_run else 0,
+            timed_out=bool(nb_run.full_run and nb_run.evidence.content.get("timed_out")),
             log_ref=log_ref, digest=digest,
             duration_s=float(nb_run.evidence.content.get("duration_s") or 0.0),
         )  # fmt: skip

@@ -270,7 +270,8 @@ def _read(path: Path) -> str:
 def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResult:
     missing: tuple[str, ...] = ()
     if inp.notebook is not None:
-        plan, missing = plan_notebook_smoke(inp.notebook.path, inp.arguments, inp.fix_overrides)
+        plan, missing = plan_notebook_smoke(inp.notebook.path, inp.arguments, inp.fix_overrides,
+                                            budget=not inp.full_run)  # fmt: skip
     else:
         plan = plan_smoke(inp.example, inp.arguments, inp.fix_overrides)  # ValueError: nothing ran
     run_dir = new_run_dir(inp.run_root, "smoke")

@@ -330,12 +330,13 @@ def caps_from_env(env: Mapping[str, str], spent_h: float) -> Caps:
 
 def spent_gpu_hours(evidence: Iterable[Evidence]) -> float:
     """GPU hours of every stored run_result (completed or not: the GPU was used). A shared run
-    (D65: one execution, a run_result per claim, shared_run true) counts once per run_id."""
+    (D65: one execution, a run_result per claim, shared_run true) counts once per run_id, and
+    so does a whole-notebook run before plan (notebook_run) its claims' results reuse."""
     total = 0.0
     shared: set[str] = set()
     for ev in evidence:
-        if ev.kind == "run_result":
-            if ev.content.get("shared_run"):
+        if ev.kind in ("run_result", "notebook_run"):
+            if ev.content.get("shared_run") or ev.kind == "notebook_run":
                 rid = str(ev.content.get("run_id"))
                 if rid in shared:
                     continue

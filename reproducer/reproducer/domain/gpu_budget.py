@@ -51,14 +51,16 @@ def used_hours(
     evidence: Mapping[str, Evidence], reservation: Evidence
 ) -> tuple[float, tuple[str, ...]]:
     """(GPU hours, run_result ids) of the reservation's run: the run_results of its claim and
-    run digest stored after it (store order)."""
+    run digest stored after it (store order); for a whole-notebook run before plan (claim_id
+    'notebook:<path>') its notebook_run record."""
     c = reservation.content
     seen, total, ids = False, 0.0, []
     for ev in evidence.values():
         if ev.evidence_id == reservation.evidence_id:
             seen = True
             continue
-        if (seen and ev.kind == "run_result" and ev.content.get("claim_id") == c.get("claim_id")
+        owner = ev.content.get("subject" if ev.kind == "notebook_run" else "claim_id")
+        if (seen and ev.kind in ("run_result", "notebook_run") and owner == c.get("claim_id")
                 and ev.content.get("config_digest") == c.get("run_digest")):  # fmt: skip
             total += _hours(ev.content.get("gpu_hours"))
             ids.append(ev.evidence_id)

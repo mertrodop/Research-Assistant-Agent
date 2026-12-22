@@ -204,11 +204,21 @@ EvidenceKind = Literal[
     # date-matched resolution is the newest of them, capped at the commit date
     "output_selector",  # D65: code's check of an LLM-proposed output selector against a real
     # run's outputs (rule, derived): {claim_id, notebook, selector, conversion, ok, value,
-    # reason, run_evidence_id, run_id}; links: claim_mapping, the run's smoke/run evidence,
-    # paper_claim. ok false -> Unknown output_selector_<claim_id>, the claim is not planned
+    # reason, ambiguous, candidates, run_evidence_id, run_id}; links: claim_mapping, the run's
+    # smoke/run evidence, paper_claim. By terms only (never by closeness to the paper value).
+    # ok false -> Unknown output_selector_<claim_id> (ambiguous: more than one selector of the
+    # run matches the claim's terms -> ambiguous_selector_<claim_id>), the claim is not planned
     "smoke_reused_as_run",  # D65: an eval-only notebook whose smoke executed the whole notebook
     # successfully: that execution is the claims' run (execution, observed): {notebook,
     # smoke_evidence_id, run_id, run_digest, claim_ids, cells_executed}; links: the smoke
+    "notebook_run",  # a whole notebook run once BEFORE plan (papermill, no time box, network
+    # none; approval gate + GPU reservation) because no stored run had outputs matching a claim
+    # by terms (execution, observed): the smoke_result fields + {full_run: true, subject
+    # 'notebook:<path>', config_digest, run_id, gpu_hours, claims_without_selector}; links: the
+    # approval request (if any) and the gpu reservation
+    "notebook_run_reused_as_run",  # execute reads the claims' selectors from that pre-plan run
+    # instead of running the notebook again (execution, observed): {notebook,
+    # notebook_run_evidence_id, run_id, run_digest, claim_ids}; links: the notebook_run
     "command",  # a command made by code, not read from the repo (rule, derived): locator
     # '<path>#commands', content {parser: commands, result: [{path, line, source}]}; for a
     # notebook entrypoint the papermill command from its path + parameters cell. Never an LLM
@@ -318,6 +328,8 @@ class Evidence(_Frozen):
             "env_resolution",
             "smoke_reused_as_run",
             "pypi_release",
+            "notebook_run",
+            "notebook_run_reused_as_run",
         ) and (self.authority != "execution" or self.confidence != "observed"):
             raise ValueError(
                 f"{self.kind} evidence requires authority='execution', confidence='observed'"

@@ -195,6 +195,7 @@ class SetupState(ConfigureState, total=False):
     # current smoke input digest)
     # plan -> per-claim workers -> fan-in -> evaluate -> vault
     plan_outcome: Any  # orchestrator.OrchestratorOutcome
+    prerun: Any  # notebook_prerun.PrerunReport (whole-notebook runs before plan)
     plans: list[str]  # claim ids of the current plans (spec claim order = GPU order)
     plan_failures: dict[str, str]  # claim_id -> why it did not plan (the claim stays open)
     worker_claim_id: str  # the one claim of a claim_worker task (Send payload)

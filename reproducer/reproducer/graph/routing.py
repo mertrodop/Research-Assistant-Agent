@@ -330,7 +330,7 @@ def route_plan(state: Mapping[str, Any]) -> str | list[Send] | Send:
     order (the workers take the GPU in it) + the run inputs). --claim: only that claim."""
     if (bad := _unexpected("route_plan", state, setup=True)) is not None:
         return bad
-    if state.get("setup_status") == "plan_failed" or _until(state, "plan"):
+    if state.get("setup_status") in ("plan_failed", "awaiting_approval") or _until(state, "plan"):
         return END
     raw = state.get("plans") or []
     if not isinstance(raw, (list, tuple)) or not all(isinstance(c, str) for c in raw):
