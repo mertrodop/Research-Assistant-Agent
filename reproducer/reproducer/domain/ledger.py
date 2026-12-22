@@ -227,7 +227,14 @@ def make_run_evidence(
 
 
 RUN_ABORTED = "aborted"
-RESUME_KEYS = ("resumed_from", "resume", "segments", "run_total", "discarded_epochs")
+RESUME_KEYS = (
+    "resumed_from",
+    "resume",
+    "segments",
+    "run_total",
+    "discarded_epochs",
+    "resume_trim_unavailable",
+)
 Interruption = Literal["signal", "stalled", "lost"]
 INTERRUPTIONS: tuple[Interruption, ...] = ("signal", "stalled", "lost")
 # abort_reason prefixes of interrupted segments recorded before the "interruption" key existed

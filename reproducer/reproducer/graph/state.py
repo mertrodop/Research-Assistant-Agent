@@ -87,6 +87,8 @@ class ConfigureState(TypedDict, total=False):
     commit: str | None
     max_chars: int
     max_tokens: int
+    repeat_of: str | None  # reproduce --repeat: the store this one repeats (inventory)
+    repeat_index: int | None
     # produced by the graph
     spec: ReproSpec  # set by ingest_spec
     paper_source: str  # "paper:<spec folder name>", set by ingest_spec

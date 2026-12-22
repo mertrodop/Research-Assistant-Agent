@@ -445,6 +445,11 @@ def last_epoch_seen(log_text: str) -> int | None:
     return int(hits[-1]) if hits else None
 
 
+def has_epoch_headers(log_text: str) -> bool:
+    """The log prints "Epoch N" headers (EPOCH_RE): only then can a resume trim it."""
+    return any(EPOCH_RE.search(ln) for ln in log_text.replace("\r", "\n").split("\n"))
+
+
 def trim_after_epoch(log_text: str, epoch: int | None) -> tuple[str, tuple[int, ...]]:
     """An earlier segment's log cut back to the checkpoint a resume restarts from: the lines
     of epochs after `epoch` (the newest epoch header before a line decides its epoch; lines

@@ -94,9 +94,10 @@ class LessonDoc:
     signature: str
     text: str
     lesson_id: str
+    group: str = ""  # the store's repeat group (providers/repeats.py); "" = the store name
 
 
-def lesson_docs(store: str, evidence: Mapping[str, Evidence]) -> list[LessonDoc]:
+def lesson_docs(store: str, evidence: Mapping[str, Evidence], group: str = "") -> list[LessonDoc]:
     """The current lesson (newest stored) per (claim, trial) of one store, in store order of
     first appearance, with its failure signature."""
     claims = {str(ev.content.get("claim_id")): ev for ev in evidence.values()
@@ -128,7 +129,7 @@ def lesson_docs(store: str, evidence: Mapping[str, Evidence]) -> list[LessonDoc]
                                         _finite(t.get("abs")), _finite(t.get("rel")))  # fmt: skip
         paper_src = claims[cid].source if cid in claims else store
         out.append(LessonDoc(store, paper_src, cid, trial, str(les.get("step", "")), sig,
-                             str(les.get("text", "")), ev.evidence_id))  # fmt: skip
+                             str(les.get("text", "")), ev.evidence_id, group or store))  # fmt: skip
     return out
 
 
@@ -139,6 +140,8 @@ class HintQuery:
     signature: str
     text: str  # metric, dataset, setting, code reason, the claim's earlier lessons
     previous_step: str | None = None
+    paper: str = ""  # the claim's paper id (paper_claim source)
+    group: str = ""  # the reflecting store's repeat group
 
 
 @dataclass(frozen=True)
@@ -150,6 +153,13 @@ class Hint:
 
     def as_content(self) -> dict[str, object]:
         return {**asdict(self.doc), "score": self.score, "bm25": self.bm25, "boost": self.boost}
+
+
+def same_source(d: LessonDoc, q: HintQuery) -> bool:
+    """The document is the claim's own lesson, or from another store of its paper / group."""
+    if d.store == q.store:
+        return d.claim_id == q.claim_id
+    return bool((q.paper and d.paper == q.paper) or (q.group and (d.group or d.store) == q.group))
 
 
 def _doc_tokens(d: LessonDoc) -> list[str]:
@@ -180,8 +190,10 @@ def bm25_scores(query: Sequence[str], docs: Sequence[Sequence[str]]) -> list[flo
 
 def rank_hints(docs: Sequence[LessonDoc], q: HintQuery, k: int = TOP_K) -> list[Hint]:
     """The top-k hints for the query (see the module docstring); the claim's own lessons (same
-    store and claim) are never hints. Deterministic for the same documents."""
-    pool = [d for d in docs if not (d.store == q.store and d.claim_id == q.claim_id)]
+    store and claim) are never hints, and neither is any lesson of ANOTHER store of the same
+    paper (same paper id) or the same repeat group, so repeats never feed each other hints
+    (the reflecting store's other claims stay). Deterministic for the same documents."""
+    pool = [d for d in docs if not same_source(d, q)]
     scores = bm25_scores(tokens(f"{q.signature} {q.text}"), [_doc_tokens(d) for d in pool])
     hits: list[Hint] = []
     for d, s in zip(pool, scores, strict=True):

@@ -4,7 +4,9 @@ cross-claim / cross-paper hints (domain/lesson_memory.py ranks them).
   root     $REPRODUCER_LESSONS_ROOT, else the `runs` folder holding the store (the nearest
            ancestor named runs); none -> no hints (a store elsewhere, e.g. a test folder)
   stores   the root's direct sub-folders with an evidence.jsonl, by name; archived folders
-           (_archive_*) and unreadable stores are skipped. Nothing is written.
+           (_archive_*) and unreadable stores are skipped. Nothing is written. Each document
+           carries its store's repeat group (repeat.json): ranking drops other stores of the
+           reflecting claim's paper or group (lesson_memory.same_source).
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from reproducer.domain.lesson_memory import LessonDoc, lesson_docs
+from reproducer.providers.repeats import repeat_group
 from reproducer.providers.store import EVIDENCE_FILE, RunStore
 
 LESSONS_ROOT_ENV = "REPRODUCER_LESSONS_ROOT"
@@ -51,5 +54,5 @@ def load_lesson_docs(root: Path) -> list[LessonDoc]:
             evidence = RunStore(d, create=False).load_evidence()
         except (OSError, ValueError):
             continue  # an unreadable store gives no hints
-        out.extend(lesson_docs(d.name, evidence))
+        out.extend(lesson_docs(d.name, evidence, repeat_group(d)))
     return out

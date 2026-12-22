@@ -135,7 +135,7 @@ from reproducer.domain.ledger import (
     make_run_evidence,
 )
 from reproducer.domain.metric_format import metric_decimals
-from reproducer.domain.resume_scan import last_epoch_seen, trim_after_epoch
+from reproducer.domain.resume_scan import has_epoch_headers, last_epoch_seen, trim_after_epoch
 from reproducer.domain.run_outputs import declared_output_dirs
 from reproducer.domain.run_plan import (
     convert,
@@ -841,6 +841,7 @@ def resume_keys(job: RunJob, resumed_id: str | None, duration_s: float) -> dict[
     gpu = duration_s / 3600.0
     return {
         "discarded_epochs": list(prior_segments_text(rs)[1]),
+        **({"resume_trim_unavailable": True} if trim_unavailable(rs) else {}),
         "resumed_from": rs.prior_ids[-1] if rs.prior_ids else resumed_id,
         "resume": {
             "checkpoint": rs.checkpoint,
@@ -1021,6 +1022,20 @@ def _segments_text(rs: Resume | None, log_path: Path) -> str:
     except OSError:
         pass
     return "".join(parts)
+
+
+def trim_unavailable(rs: Resume) -> bool:
+    """A resume from a known epoch whose earlier segments' logs print no "Epoch N" header:
+    the lines of epochs after the checkpoint cannot be found, so nothing could be trimmed."""
+    if rs.epoch is None:
+        return False
+    parts: list[str] = []
+    for p in rs.prior_logs:
+        try:
+            parts.append(read_log(p))
+        except OSError:
+            continue
+    return bool(parts) and not has_epoch_headers("".join(parts))
 
 
 def prior_segments_text(rs: Resume) -> tuple[str, tuple[int, ...]]:

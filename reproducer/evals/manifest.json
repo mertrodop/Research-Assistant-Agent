@@ -1,40 +1,58 @@
 {
-  "cases": [
+  "papers": [
     {
       "name": "cutout",
       "spec": "evals/cutout/spec.json",
-      "out": "runs/cutout_e2e",
-      "note": "Cutout (DeVries & Taylor 2017), CIFAR-10/100 ResNet18, full 200-epoch runs"
-    },
-    {
-      "name": "toy_reflexion",
-      "spec": "evals/toy_reflexion/spec.json",
-      "out": "runs/toy_reflexion2",
-      "note": "toy repo exercising the Reflexion loop (lesson -> applied arg change -> rerun)"
-    },
-    {
-      "name": "toy_critic",
-      "spec": "evals/toy_critic/spec.json",
-      "out": "runs/toy_critic_react2",
-      "note": "SYNTHETIC KeyError repo exercising smoke crash -> ReAct critic -> approval gate"
-    },
-    {
-      "name": "mixup",
-      "spec": "evals/mixup/spec.json",
-      "out": "runs/mixup",
-      "note": "mixup (Zhang et al. 2018), CIFAR-10/100 PreAct ResNet-18 alpha=1; pinned facebookresearch/mixup-cifar10@eaff31ab397a90fbc0a4aac71fb5311144b3608b; not run yet"
+      "note": "Cutout (DeVries & Taylor 2017), CIFAR-10/100 ResNet18, full 200-epoch runs",
+      "agent": "runs/cutout_e2e",
+      "baseline": "runs/cutout_baseline",
+      "repeats": [],
+      "include_in_report": true
     },
     {
       "name": "random_erasing",
       "spec": "evals/random_erasing/spec.json",
-      "out": "runs/random_erasing",
-      "note": "Random Erasing (Zhong et al. 2020), CIFAR-10/100 ResNet-20; pinned zhunzhong07/Random-Erasing@ed05424dcb2fd502eafb41b2b1151fb7cd16cbcd; not run yet"
+      "note": "Random Erasing (Zhong et al. 2020), CIFAR-10/100 ResNet-20; pinned zhunzhong07/Random-Erasing@ed05424dcb2fd502eafb41b2b1151fb7cd16cbcd",
+      "agent": "runs/random_erasing_attended",
+      "baseline": "runs/random_erasing_baseline2",
+      "repeats": [],
+      "include_in_report": true
+    },
+    {
+      "name": "mixup",
+      "spec": "evals/mixup/spec.json",
+      "note": "mixup (Zhang et al. 2018), CIFAR-10/100 PreAct ResNet-18 alpha=1; pinned facebookresearch/mixup-cifar10@eaff31ab397a90fbc0a4aac71fb5311144b3608b",
+      "agent": "runs/mixup_attended",
+      "baseline": null,
+      "repeats": [],
+      "include_in_report": true
+    },
+    {
+      "name": "toy_critic",
+      "spec": "evals/toy_critic/spec.json",
+      "note": "SYNTHETIC KeyError repo exercising smoke crash -> ReAct critic -> approval gate",
+      "agent": "runs/toy_critic_attended",
+      "baseline": "runs/toy_critic_baseline",
+      "repeats": [],
+      "include_in_report": true
+    },
+    {
+      "name": "toy_reflexion",
+      "spec": "evals/toy_reflexion/spec.json",
+      "note": "toy repo exercising the Reflexion loop (lesson -> applied arg change -> rerun)",
+      "agent": "runs/toy_reflexion2",
+      "baseline": null,
+      "repeats": [],
+      "include_in_report": true
     },
     {
       "name": "clip",
       "spec": "evals/clip/spec.json",
-      "out": "runs/clip_eval",
-      "note": "CLIP (Radford et al. 2021), zero-shot CIFAR-10 ViT-B/32; pinned openai/CLIP@d05afc436d78f1c48dc0dbf8e5980a9d471f35f6; expected blocked/open (no runnable entrypoint, weights need network); not run yet"
+      "note": "CLIP (Radford et al. 2021), zero-shot CIFAR-10 ViT-B/32; pinned openai/CLIP@d05afc436d78f1c48dc0dbf8e5980a9d471f35f6; configure-only store (expected blocked/open: no runnable entrypoint, weights need network)",
+      "agent": "runs/clip",
+      "baseline": null,
+      "repeats": [],
+      "include_in_report": false
     }
   ]
 }

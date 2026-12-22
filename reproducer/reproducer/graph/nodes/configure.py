@@ -104,7 +104,11 @@ def inventory_to_evidence(
             authority="repo",
         )
 
-    out = [ev("repo_file", "inventory", inv.model_dump(mode="json"))]
+    content = inv.model_dump(mode="json")
+    for key in ("repeat_of", "repeat_index"):
+        if content.get(key) is None:
+            content.pop(key, None)
+    out = [ev("repo_file", "inventory", content)]
     if inv.readme is not None and inv.readme in texts:
         out.append(ev("readme", inv.readme, _file_content(inv.readme, *texts[inv.readme])))
     for path in (*inv.requirement_files, *inv.docker_files):
@@ -196,6 +200,9 @@ def configure(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
     source = repo_source(url, sha)
 
     inv = classify_files(list_files(repo_dir), sha)
+    if state.get("repeat_of"):  # reproduce --repeat: mark the repeat store's inventory
+        inv = inv.model_copy(update={"repeat_of": str(state["repeat_of"]),
+                                     "repeat_index": state.get("repeat_index")})  # fmt: skip
     texts: dict[str, tuple[str, bool]] = {}
     for path in ([inv.readme] if inv.readme else []) + [*inv.requirement_files, *inv.docker_files]:
         try:

@@ -116,6 +116,7 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import sys
 import time
 from collections import Counter
@@ -145,6 +146,8 @@ from reproducer.domain.breaker import BreakerState, max_trials_from_env, token_b
 from reproducer.domain.contracts import ReproSpec, ResultClaim
 from reproducer.domain.data_plan import DATASET_SOURCE_UNKNOWN, select_datasets
 from reproducer.domain.eval_report import (
+    BaselineReport,
+    BaselineRow,
     PaperReport,
     build_report,
     not_run,
@@ -172,6 +175,7 @@ from reproducer.domain.ledger import (
     unplanned_ledger,
 )
 from reproducer.domain.lesson_effect import lesson_effect
+from reproducer.domain.manifest import ManifestPaper, missing_stores, parse_manifest
 from reproducer.domain.metric_format import (
     RAW_PREFIX,
     format_metric,
@@ -179,8 +183,10 @@ from reproducer.domain.metric_format import (
     format_raw,
     metric_decimals,
 )
+from reproducer.domain.repeat_stats import repeat_report
 from reproducer.domain.telemetry import CallRecord, token_totals
 from reproducer.domain.unknowns import UnknownOpened, UnknownState, fold_unknowns
+from reproducer.domain.unmapped_fields import UnmappedField, unmapped_fields
 from reproducer.domain.vault_render import applied_of, change_text, lessons_by_trial
 from reproducer.graph.build import (
     SETUP_RECURSION_LIMIT,
@@ -189,6 +195,7 @@ from reproducer.graph.build import (
 )
 from reproducer.graph.nodes.apply_lesson import trial_causes
 from reproducer.graph.nodes.baseline import (
+    STATUS_TEXT,
     comparison_json,
     dry_report,
     format_dry_report,
@@ -242,8 +249,10 @@ from reproducer.graph.nodes.orchestrator import (
 from reproducer.graph.nodes.orchestrator import (
     ORCHESTRATOR_NODE,
     OrchestratorOutcome,
+    _code_reader,
     load_current_plans,
     paper_claims,
+    repo_evidence,
     run_orchestrator,
     tolerance_summary,
 )
@@ -332,6 +341,7 @@ from reproducer.providers.llm import (
     make_llm,
     parse_spec,
 )
+from reproducer.providers.repeats import repeat_out, write_repeat_marker
 from reproducer.providers.store import (
     EVIDENCE_FILE,
     STORE_FILES,
@@ -1507,6 +1517,8 @@ def _cmd_reproduce(args: argparse.Namespace) -> int:
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    if getattr(args, "repeat", None) is not None:
+        return _reproduce_repeats(args, out_dir, budget, critic_budget, tolerance)
     if args.baseline is not None:
         mark_baseline_store(out_dir)
     try:
@@ -1515,6 +1527,60 @@ def _cmd_reproduce(args: argparse.Namespace) -> int:
     except RunLocked as e:
         print(f"error: {e}; wait for it to finish (one writer per store)", file=sys.stderr)
         return 3
+
+
+REPEAT_STAGES = frozenset({"configure", "env", "data", "smoke", "plan"})
+
+
+def _reproduce_repeats(
+    args: argparse.Namespace,
+    out_dir: Path,
+    budget: Budget,
+    critic_budget: Budget,
+    tolerance: ToleranceConfig,
+) -> int:
+    """--repeat k: setup + plan k times into fresh stores <out>_r1 .. <out>_rk (never a full
+    run); each carries repeat.json and repeat_of / repeat_index in its inventory. The image is
+    built under the group's name, so later repeats reuse it; <out>/repo, when present, is copied
+    instead of cloned again. Exit: the worst repeat's code."""
+    k = int(args.repeat)
+    if k < 1:
+        print("error: --repeat needs k >= 1", file=sys.stderr)
+        return 2
+    if args.until not in REPEAT_STAGES:
+        print(f"error: --repeat runs setup + plan only: use --until plan (or an earlier stage), "
+              f"not {args.until!r}", file=sys.stderr)  # fmt: skip
+        return 2
+    outs = [repeat_out(out_dir, i) for i in range(1, k + 1)]
+    used = [str(o) for o in outs if (o / "evidence.jsonl").is_file()
+            and (o / "evidence.jsonl").stat().st_size > 0]  # fmt: skip
+    if used:
+        print(f"error: --repeat needs fresh stores; already used: {', '.join(used)}",
+              file=sys.stderr)  # fmt: skip
+        return 2
+    codes: list[int] = []
+    for i, out_i in enumerate(outs, start=1):
+        print(f"\n=== repeat {i}/{k}: {out_i} (repeat_of {out_dir}) ===")
+        write_repeat_marker(out_i, out_dir, i)
+        if (out_dir / "repo").is_dir() and not (out_i / "repo").exists():
+            # the same checkout: copied, not cloned again (configure checks its commit)
+            shutil.copytree(out_dir / "repo", out_i / "repo", symlinks=True)
+        if args.baseline is not None:
+            mark_baseline_store(out_i)
+        sub = argparse.Namespace(**{**vars(args), "out": str(out_i), "repeat": None,
+                                    "repeat_of": str(out_dir), "repeat_index": i})  # fmt: skip
+        try:
+            with run_lock(out_i):
+                codes.append(_reproduce_locked(sub, out_i, False, budget, critic_budget,
+                                               tolerance))  # fmt: skip
+        except RunLocked as e:
+            print(f"error: {e}", file=sys.stderr)
+            codes.append(3)
+    print(
+        f"\nrepeats: {k} store(s): "
+        + ", ".join(f"{o.name} exit {c}" for o, c in zip(outs, codes, strict=True))
+    )
+    return max(codes) if codes else 0
 
 
 def _reproduce_locked(
@@ -1548,6 +1614,11 @@ def _reproduce_locked(
         "max_tokens": args.max_tokens,
         "status": "running",
         "configure_attempts": 0,
+        **(
+            {"repeat_of": args.repeat_of, "repeat_index": args.repeat_index}
+            if getattr(args, "repeat_of", None)
+            else {}
+        ),
         "until": args.until,
         "no_vault": args.no_vault,
         "only_claim": args.claim,
@@ -2063,6 +2134,21 @@ def print_ledger_report(
     print(f"  tokens:       api={tokens['api']} local={tokens['local']} "
           f"calls={len(records)}")  # fmt: skip
     print(f"  lessons:      {effect.totals_line()}")
+    info = unmapped_info(evidence, out_dir)
+    if info:
+        print("info: unmapped paper fields (no flag sets them; never affects status):")
+        for f in info:
+            print(f"  {f.text}")
+
+
+def unmapped_info(evidence: Mapping[str, Evidence], out_dir: Path) -> list[UnmappedField]:
+    """Unmapped paper setup fields with the repo side (domain/unmapped_fields.py), read-only:
+    repo files from <out>/repo, else the stored heads. [] without a repo inventory."""
+    try:
+        _, inv, repo = repo_evidence(evidence)
+    except (ValueError, KeyError, StopIteration):
+        return unmapped_fields(evidence)
+    return unmapped_fields(evidence, _code_reader(repo, out_dir / "repo"), inv.python_files)
 
 
 def print_unplanned_ledger(out_dir: Path, store: RunStore, claims: Sequence[ResultClaim]) -> None:
@@ -2599,18 +2685,82 @@ def _retract_answer(args: argparse.Namespace, out_dir: Path, store: RunStore) ->
 # --- eval-report (Lecture 6: outcome / trajectory / efficiency over every paper store) -------
 
 
-def load_manifest(path: Path) -> list[dict[str, str]]:
-    """The cases of evals/manifest.json: {name, spec, out, note} each (out required)."""
+def load_manifest(path: Path) -> list[ManifestPaper]:
+    """The papers of evals/manifest.json (domain/manifest.py; the older {"cases": [...]} form
+    reads as agent stores only)."""
     data = json.loads(path.read_text(encoding="utf-8"))
-    cases = data.get("cases") if isinstance(data, dict) else None
-    if not isinstance(cases, list):
-        raise ValueError(f'{path}: expected {{"cases": [...]}}')
-    out: list[dict[str, str]] = []
-    for i, c in enumerate(cases):
-        if not isinstance(c, dict) or not c.get("name") or not c.get("out"):
-            raise ValueError(f"{path}: case {i} needs a name and an out")
-        out.append({k: str(c.get(k) or "") for k in ("name", "spec", "out", "note")})
-    return out
+    return parse_manifest(data, str(path))
+
+
+def _is_store(path: str) -> bool:
+    return (Path(path) / "evidence.jsonl").is_file()
+
+
+def _store_evidence(path: str) -> dict[str, Evidence] | None:
+    try:
+        return RunStore(Path(path), create=False).load_evidence()
+    except (NotARunStore, ValueError):
+        return None
+
+
+def baseline_report(paper: ManifestPaper, agent: PaperReport,
+                    env: Mapping[str, str]) -> BaselineReport | None:  # fmt: skip
+    """The baseline store against the agent store, per claim: where each stops, the plan
+    comparison (graph/nodes/baseline.dry_report: vs the agent's first plan), LLM calls and
+    tokens of both stores. Read-only."""
+    if not paper.baseline:
+        return None
+    if not _is_store(paper.baseline) or not _is_store(paper.agent):
+        return BaselineReport(store=paper.baseline, status="not run",
+                              reason="baseline or agent store missing")  # fmt: skip
+    b = case_report({"name": paper.name, "spec": paper.spec, "out": paper.baseline,
+                     "note": ""}, env)  # fmt: skip
+    bstore = RunStore(Path(paper.baseline), create=False)
+    astore = RunStore(Path(paper.agent), create=False)
+    at, bt = token_totals(astore.load_call_records()), token_totals(bstore.load_call_records())
+    ids = [c.claim_id for c in agent.claims] or [c.claim_id for c in b.claims]
+    try:
+        comps = {r.claim_id: r for r in dry_report(bstore, astore, ids)}
+    except ValueError as e:
+        return BaselineReport(store=paper.baseline, status="error", reason=str(e))
+    a_stop = {c.claim_id: c.stop_text() for c in agent.claims}
+    b_stop = {c.claim_id: c.stop_text() for c in b.claims}
+    rows = []
+    for cid in ids:
+        r = comps[cid]
+        status = STATUS_TEXT.get(r.status, r.status).replace("_", " ")
+        b_why = b_stop.get(cid) or (
+            f"not planned ({r.detail})"
+            if r.status == "baseline_not_planned"
+            else b.reason or b.status
+        )
+        a_why = a_stop.get(cid) or (
+            f"not planned ({r.detail})"
+            if r.status == "agent_not_planned"
+            else agent.reason or agent.status
+        )
+        rows.append(BaselineRow(claim_id=cid, agent_stop=a_why, baseline_stop=b_why,
+                                plan=status, diffs=r.diffs))  # fmt: skip
+    return BaselineReport(
+        store=paper.baseline, status="ok", reason=b.reason, agent_calls=at["calls"],
+        agent_tokens=at["api"] + at["local"], baseline_calls=bt["calls"],
+        baseline_tokens=bt["api"] + bt["local"], rows=tuple(rows),
+    )  # fmt: skip
+
+
+def paper_eval(paper: ManifestPaper, env: Mapping[str, str]) -> PaperReport:
+    """One manifest paper, read-only: the agent store's report + unmapped paper fields, the
+    repeat stores' Pass@k / Pass^k and plan identity, and the baseline comparison."""
+    rep = case_report(paper.case(), env)
+    update: dict[str, Any] = {}
+    evidence = _store_evidence(paper.agent)
+    if evidence is not None:
+        update["unmapped"] = tuple(f.text for f in unmapped_info(evidence, Path(paper.agent)))
+    stores = [(r, ev) for r in paper.repeats if (ev := _store_evidence(r)) is not None]
+    if stores:
+        update["repeats"] = repeat_report(stores, [c.claim_id for c in rep.claims])
+    update["baseline"] = baseline_report(paper, rep, env)
+    return rep.model_copy(update=update)
 
 
 def case_report(case: Mapping[str, str], env: Mapping[str, str]) -> PaperReport:
@@ -2638,11 +2788,16 @@ def case_report(case: Mapping[str, str], env: Mapping[str, str]) -> PaperReport:
 def _cmd_eval_report(args: argparse.Namespace) -> int:
     """Read-only on every store; writes only <--out>/report.md and report.json."""
     try:
-        cases = load_manifest(Path(args.manifest))
+        papers = load_manifest(Path(args.manifest))
     except (OSError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    report = build_report([case_report(c, os.environ) for c in cases])
+    included = [p for p in papers if p.include_in_report]
+    report = build_report(
+        [paper_eval(p, os.environ) for p in included],
+        missing=missing_stores(papers, _is_store),
+        excluded=[f"{p.name} ({p.agent})" for p in papers if not p.include_in_report],
+    )
     md = render_markdown(report)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -2772,6 +2927,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="last stage to run (default: vault, i.e. the whole pipeline; smoke = setup only)",
     )
     rp.add_argument("--no-vault", action="store_true", help="skip writing the vault notes")
+    rp.add_argument(
+        "--repeat",
+        type=int,
+        default=None,
+        metavar="K",
+        help="with --until plan: run setup + plan K times into fresh stores <out>_r1..<out>_rK "
+        "(repeat_of=<out> in each inventory; the Docker image is reused), for Pass@k / Pass^k",
+    )
     rp.add_argument(
         "--claim",
         default=None,

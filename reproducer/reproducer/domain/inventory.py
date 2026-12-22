@@ -25,3 +25,7 @@ class RepoInventory(BaseModel):
     notebooks: tuple[str, ...]
     python_files: tuple[str, ...]
     has_submodules: bool
+    # a repeat store (reproduce --repeat): the store it repeats and its 1-based index; left
+    # out of the evidence content when None (inventory_to_evidence), so other ids never change
+    repeat_of: str | None = None
+    repeat_index: int | None = None

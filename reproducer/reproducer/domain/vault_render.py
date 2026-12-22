@@ -548,6 +548,8 @@ class _Ctx:
             body.append(f"- |diff|: {f(e.abs_diff)} {cmp} {f(bound)}")
         body.append(f"- Verdict: {VERDICT_TEXT[e.verdict]}")
         body.append(f"- Status: {e.status}")
+        if e.open_reason is not None:  # computed by code (evaluate.open_reason)
+            body.append(f"- Open reason: {e.open_reason.kind}: {text(e.open_reason.text)}")
         plan_failed = self.plan_failures.get(cid)
         if plan_failed is not None:
             body.append(f"- Plan: {text(plan_failure_reason(plan_failed))} (no current run plan)")

@@ -83,6 +83,7 @@ ReasonKind = Literal[
     "eval_code_patched",  # ... or ran a human-approved patch to evaluation code (frozen.py)
     "metric_protocol_changed",  # a lesson changed how the metric is read (plan deviation)
     "test_set_selection",  # ... to which=best that the repo does not itself report
+    "resume_trim_unavailable",  # a resumed run whose earlier log has no "Epoch N" headers
 ]
 METRIC_PROTOCOL_FIELD = "metric_protocol:"  # run_plan deviation notes of such a change
 Verdict = Literal["within_tolerance", "outside_tolerance", "no_completed_run"]
@@ -475,6 +476,12 @@ def resumed_reasons(run: Evidence) -> list[InferredReason]:
     if kind == "best":
         out.append(InferredReason(kind="protocol", text="resumed from best epoch, not last",
                                   evidence_ids=ids))  # fmt: skip
+    if run.content.get("resume_trim_unavailable"):
+        out.append(InferredReason(
+            kind="resume_trim_unavailable",
+            text=f"resume_trim_unavailable: the earlier segment's log has no 'Epoch N' headers, "
+                 f"so the lines of epochs after the checkpoint ({where}) could not be dropped",
+            evidence_ids=ids))  # fmt: skip
     return out
 
 

@@ -121,7 +121,8 @@ def test_inventory_to_evidence_counts_and_shapes() -> None:
 
     first, readme, *rest = evs
     assert (first.kind, first.locator) == ("repo_file", "inventory")
-    assert first.content == inv.model_dump(mode="json")
+    # repeat_of / repeat_index are left out when unset: older inventory ids never change
+    assert first.content == inv.model_dump(mode="json", exclude={"repeat_of", "repeat_index"})
     assert (readme.kind, readme.locator) == ("readme", "README.md")
     assert readme.content == {
         "path": "README.md",

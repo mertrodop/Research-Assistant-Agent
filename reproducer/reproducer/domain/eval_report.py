@@ -71,6 +71,7 @@ from reproducer.domain.ledger import attempt_keys
 from reproducer.domain.lesson_effect import lesson_effect
 from reproducer.domain.metric_deps import TOUCH_KEY
 from reproducer.domain.metric_format import format_metric, metric_decimals
+from reproducer.domain.repeat_stats import RepeatReport
 from reproducer.domain.telemetry import LOCAL_BACKENDS, CallRecord
 from reproducer.domain.unknowns import UnknownState
 
@@ -105,6 +106,43 @@ class ClaimOutcome(_Frozen):
     run_fidelity: str | None  # the best run's
     inferred_reasons: dict[str, int]  # kind -> count
     decimals: int
+    status_reason: str = ""  # compute_ledger's (why open / not planned)
+    open_reason: str | None = None  # evaluate.open_reason "<kind>: <text>" (open with runs)
+    inferred_reason_texts: tuple[str, ...] = ()
+    lessons: int = 0  # lesson_effect: lessons, with a next attempt, next attempt passed
+    lessons_tried: int = 0
+    lessons_passed: int = 0
+    lessons_inferred: bool = False
+    gpu_hours: float = 0.0
+    approvals_requested: int = 0  # approval_request with this claim as subject
+    approvals_approved: int = 0
+    approvals_rejected: int = 0
+
+    def stop_text(self) -> str:
+        """Where the claim stops: its status and why (open reason / ledger reason)."""
+        why = self.open_reason or self.status_reason
+        if not why and self.status == "open" and self.within_tolerance is None:
+            why = "no completed run"
+        return self.status + (f" ({why})" if why and self.status != "verified" else "")
+
+
+class BaselineRow(_Frozen):
+    claim_id: str
+    agent_stop: str
+    baseline_stop: str
+    plan: str  # identical | same values (provenance differs) | different | not planned ...
+    diffs: tuple[str, ...] = ()
+
+
+class BaselineReport(_Frozen):
+    store: str
+    status: str  # ok | not run | error (the baseline store)
+    reason: str = ""
+    agent_calls: int = 0
+    agent_tokens: int = 0
+    baseline_calls: int = 0
+    baseline_tokens: int = 0
+    rows: tuple[BaselineRow, ...] = ()
 
 
 class GateStat(_Frozen):
@@ -191,6 +229,9 @@ class PaperReport(_Frozen):
     claims: tuple[ClaimOutcome, ...] = ()
     trajectory: Trajectory | None = None
     efficiency: Efficiency | None = None
+    unmapped: tuple[str, ...] = ()  # info: unmapped paper fields (domain/unmapped_fields.py)
+    repeats: RepeatReport | None = None
+    baseline: BaselineReport | None = None
 
 
 class Totals(_Frozen):
@@ -208,11 +249,15 @@ class Totals(_Frozen):
     llm_calls: int
     api_tokens: int
     local_tokens: int
+    baseline_plans: dict[str, int] = {}  # plan comparison status -> claims
+    repeat_papers: int = 0
 
 
 class EvalReport(_Frozen):
     papers: tuple[PaperReport, ...]
     totals: Totals
+    missing_stores: tuple[str, ...] = ()  # listed in the manifest, not a store
+    excluded: tuple[str, ...] = ()  # manifest papers with include_in_report false
 
 
 # --- per paper ------------------------------------------------------------------------------
@@ -223,11 +268,20 @@ def _bound(e: ClaimEvaluation) -> float:
 
 
 def claim_outcomes(
-    claims: Sequence[ResultClaim], evals: Mapping[str, ClaimEvaluation]
+    claims: Sequence[ResultClaim],
+    evals: Mapping[str, ClaimEvaluation],
+    evidence: Mapping[str, Evidence] | None = None,
 ) -> tuple[ClaimOutcome, ...]:
+    evidence = evidence or {}
+    effect = lesson_effect(evidence, [c.claim_id for c in claims]) if evidence else None
+    requests = _of(evidence.values(), "approval_request")
     out = []
     for c in claims:
         e = evals[c.claim_id]
+        mine = [r for r in requests if r.content.get("subject") == c.claim_id]
+        decided = [d.content.get("decision") if (d := decision_for(evidence, r.evidence_id))
+                   else None for r in mine]  # fmt: skip
+        le = effect.claims.get(c.claim_id) if effect is not None else None
         out.append(ClaimOutcome(
             claim_id=c.claim_id, metric=e.metric, unit=e.unit, paper=e.paper_value,
             ours=e.our_value, abs_diff=e.abs_diff, tolerance=_bound(e),
@@ -235,6 +289,17 @@ def claim_outcomes(
             run_fidelity=e.run_fidelity,
             inferred_reasons=dict(sorted(Counter(r.kind for r in e.inferred_reasons).items())),
             decimals=metric_decimals(c),
+            status_reason=e.status_reason,
+            open_reason=(f"{e.open_reason.kind}: {e.open_reason.text}"
+                         if e.open_reason is not None else None),
+            inferred_reason_texts=tuple(f"[{r.kind}] {r.text}" for r in e.inferred_reasons),
+            lessons=le.lessons if le else 0, lessons_tried=le.tried if le else 0,
+            lessons_passed=le.passed if le else 0,
+            lessons_inferred=bool(le and le.inferred and le.tried),
+            gpu_hours=round(e.gpu_hours, 4),
+            approvals_requested=len(mine),
+            approvals_approved=sum(1 for d in decided if d == "approved"),
+            approvals_rejected=sum(1 for d in decided if d == "rejected"),
         ))  # fmt: skip
     return tuple(out)
 
@@ -504,7 +569,7 @@ def paper_report(
     return PaperReport(
         **base,
         status="ok",
-        claims=claim_outcomes(claims, evals),
+        claims=claim_outcomes(claims, evals, evidence),
         trajectory=trajectory(
             claims,
             evidence,
@@ -542,11 +607,17 @@ def totals(papers: Sequence[PaperReport]) -> Totals:
         llm_calls=sum(e.llm_calls for e in effs),
         api_tokens=sum(e.api_tokens for e in effs),
         local_tokens=sum(e.local_tokens for e in effs),
-    )
+        baseline_plans=dict(sorted(Counter(
+            r.plan for p in papers if p.baseline is not None for r in p.baseline.rows).items())),
+        repeat_papers=sum(1 for p in papers if p.repeats is not None),
+    )  # fmt: skip
 
 
-def build_report(papers: Sequence[PaperReport]) -> EvalReport:
-    return EvalReport(papers=tuple(papers), totals=totals(papers))
+def build_report(
+    papers: Sequence[PaperReport], missing: Sequence[str] = (), excluded: Sequence[str] = ()
+) -> EvalReport:
+    return EvalReport(papers=tuple(papers), totals=totals(papers),
+                      missing_stores=tuple(missing), excluded=tuple(excluded))  # fmt: skip
 
 
 def report_json(report: EvalReport) -> str:
@@ -577,6 +648,42 @@ def _counts(d: Mapping[str, int]) -> str:
     return ", ".join(f"{k} {v}" for k, v in d.items()) or "-"
 
 
+def _repeats_md(r: RepeatReport | None) -> list[str]:
+    md = ["", "### Repeats (setup + plan)", ""]
+    if r is None:
+        return md + ["No repeat stores listed (reproduce --until plan --repeat k)."]
+    md.append(f"k = {r.k}: {', '.join(r.stores)}")
+    md.append("")
+    md += _table(["stage", "passed", "Pass@k", "Pass^k"],
+                 [[s.stage, f"{s.passed}/{s.k}", "yes" if s.pass_at_k else "no",
+                   "yes" if s.pass_hat_k else "no"] for s in r.stages])  # fmt: skip
+    md.append("")
+    md += _table(["claim", "planned", "plan identical across k", "identical fields",
+                  "differing fields"],
+                 [[x.claim_id, f"{x.planned}/{r.k}", "yes" if x.identical else "no",
+                   f"{len(x.identical_fields)}/{len(x.identical_fields) + len(x.differing_fields)}",
+                   ", ".join(x.differing_fields) or "-"] for x in r.plans])  # fmt: skip
+    return md
+
+
+def _baseline_md(b: BaselineReport | None) -> list[str]:
+    md = ["", "### Baseline vs agent", ""]
+    if b is None:
+        return md + ["No baseline store listed."]
+    if b.status != "ok":
+        return md + [f"Baseline store {b.store}: {b.status}" + (f" ({b.reason})" if b.reason
+                                                              else "")]  # fmt: skip
+    md.append(f"Baseline store {b.store} (system=baseline_rules). LLM calls: agent "
+              f"{b.agent_calls} ({b.agent_tokens} tokens), baseline {b.baseline_calls} "
+              f"({b.baseline_tokens} tokens).")  # fmt: skip
+    md.append("")
+    md += _table(["claim", "agent stops", "baseline stops", "plan (vs agent's first)",
+                  "differences"],
+                 [[r.claim_id, r.agent_stop, r.baseline_stop, r.plan,
+                   "; ".join(r.diffs) or "-"] for r in b.rows])  # fmt: skip
+    return md
+
+
 def render_markdown(report: EvalReport) -> str:
     t = report.totals
     md: list[str] = ["# Evaluation report", ""]
@@ -592,6 +699,15 @@ def render_markdown(report: EvalReport) -> str:
           f"{t.verified_spec_faithful} ({faithful})", t.open, t.blocked, t.contradicted,
           f"{t.gpu_hours:.3f}", t.llm_calls, t.api_tokens, t.local_tokens]],
     )  # fmt: skip
+    if t.baseline_plans:
+        md += ["", "Baseline vs agent plans over all claims: " + _counts(t.baseline_plans)]
+    md += ["", "## Manifest", ""]
+    md.append("Missing stores: " + ("; ".join(report.missing_stores) or "none"))
+    md.append("")
+    md.append(
+        "Listed, not in the report (include_in_report false): "
+        + ("; ".join(report.excluded) or "none")
+    )
     md.append("")
     md.append("## Papers")
     md.append("")
@@ -615,6 +731,30 @@ def render_markdown(report: EvalReport) -> str:
               c.fidelity or f"- (best run: {c.run_fidelity or '-'})",
               _counts(c.inferred_reasons)] for c in p.claims],
         )  # fmt: skip
+        md += ["", "### Claims", "",
+               "Full-run outcomes are single runs (the agent store), not repeated. Tokens and "
+               f"critic attempts are per paper (LLM call records carry no claim id): tokens "
+               f"api {ef.api_tokens} / local {ef.local_tokens}, critic calls {tr.critic_calls}. "
+               "Approvals: claim-level requests only (subject = the claim id); setup-patch "
+               "approvals (critic_patch, subject = a file, shared by every claim) are per "
+               "paper in Trajectory.",
+               ""]  # fmt: skip
+        md += _table(
+            ["claim", "status", "fidelity", "open reason", "inferred reasons", "lesson effect",
+             "GPU h", "claim approvals req / appr / rej"],
+            [[c.claim_id, c.stop_text() if c.status != "open" or not c.open_reason
+              else "open", c.fidelity or f"- (best run: {c.run_fidelity or '-'})",
+              c.open_reason or "-", "; ".join(c.inferred_reason_texts) or "-",
+              (f"{c.lessons_passed}/{c.lessons_tried} passed of {c.lessons} lesson(s)"
+               + (" (inferred link)" if c.lessons_inferred else "")) if c.lessons else "-",
+              f"{c.gpu_hours:.3f}",
+              f"{c.approvals_requested} / {c.approvals_approved} / {c.approvals_rejected}"]
+             for c in p.claims],
+        )  # fmt: skip
+        md += ["", "Unmapped paper fields (info; no flag sets them):", ""]
+        md += [f"- {u}" for u in p.unmapped] or ["- none"]
+        md += _repeats_md(p.repeats)
+        md += _baseline_md(p.baseline)
         md += ["", "### Trajectory", "", "Gate attempts per node (exact from stored "
                "gate_attempts; est. = estimated from calls vs accepted outputs):", ""]  # fmt: skip
         md += _table(

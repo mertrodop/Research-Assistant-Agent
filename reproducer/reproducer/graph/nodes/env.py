@@ -46,6 +46,7 @@ from reproducer.providers.docker_runner import (
 )
 from reproducer.providers.git import list_files, read_text
 from reproducer.providers.gpu import query_gpu
+from reproducer.providers.repeats import repeat_group
 from reproducer.providers.store import RunStore, UnknownEventT
 from reproducer.rules.known_fixes import fold_fix_state
 
@@ -129,7 +130,8 @@ def plan_env(
         scan = scan.model_copy(update={"packages": (*scan.packages, *extra)})
     gpu = gpu_query()
     plan = plan_environment(env, gpu, cpu_only=cpu_only, imports=scan.packages)
-    return PlannedEnv(plan, gpu, spec_ev, scan, image_tag(plan, out.resolve().name.lower()))
+    # a repeat store builds under its group's name: the repeats reuse the same image
+    return PlannedEnv(plan, gpu, spec_ev, scan, image_tag(plan, repeat_group(out).lower()))
 
 
 def env_assumption_events(

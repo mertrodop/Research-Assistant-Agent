@@ -71,6 +71,7 @@ from reproducer.graph.nodes.diagnose import ClaimDiagnosis, RunDiagnosis, curve_
 from reproducer.graph.nodes.orchestrator import plan_target
 from reproducer.providers.lesson_index import lessons_root, load_lesson_docs, store_name
 from reproducer.providers.llm import LLM
+from reproducer.providers.repeats import repeat_group
 from reproducer.providers.store import RunStore
 
 REFLECT_NODE = "reflect"
@@ -300,7 +301,9 @@ def failure_signature(d: ClaimDiagnosis) -> str:
     return outcome_signature(hit[1].outcome.cls, hit[1].outcome.direction) if hit else ""
 
 
-def hint_query(d: ClaimDiagnosis, evidence: Mapping[str, Evidence], store: str) -> HintQuery:
+def hint_query(
+    d: ClaimDiagnosis, evidence: Mapping[str, Evidence], store: str, group: str = ""
+) -> HintQuery:
     """What the claim's reflection searches other lessons with: its failure signature, the
     claim (metric, dataset, setting), the code reason and its own earlier lessons."""
     claim = d.claim
@@ -310,7 +313,9 @@ def hint_query(d: ClaimDiagnosis, evidence: Mapping[str, Evidence], store: str) 
     text = " ".join([claim.metric, claim.dataset, claim.setting or "", reason,
                      *(str(ev.content["lesson"].get("text", "")) for ev in own)])  # fmt: skip
     prev = str(own[-1].content["lesson"].get("step")) if own else None
-    return HintQuery(store, claim.claim_id, failure_signature(d), text, prev)
+    paper = next((ev.source for ev in evidence.values() if ev.kind == "paper_claim"
+                  and ev.content.get("claim_id") == claim.claim_id), "")  # fmt: skip
+    return HintQuery(store, claim.claim_id, failure_signature(d), text, prev, paper, group)
 
 
 def hints_used_evidence(
@@ -641,7 +646,7 @@ def hints_for(
         return frozen
     if root is None or any(ev.content["trial"] == trial for ev in all_lessons(evidence, cid)):
         return None
-    q = hint_query(d, evidence, store_name(store.root, root))
+    q = hint_query(d, evidence, store_name(store.root, root), repeat_group(store.root))
     ranked = rank_hints(load_lesson_docs(root), q)
     return hints_used_evidence(cid, trial, q.signature, [h.as_content() for h in ranked],
                                run.source)  # fmt: skip

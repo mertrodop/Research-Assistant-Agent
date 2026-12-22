@@ -156,3 +156,21 @@ def test_verified_claim_has_no_open_reason(
     run = _run(C100, cutout_claims[C100].value, links=(plan.evidence_id,))
     e = _eval(cutout_claims, _store(_env_plan(), plan, run, base=base), True, plan.evidence_id)
     assert e.status == "verified" and e.open_reason is None
+
+
+def test_vault_claim_note_shows_the_open_reason_and_inferred_reasons(
+    base: dict[str, Evidence], cutout_claims: dict[str, ResultClaim]
+) -> None:
+    from reproducer.domain.vault_render import render_vault
+
+    plan = _run_plan(C100)
+    off = cutout_claims[C100].value + 3.0
+    store = _store(_env_plan(), plan, _run(C100, off, links=(plan.evidence_id,)), base=base)
+    e = _eval(cutout_claims, store, True, plan.evidence_id)
+    notes = render_vault(store, (), _states(plan.evidence_id, open_=True), {C100: e})
+    (path,) = [p for p in notes if p.startswith("Claims/") and C100 in p]
+    note = notes[path]
+    assert "- Open reason: insufficient_evidence: " in note and "unk:seed" in note
+    assert "## Inferred because" in note
+    assert any(line.startswith("- [") for line in
+               note.split("## Inferred because", 1)[1].splitlines())  # fmt: skip
