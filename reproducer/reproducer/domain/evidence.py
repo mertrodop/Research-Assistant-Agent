@@ -182,6 +182,9 @@ EvidenceKind = Literal[
     "hf_asset",  # a Hugging Face model / dataset in the host HF cache at a pinned commit sha
     # (execution, observed; providers/hf.py, our code): {kind, repo_id, config, revision,
     # requested_revision, files [{path, size}], citations, asset_source}. Never a token
+    "no_entrypoint",  # subtask B found 0 entrypoint candidates by code and made no LLM call
+    # (rule, derived; links: the inventory): {candidates: 0, python_files, notebooks, reason}.
+    # The claims stay open: not_planned: no_entrypoint
     "triage_lift",  # the triage node's check of a human's lift of a repo_mismatch (rule,
     # derived): {claim_id, finding_id, answer_id, path, line, commit, valid, reason}; links:
     # the finding + the human_input. A valid lift makes the finding stop counting
@@ -273,7 +276,7 @@ class Evidence(_Frozen):
 
     @model_validator(mode="after")
     def _check_triage_kinds(self) -> Self:
-        if self.kind in ("triage", "compute_estimate", "triage_lift") and (
+        if self.kind in ("triage", "compute_estimate", "triage_lift", "no_entrypoint") and (
             self.authority != "rule" or self.confidence != "derived"
         ):
             raise ValueError(f"{self.kind} evidence requires authority='rule', "

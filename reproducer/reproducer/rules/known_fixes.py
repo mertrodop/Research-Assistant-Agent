@@ -12,6 +12,10 @@ fix_for(classification, FixState) -> FixAction | None:
   missing_data_path  -> add_mount  mount the dataset cache read-only at the scanned root
   no_tty             -> tty        run the containers with a pseudo-TTY + TERM / COLUMNS /
                                    LINES (docker_runner TTY_ENV); no code patch
+  colab cells        -> colab_shim  a notebook's Colab-only lines (google.colab imports,
+                                   drive.mount, files.upload, !pip / %pip) become `pass` in
+                                   the run copy (domain/notebook.py), logged per cell index;
+                                   recorded only: FixState, digests and the fix cap unchanged
   async_kwarg        -> rule_patch `async=` -> `non_blocking=` on the failing line (authority
                                    rule, zero tokens). The diff is made and checked like any
                                    patch (frozen eval file / region, shared train/eval file,
@@ -35,7 +39,9 @@ from reproducer.domain.evidence import Evidence, canonical_json, make_evidence
 from reproducer.domain.smoke_plan import Override
 from reproducer.rules.classify import ASYNC_KWARG_RE, Classification
 
-FixKind = Literal["prep_dir", "override", "add_package", "add_mount", "tty", "rule_patch"]
+FixKind = Literal[
+    "prep_dir", "override", "add_package", "add_mount", "tty", "rule_patch", "colab_shim"
+]
 RULE_SOURCE = ("CLAUDE.md error rulebook: exit!=0 + known pattern -> code fix, zero tokens",)
 
 
@@ -78,6 +84,8 @@ def apply_fix(state: FixState, action: FixAction) -> FixState:
         return state.model_copy(update={"packages": (*state.packages, str(p["package"]))})
     if action.kind == "tty":
         return state.model_copy(update={"tty": True})
+    if action.kind == "colab_shim":  # a record of the run copy, not a state change
+        return state
     if action.kind == "rule_patch":
         key = f"{p['file']}:{p['line']}"
         return state.model_copy(update={"rule_patches": (*state.rule_patches, key)})
@@ -197,6 +205,25 @@ def known_fix_evidence(
         authority="rule",
         links=(smoke_evidence_id,),
     )
+
+
+def colab_shim_evidence(notebook: Mapping[str, Any], *, source: str,
+                        smoke_evidence_id: str) -> Evidence:  # fmt: skip
+    """known_fix (rule, derived) for the Colab lines a notebook run copy replaced by `pass`:
+    {action {kind colab_shim, params {notebook, lines [{cell, line, text, pattern}]}},
+    pattern colab_cell}; linked to the smoke evidence of that run. Zero tokens."""
+    lines = list(notebook.get("colab_applied") or [])
+    cells = sorted({int(c["cell"]) for c in lines})
+    action = FixAction(kind="colab_shim",
+                       params={"notebook": notebook.get("path"), "lines": lines},
+                       reason=f"Colab-only lines in cell(s) {cells} replaced by a no-op shim "
+                              "(no other cell changed)")  # fmt: skip
+    return make_evidence(
+        kind="known_fix", source=source, locator=f"known_fix:{smoke_evidence_id[:12]}:colab",
+        content={"action": action.model_dump(mode="json"), "pattern": "colab_cell",
+                 "classification_reason": "notebook run on a Colab-only cell"},
+        confidence="derived", authority="rule", links=(smoke_evidence_id,),
+    )  # fmt: skip
 
 
 def fold_fix_state(evidence: Iterable[Evidence]) -> FixState:

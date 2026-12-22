@@ -188,13 +188,16 @@ def _data_deps(store: Any, tmp_path: Path, api: _Api) -> dict[str, Any]:
 
     env = {"HF_TOKEN": TOKEN, "REPRODUCER_HF_CACHE": str(tmp_path / "hfcache")}
 
-    def dl(asset: HfAsset, cache: Path, env_: Any) -> Any:
-        return download_asset(asset, cache, env_, api=api, snapshot=_snapshot(cache))
+    def dl(asset: HfAsset, cache: Path, env_: Any, revision: str | None = None) -> Any:
+        return download_asset(asset, cache, env_, api=api, snapshot=_snapshot(cache),
+                              revision=revision)  # fmt: skip
 
     return {"store": store, "image_exists": lambda _t: True, "unload": lambda: None,
             "ensure_datasets": lambda sel, image, **k: {}, "runner": None,
             "data_cache_dir": lambda: tmp_path / "tv", "hf_download": dl, "env": env,
-            "hf_prepare": _prepare}  # fmt: skip
+            "hf_prepare": _prepare, "hf_parquet": lambda repo_id: None,
+            "hf_versions": lambda image: {"datasets": "2.19.2", "pyarrow": "16.1.0"},
+            "hf_prepare_image": lambda vs: "reproducer/hf-prepare:test"}  # fmt: skip
 
 
 PREPARED: list[str] = []
@@ -324,30 +327,71 @@ def test_dataset_is_prepared_once_and_its_processed_dir_mounted(tmp_path: Path) 
     assert upd["data_ok"] is True and PREPARED == ["org/tiny-ds"]
     rec = next(e for e in store.load_evidence().values() if e.kind == "hf_asset")
     assert rec.content["prepared"]["dirs"] == ["org___tiny-ds"]
-    assert rec.content["prepared"]["image"] == "img"
+    assert rec.content["prepared"]["image"] == "reproducer/hf-prepare:test"  # clean image
     containers = {m.container for m in upd["mount_plan"].mounts}
     assert f"{HF_HOME_CONTAINER}/datasets/org___tiny-ds" in containers
     data_node(state, deps)
     assert PREPARED == ["org/tiny-ds"]  # once
 
 
-def test_dataset_with_a_loading_script_is_never_prepared(tmp_path: Path) -> None:
-    from reproducer.graph.nodes.data import data_node
-
+def _script_dataset_deps(tmp_path: Path) -> tuple[Any, dict[str, Any], list[Any]]:
     store = _store_with_scan(tmp_path, "from datasets import load_dataset\nload_dataset('cos_e')\n")
     deps = _data_deps(store, tmp_path, _Api())
     real = deps["hf_download"]
+    calls: list[Any] = []
 
-    def with_script(asset: HfAsset, cache: Path, env: Any) -> Any:
+    def with_script(asset: HfAsset, cache: Path, env: Any, revision: str | None = None) -> Any:
         from dataclasses import replace
 
-        d = real(asset, cache, env)
-        return replace(d, files=(*d.files, {"path": "cos_e.py", "size": 10}))
+        calls.append(revision)
+        d = real(asset, cache, env, revision=revision)
+        if revision is None:  # main carries a loading script; the parquet branch does not
+            return replace(d, files=(*d.files, {"path": "cos_e.py", "size": 10}))
+        return d
 
     deps["hf_download"] = with_script
+    return store, deps, calls
+
+
+def test_dataset_with_a_loading_script_and_no_parquet_conversion_is_refused(
+    tmp_path: Path,
+) -> None:
+    from reproducer.graph.nodes.data import data_node
+
+    store, deps, _ = _script_dataset_deps(tmp_path)
     PREPARED.clear()
     upd = data_node({"out_dir": str(store.root), "image_tag": "img",
                      "spec": SimpleNamespace(datasets=())}, deps)  # fmt: skip
     assert upd["setup_status"] == "data_failed" and "loading script" in upd["stop_detail"]
     assert PREPARED == []
     assert not any(e.kind == "hf_asset" for e in store.load_evidence().values())
+
+
+def test_loading_script_dataset_uses_the_pinned_parquet_conversion(tmp_path: Path) -> None:
+    from reproducer.graph.nodes.data import data_node
+
+    store, deps, calls = _script_dataset_deps(tmp_path)
+    deps["hf_parquet"] = lambda repo_id: "c" * 40
+    PREPARED.clear()
+    upd = data_node({"out_dir": str(store.root), "image_tag": "img",
+                     "spec": SimpleNamespace(datasets=())}, deps)  # fmt: skip
+    assert upd["data_ok"] is True and PREPARED == ["cos_e"]
+    assert calls == [None, "c" * 40]
+    rec = next(e for e in store.load_evidence().values() if e.kind == "hf_asset")
+    assert rec.content["requested_revision"] == "refs/convert/parquet"
+    assert rec.content["prepared"]["image"] == "reproducer/hf-prepare:test"  # not the repo's
+
+
+def test_old_datasets_cannot_load_offline_and_stops_with_the_reason(tmp_path: Path) -> None:
+    from reproducer.graph.nodes.data import data_node
+
+    store = _store_with_scan(tmp_path, "from datasets import load_dataset\nload_dataset('org/d')\n")
+    deps = _data_deps(store, tmp_path, _Api())
+    deps["hf_versions"] = lambda image: {"datasets": "2.13.1"}
+    built: list[Any] = []
+    deps["hf_prepare_image"] = lambda vs: built.append(vs) or "x"
+    upd = data_node({"out_dir": str(store.root), "image_tag": "img",
+                     "spec": SimpleNamespace(datasets=())}, deps)  # fmt: skip
+    assert upd["setup_status"] == "data_failed"
+    assert "datasets 2.13.1" in upd["stop_detail"] and ">= 2.16" in upd["stop_detail"]
+    assert built == []  # no prepare image for a version that cannot work

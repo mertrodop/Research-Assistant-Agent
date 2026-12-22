@@ -59,8 +59,19 @@ from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.import_scan import local_import_modules
 from reproducer.domain.ledger import make_smoke_evidence
 from reproducer.domain.metric_resolve import feeding_line_texts
+from reproducer.domain.notebook import (
+    METRIC_FILE_SUFFIXES,
+    cell_of_line,
+    changed_cells,
+    fresh_files,
+    load_notebook,
+    metric_text,
+    sha256_bytes,
+    shim_notebook,
+)
 from reproducer.domain.patching import diff_sha256, error_signature
 from reproducer.domain.smoke_plan import (
+    NB_INPUT_DIR,
     PASSING_SIGNALS,
     TIME_BOX_S,
     BudgetArg,
@@ -71,10 +82,12 @@ from reproducer.domain.smoke_plan import (
     decide_signal,
     estimate_timing,
     metric_prefixes,
+    plan_notebook_smoke,
     plan_smoke,
     progress_seen,
 )
 from reproducer.domain.traceback_parse import ParsedTraceback, parse_last_traceback
+from reproducer.domain.unknowns import UnknownOpened, unknown_id_for
 from reproducer.graph.nodes.critic import (
     MAX_CRITIC_ATTEMPTS,
     AppliedPatch,
@@ -116,6 +129,7 @@ from reproducer.rules.known_fixes import (
     FixAction,
     FixState,
     apply_fix,
+    colab_shim_evidence,
     count_attempts,
     fix_for,
     fold_fix_state,
@@ -177,6 +191,18 @@ class SmokeInputs:
     probe_cmd: tuple[str, ...] = GPU_PROBE_CMD
     mem: str = "12g"
     tty: bool = False  # known fix no_tty: containers get a pseudo-TTY
+    notebook: NotebookExec | None = None  # the entrypoint is a notebook (papermill)
+
+
+@dataclass(frozen=True)
+class NotebookExec:
+    """A notebook entrypoint's run inputs (domain/notebook.py): its repo path, the cells of
+    the frozen eval slice (never shimmed) and the sha256 of every metric-like file the repo
+    ships (never read as our metrics)."""
+
+    path: str
+    frozen_cells: frozenset[int] = frozenset()
+    shipped: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -197,6 +223,9 @@ class SmokeResult:
     stage_logs: dict[str, Path]
     patches_applied: tuple[str, ...] = ()  # patch ids (sha256 of each diff), in order
     time_box_s: float | None = None  # the run's limit when plan.mode == "time_boxed"
+    # a notebook run: {path, colab_applied [{cell, line, text, pattern}], colab_skipped,
+    # unknown_params, executed, metric_files, metric_text_ref, notebook_sha256}
+    notebook: Mapping[str, Any] | None = None
 
     def details(
         self, *, attempt: int, log_ref: str, image: str, input_digest: str | None = None
@@ -224,6 +253,7 @@ class SmokeResult:
             "attempt": attempt,
             "image": image,
             "patches_applied": list(self.patches_applied),
+            **({"notebook": dict(self.notebook)} if self.notebook is not None else {}),
         }
 
 
@@ -235,14 +265,22 @@ def _read(path: Path) -> str:
 
 
 def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResult:
-    plan = plan_smoke(inp.example, inp.arguments, inp.fix_overrides)  # ValueError: nothing ran
+    missing: tuple[str, ...] = ()
+    if inp.notebook is not None:
+        plan, missing = plan_notebook_smoke(inp.notebook.path, inp.arguments, inp.fix_overrides)
+    else:
+        plan = plan_smoke(inp.example, inp.arguments, inp.fix_overrides)  # ValueError: nothing ran
     run_dir = new_run_dir(inp.run_root, "smoke")
     out_dir = run_dir / "out"
     logs: dict[str, Path] = {}
     no_timing = Timing(sec_per_epoch=None, method="none", confidence="none")
     patch_ids = tuple(diff_sha256(d) for d in inp.patches)
 
-    def container(stage: str, cmd: Sequence[str], workdir: Path, timeout: float, **kw: Any):  # type: ignore[no-untyped-def]
+    nb_info: dict[str, Any] | None = None
+    collected: list[tuple[str, str]] = []
+
+    def container(stage: str, cmd: Sequence[str], workdir: Path, timeout: float,
+                  before_cleanup: Callable[[Path], None] | None = None, **kw: Any):  # type: ignore[no-untyped-def]  # fmt: skip
         logs[stage] = run_dir / f"{stage}.log"
         try:
             return runner(
@@ -259,6 +297,8 @@ def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResul
                 **kw,
             )
         finally:
+            if before_cleanup is not None:
+                before_cleanup(workdir)
             shutil.rmtree(workdir, ignore_errors=True)
 
     def early(
@@ -268,7 +308,7 @@ def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResul
             passed=False, signal=signal, stage=stage, plan=plan, duration_s=0.0,
             timing=no_timing, progress_seen=False, traceback=tb, exit_code=res.exit_code,
             timed_out=res.timed_out, oom_killed=res.oom_killed, log_path=logs[stage],
-            run_dir=run_dir, stage_logs=dict(logs), patches_applied=patch_ids,
+            run_dir=run_dir, stage_logs=dict(logs), patches_applied=patch_ids, notebook=nb_info,
         )  # fmt: skip
 
     # 1. infra probe: empty workdir, our code only
@@ -305,13 +345,29 @@ def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResul
     time_box = min(TIME_BOX_S, inp.timeout_s) if plan.mode == "time_boxed" else None
     work = prepare_workdir(inp.clone_dir, inp.patches, run_dir / "run-work", inp.prep_dirs,
                            inp.frozen, inp.approved_eval)  # fmt: skip
+    collect = None
+    if inp.notebook is not None:
+        nb_info = write_notebook_copy(inp.notebook, work)
+        nb_info["unknown_params"] = list(missing)
+        started_wall = time.time() - 1.0  # mtime resolution margin
+
+        def collect(w: Path) -> None:
+            collected.extend(fresh_files(w, started_wall, inp.notebook.shipped))  # type: ignore[union-attr]
+
     start = time.monotonic()
     res = container(
         "run", plan.argv, work, time_box if time_box is not None else inp.timeout_s,
-        data_mounts=inp.data_mounts,
+        before_cleanup=collect, data_mounts=inp.data_mounts,
     )  # fmt: skip
     duration = res.duration_s or (time.monotonic() - start)
     text = _read(logs["run"])
+    if nb_info is not None:  # metrics: the executed notebook's outputs + fresh files only
+        executed = load_notebook(_read(out_dir / "executed.ipynb"))
+        nb_text = metric_text(executed, collected)
+        (run_dir / "notebook_metrics.txt").write_text(nb_text)
+        nb_info.update(executed=executed is not None,
+                       metric_files=[rel for rel, _ in collected])  # fmt: skip
+        text = f"{text}\n{nb_text}"
     tb = parse_last_traceback(text, None if res.timed_out else res.exit_code)
     progress = progress_seen(text, inp.metric_prefixes)
     signal = decide_signal(
@@ -342,7 +398,30 @@ def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResul
         stage_logs=dict(logs),
         patches_applied=patch_ids,
         time_box_s=time_box,
+        notebook=nb_info,
     )
+
+
+def write_notebook_copy(nb: NotebookExec, work: Path) -> dict[str, Any]:
+    """Write the run copy of a notebook entrypoint (Colab lines shimmed, nothing else) under
+    <work>/.reproducer/ and return what was done. The clone and the notebook in the per-run
+    copy are left as they are; any other changed cell is an error."""
+    src = work / nb.path
+    raw = src.read_bytes()
+    parsed = load_notebook(raw.decode("utf-8", errors="replace"))
+    if parsed is None:
+        raise ValueError(f"{nb.path} is not a notebook")
+    copy, applied, skipped = shim_notebook(parsed, nb.frozen_cells)
+    if set(changed_cells(parsed, copy)) - {c.cell for c in applied}:
+        raise ValueError("notebook copy changed a cell outside the Colab shim")
+    dest = work / NB_INPUT_DIR / nb.path.rsplit("/", 1)[-1]
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(copy))
+    return {
+        "path": nb.path, "notebook_sha256": sha256_bytes(raw),
+        "colab_applied": [c.model_dump(mode="json") for c in applied],
+        "colab_skipped": [c.model_dump(mode="json") for c in skipped],
+    }  # fmt: skip
 
 
 # --- auto-fix loop ---------------------------------------------------------------------------
@@ -695,7 +774,7 @@ def smoke_entrypoint(
         for ev in evidence.values()
         if ev.kind == "entrypoints" and ev.source == source
         for ep in ev.content.get("entrypoints", [])
-        if ep.get("example")
+        if ep.get("example") or str(ep.get("path", "")).endswith(".ipynb")  # papermill
     ]
     if path is not None:
         eps = [(ev, ep) for ev, ep in eps if ep["path"] == path]
@@ -707,6 +786,8 @@ def smoke_entrypoint(
             + "; run `configure` first"
         )
     ev, ep = eps[0]
+    if not ep.get("example"):  # a notebook: the command is ours (papermill), not the repo's
+        return ev, str(ep["path"]), f"papermill {ep['path']}"
     return ev, str(ep["path"]), str(ep["example"]["quote"])
 
 
@@ -766,6 +847,8 @@ class SmokeSetup:
     manifest: FrozenManifest | None = None  # frozen eval files / regions (after subtask C)
     signature0: str | None = None  # the newest stored smoke_result's failure signature
     reverted0: bool = False  # that smoke_result reverted an ineffective critic patch
+    # (code line, text) of the entrypoint's metric lines (a notebook's: code-view lines)
+    metric_line_nos: tuple[tuple[int, str], ...] = ()
 
     @property
     def base_mounts(self) -> list[tuple[str, str]]:
@@ -820,9 +903,11 @@ def prepare_smoke(out: Path, store: RunStore, entrypoint: str | None = None) -> 
         source=source, entry_evidence=ep_ev, path=path, example=example, repo_dir=repo_dir,
         repo_paths=repo_paths, text=text, arguments=arguments, mount_plan=mount_plan,
         fix_state0=fold_fix_state(stored),
-        known_fixes0=len({e.evidence_id for e in stored if e.kind == "known_fix"}),
+        known_fixes0=len({e.evidence_id for e in stored if e.kind == "known_fix"
+                          and (e.content.get("action") or {}).get("kind") != "colab_shim"}),
         critic_state0=fold_critic_state(stored),
-        metric_lines=metric_lines, metric_texts=metric_texts, ctx=ctx,
+        metric_lines=metric_lines, metric_line_nos=tuple(entry_metric), metric_texts=metric_texts,
+        ctx=ctx,
         cache=str(data_cache_dir().resolve()), feeding_texts=feeding_texts,
         manifest=found[1] if found is not None else None,
         signature0=last_smoke.content.get("signature") if last_smoke else None,
@@ -876,9 +961,29 @@ def make_build(
             tty=state.tty,
             frozen=setup.manifest.frozen_paths() if setup.manifest else frozenset(),
             approved_eval=frozenset(approved_eval_diffs(store.load_evidence(), setup.source)),
+            notebook=notebook_exec(setup) if setup.path.endswith(".ipynb") else None,
         )
 
     return build
+
+
+def notebook_exec(setup: SmokeSetup) -> NotebookExec:
+    """The notebook's frozen cells (the cells holding its metric lines or its eval region in
+    the frozen manifest, by code-view line) and the repo's metric-like files with sha256."""
+    lines = {int(n) for n, _ in setup.metric_line_nos}
+    region = setup.manifest.region(setup.path) if setup.manifest is not None else None
+    for a, b in region.ranges if region is not None else ():
+        lines |= set(range(a, b + 1))
+    cells = {c for n in lines if (c := cell_of_line(setup.text, n)) is not None}
+    shipped: dict[str, str] = {}
+    for rel in sorted(setup.repo_paths):
+        if rel.lower().endswith(METRIC_FILE_SUFFIXES):
+            try:
+                data = (setup.repo_dir / rel).read_bytes()
+            except OSError:
+                continue
+            shipped[rel] = sha256_bytes(data)
+    return NotebookExec(path=setup.path, frozen_cells=frozenset(cells), shipped=shipped)
 
 
 # --- persistence of one iteration ------------------------------------------------------------
@@ -925,6 +1030,18 @@ def record_iteration(
         links=(setup.entry_evidence.evidence_id,),
     )
     store.append_evidence(smoke_ev)
+    nb = res.notebook
+    if nb is not None and nb.get("colab_applied"):
+        shim = colab_shim_evidence(nb, source=source, smoke_evidence_id=smoke_ev.evidence_id)
+        store.append_evidence(shim)
+    if nb is not None and nb.get("unknown_params"):  # a value no parameters cell can take
+        opened = {e.unknown_id for e in store.load_events() if isinstance(e, UnknownOpened)}
+        for name in nb["unknown_params"]:
+            uid = unknown_id_for(f"notebook_param_{name}")
+            if uid not in opened:
+                ev_id = smoke_ev.evidence_id
+                store.append_event(UnknownOpened(unknown_id=uid, name=f"notebook_param_{name}",
+                                                 claim_ids=(), evidence_id=ev_id))  # fmt: skip
     fix_ev = rv_ev = cp_ev = None
     if it.action is not None and c is not None:
         fix_ev = known_fix_evidence(

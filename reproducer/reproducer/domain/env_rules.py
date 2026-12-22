@@ -326,6 +326,27 @@ class EnvPlan(_Frozen):
     pip_packages: tuple[str, ...] = ()
     deviations: tuple[Deviation, ...] = ()
     assumptions: tuple[EnvAssumption, ...] = ()
+    # an entrypoint is a notebook: our pinned papermill + ipykernel go into the image (a step
+    # of our own, after the repo's packages, constrained to their pins). Left out of the
+    # env_plan evidence when False, so other plans keep their ids.
+    notebook_runner: bool = False
+
+
+# Pinned by us (never from the repo): papermill executes a notebook headless; ipykernel is
+# the python3 kernel. By the image's python (older pythons get older releases).
+NOTEBOOK_RUNNER = {
+    (3, 8): ("papermill==2.6.0", "ipykernel==6.29.5", "nbformat==5.10.4", "nbclient==0.10.0"),
+    (3, 7): ("papermill==2.4.0", "ipykernel==6.16.2", "nbformat==5.7.3", "nbclient==0.7.4"),
+    (3, 6): ("papermill==2.3.4", "ipykernel==5.5.6", "nbformat==5.1.3", "nbclient==0.5.9"),
+}
+
+
+def notebook_runner_packages(python: str) -> tuple[str, ...]:
+    py = tuple(int(x) for x in python.split(".")[:2])
+    for floor in sorted(NOTEBOOK_RUNNER, reverse=True):
+        if py >= floor:
+            return NOTEBOOK_RUNNER[floor]
+    raise ValueError(f"no pinned notebook runner for python {python}")
 
 
 # Provided by the base image, never pip-installed. "cuda" stands for the toolkit.
@@ -670,6 +691,13 @@ def render_dockerfile(plan: EnvPlan) -> str:
         lines.append(f"RUN printf {shlex.quote(pins)} > /tmp/constraints.txt \\")
         lines += [f"    && {step} \\" for step in steps]
         lines.append("    && rm /tmp/constraints.txt")
+    if plan.notebook_runner:  # ours, pinned; the repo's own pins constrain the resolver
+        exact = [p for p in plan.pip_packages if "==" in p]
+        pins = "".join(f"{p}\\n" for p in (f"torch=={plan.torch}", *exact))
+        runner = " ".join(shlex.quote(p) for p in notebook_runner_packages(plan.python))
+        lines.append(f"RUN printf {shlex.quote(pins)} > /tmp/nb-constraints.txt \\")
+        lines.append(f"    && python -m pip install -c /tmp/nb-constraints.txt {runner} \\")
+        lines.append("    && rm /tmp/nb-constraints.txt")
     lines += [
         f"RUN python -c {shlex.quote(check)}",
         f"RUN useradd --create-home --uid {CONTAINER_UID} {CONTAINER_USER}",
@@ -689,6 +717,8 @@ def env_plan_to_evidence(
     confidence "derived"), linked to the EnvSpec subtask evidence it was planned from. It never
     resolves an Unknown; its values enter the unknown log only as Assumptions."""
     content: dict[str, Any] = {"plan": plan.model_dump(mode="json")}
+    if not plan.notebook_runner:
+        content["plan"].pop("notebook_runner", None)
     if gpu is not None:
         content["gpu"] = gpu.model_dump(mode="json")
     return make_evidence(

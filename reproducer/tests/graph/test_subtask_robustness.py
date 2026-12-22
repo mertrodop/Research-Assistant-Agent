@@ -317,3 +317,28 @@ def test_call_record_line_unchanged_without_gate_error(tmp_path: Path) -> None:
     assert set(json.loads(line)) == {
         "node", "backend", "model", "input_tokens", "output_tokens", "latency_s", "prompt_sha256",
     }  # fmt: skip
+
+
+def test_zero_candidates_make_no_llm_call_and_leave_claims_open(tmp_path: Path) -> None:
+    from reproducer.domain.contracts import ResultClaim
+    from reproducer.domain.ledger import unplanned_ledger
+
+    modules = {"utils.py": "def f(x):\n    return x\n", "model.py": "class M:\n    pass\n"}
+    out = _repo(tmp_path, {**BASE, "README.md": "# demo\n", **modules})
+    final = _run(out, ANSWERS)
+    b = _outcome(final, "B")
+    assert not b.ok and b.attempts == 0 and b.tokens == 0
+    assert b.errors[0].startswith("no_entrypoint: 0 entrypoint candidates")
+    store = RunStore(out)
+    nodes = [r.node for r in store.load_call_records()]
+    assert "subtask_b" not in nodes  # 0 candidates -> 0 LLM calls for B
+    ev = store.load_evidence()
+    (ne,) = [e for e in ev.values() if e.kind == "no_entrypoint"]
+    inv = next(e for e in ev.values() if e.locator == "inventory")
+    assert ne.links == (inv.evidence_id,) and ne.authority == "rule"
+    claim = ResultClaim(claim_id="c", metric="acc", value=1.0, dataset="d", split="test",
+                        setting="s", location="Table 1", quote="q")  # fmt: skip
+    led = unplanned_ledger([claim], list(ev.values()), {})
+    assert led["c"].status == "open"
+    assert led["c"].status_reason.startswith("not_planned: no_entrypoint")
+    assert inv.evidence_id in led["c"].evidence_ids

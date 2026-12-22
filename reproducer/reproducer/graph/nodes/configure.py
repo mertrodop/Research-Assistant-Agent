@@ -169,7 +169,7 @@ def hf_scan(repo_dir: Path, inv: RepoInventory, source: str) -> tuple[Evidence, 
     texts: dict[str, str] = {}
     for path in (*inv.python_files, *inv.notebooks):
         try:
-            text, truncated = read_text(repo_dir, path, max_bytes=HF_SCAN_MAX_BYTES)
+            text, truncated = read_text(repo_dir, path, max_bytes=HF_SCAN_MAX_BYTES, raw=True)
         except (ValueError, OSError):
             continue
         if not truncated:

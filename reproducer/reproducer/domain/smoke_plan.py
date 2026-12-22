@@ -339,3 +339,55 @@ def decide_signal(
     if exit_code is None:
         return "infra"
     return "traceback"
+
+
+# --- notebooks (papermill) -------------------------------------------------------------------
+
+NB_INPUT_DIR = ".reproducer"  # in the per-run copy: the (Colab-shimmed) notebook copy
+
+
+def notebook_paths(path: str) -> tuple[str, str, str]:
+    """(container input path of the run copy, container output path, container cwd) of a
+    notebook entrypoint: the copy under /work/.reproducer/, the executed notebook in /out,
+    the notebook's own folder as cwd (relative paths resolve as in Jupyter)."""
+    name = path.rsplit("/", 1)[-1]
+    folder = path.rsplit("/", 1)[0] if "/" in path else ""
+    return (f"/work/{NB_INPUT_DIR}/{name}", "/out/executed.ipynb",
+            f"/work/{folder}".rstrip("/") or "/work")  # fmt: skip
+
+
+def plan_notebook_smoke(
+    path: str, arguments: Iterable[BudgetArg], fixes: Sequence[Override] = ()
+) -> tuple[SmokePlan, tuple[str, ...]]:
+    """(papermill smoke plan, names a fix wants to set that the notebook's parameters cell does
+    not declare). Values go only through `-p name value` for declared parameters (arguments
+    are the parameters cell's literals); a budget parameter (epochs / steps) gets the smoke
+    budget; a missing name is returned (an Unknown), never injected into a cell."""
+    from reproducer.domain.notebook import NotebookParam, papermill_args, papermill_argv
+
+    args = list(arguments)
+    params = [NotebookParam(name=str(a.dest), default=None, type=a.type) for a in args if a.dest]
+    wanted: dict[str, str] = {}
+    overrides: list[Override] = []
+    modes: set[BudgetMode] = set()
+    for a in args:  # a parameter is an option for the budget rules (named like --epochs)
+        budget = _budget_value(a.model_copy(update={"option_strings": (f"--{a.dest}",)}))
+        if budget is not None and a.dest:
+            wanted[a.dest] = budget[0]
+            modes.add(budget[1])
+            prev = None if a.default is None else str(a.default)
+            overrides.append(Override(dest=a.dest, option=f"-p {a.dest}", value=budget[0],
+                                      previous=prev))  # fmt: skip
+    for f in fixes:
+        wanted[f.dest] = f.value
+        overrides.append(f.model_copy(update={"option": f"-p {f.dest}"}))
+    param_args, missing = papermill_args(params, wanted)
+    overrides = [o for o in overrides if o.dest not in missing]
+    inp, outp, cwd = notebook_paths(path)
+    argv = papermill_argv(inp, outp, cwd, param_args)
+    mode: BudgetMode = "time_boxed"
+    if modes:
+        mode = "epoch_override" if "epoch_override" in modes else "step_override"
+    plan = SmokePlan(argv=tuple(argv), command=shlex.join(argv), overrides=tuple(overrides),
+                     mode=mode)  # fmt: skip
+    return plan, tuple(missing)

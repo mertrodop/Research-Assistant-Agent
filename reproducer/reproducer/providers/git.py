@@ -230,11 +230,28 @@ def list_files(repo_dir: Path) -> tuple[FileInfo, ...]:
     return tuple(sorted(out, key=lambda f: f.path))
 
 
-def read_text(repo_dir: Path, rel_path: str, max_bytes: int = 50_000) -> tuple[str, bool]:
+NOTEBOOK_MAX_BYTES = 64_000_000  # a notebook is read whole (outputs inflate it) for its view
+
+
+def read_text(
+    repo_dir: Path, rel_path: str, max_bytes: int = 50_000, *, raw: bool = False
+) -> tuple[str, bool]:
     """Read up to max_bytes of a repo file as UTF-8 (errors replaced). Returns (text, truncated).
+    A .ipynb is read whole and returned as its code view (domain/notebook.code_view: the code
+    cells as Python, what every scanner and citation sees), cut at max_bytes; raw=True gives
+    the file's own text instead (a notebook that is not valid JSON is returned raw too).
 
     Raises UnsafePathError if the path (after resolving symlinks) leaves repo_dir.
     """
+    if rel_path.endswith(".ipynb") and not raw:
+        text, truncated = read_text(repo_dir, rel_path, NOTEBOOK_MAX_BYTES, raw=True)
+        from reproducer.domain.notebook import code_view
+
+        view = None if truncated else code_view(text)
+        if view is not None:
+            data = view.encode("utf-8")
+            return data[:max_bytes].decode("utf-8", errors="ignore"), len(data) > max_bytes
+        return text[:max_bytes], truncated or len(text) > max_bytes
     root = Path(repo_dir).resolve(strict=True)
     rel = Path(rel_path)
     if rel.is_absolute():

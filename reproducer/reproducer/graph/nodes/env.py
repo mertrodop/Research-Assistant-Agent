@@ -106,7 +106,7 @@ def plan_env(
     )
     repo_dir = out / "repo"
     files = {
-        f.path: (read_text(repo_dir, f.path)[0] if f.path.endswith(".py") else "")
+        f.path: (read_text(repo_dir, f.path)[0] if f.path.endswith((".py", ".ipynb")) else "")
         for f in list_files(repo_dir)
         if not f.is_symlink
     }
@@ -130,6 +130,8 @@ def plan_env(
         scan = scan.model_copy(update={"packages": (*scan.packages, *extra)})
     gpu = gpu_query()
     plan = plan_environment(env, gpu, cpu_only=cpu_only, imports=scan.packages)
+    if any(p.endswith(".ipynb") for p in entry_paths):  # papermill + ipykernel, ours
+        plan = plan.model_copy(update={"notebook_runner": True})
     # a repeat store builds under its group's name: the repeats reuse the same image
     return PlannedEnv(plan, gpu, spec_ev, scan, image_tag(plan, repeat_group(out).lower()))
 

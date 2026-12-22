@@ -37,6 +37,7 @@ from reproducer.domain.evidence import (
 from reproducer.domain.grounding import CITATION_MAX_QUOTE_CHARS, Citation, normalize_repo_path
 from reproducer.domain.inventory import RepoInventory
 from reproducer.domain.metric_resolve import helper_writer_calls
+from reproducer.domain.notebook import parameters as notebook_parameters
 from reproducer.domain.pyparse import parse_python
 from reproducer.domain.unknowns import UnknownOpened, unknown_id_for
 from reproducer.graph.eviction import call_with_eviction
@@ -584,6 +585,11 @@ class EntrypointCandidate(_Frozen):
     uses_click: bool
     arg_names: tuple[str, ...]  # literal option/argument names, in source order
     arguments: tuple[ArgSpec, ...] = ()  # argparse spec per add_argument (additive)
+    # a notebook (run with papermill): arg_names / arguments are the `name = <literal>`
+    # assignments of its cell tagged "parameters" (papermill -p); both fields are left out
+    # of the evidence of a script candidate, so script ids never change
+    notebook: bool = False
+    parameters_cell: int | None = None
 
 
 class EntrypointScan(_Frozen):
@@ -711,6 +717,27 @@ def _scan_module(path: str, tree: ast.Module) -> EntrypointCandidate | None:
         arg_names=tuple(names),
         arguments=tuple(a for *_, a in sorted(arguments, key=lambda t: (t[0], t[1]))),
     )
+
+
+def notebook_candidate(path: str, view: str) -> EntrypointCandidate:
+    """A notebook is always a candidate (its code view, domain/notebook.py): arguments are
+    the literals of its "parameters" cell, the only values papermill can pass."""
+    cell, params = notebook_parameters(view)
+    return EntrypointCandidate(
+        path=path, has_main_guard=False, uses_argparse=False, uses_click=False,
+        arg_names=tuple(p.name for p in params),
+        arguments=tuple(ArgSpec(option_strings=(p.name,), dest=p.name, type=p.type,
+                                default=p.default) for p in params),
+        notebook=True, parameters_cell=cell,
+    )  # fmt: skip
+
+
+def candidate_json(c: EntrypointCandidate) -> dict[str, Any]:
+    d = c.model_dump(mode="json")
+    if not c.notebook:
+        d.pop("notebook", None)
+        d.pop("parameters_cell", None)
+    return d
 
 
 def candidate_entrypoints(texts: Mapping[str, str]) -> EntrypointScan:
@@ -972,7 +999,10 @@ def extract_repo_facts(
     py = {p: texts[p][0] for p in inv.python_files if p in texts}
     scan = candidate_entrypoints(py)
     for c in scan.candidates:
-        emit(c.path, "entrypoint", c, legacy=c.path in scan.legacy_syntax)
+        emit(c.path, "entrypoint", candidate_json(c), legacy=c.path in scan.legacy_syntax)
+    for path in inv.notebooks:  # code views (read_text): every notebook is a candidate
+        if path in texts and not is_skipped_path(path) and texts[path][0].startswith("# %%"):
+            emit(path, "entrypoint", candidate_json(notebook_candidate(path, texts[path][0])))
     for path, err in sorted(scan.unparsable.items()):
         emit(path, "entrypoint", {"error": err})
     return tuple(out)
@@ -1016,6 +1046,8 @@ def collect_texts(
         key=_py_priority,
     )
     wanted += [(p, MAX_CONFIG_BYTES) for p in py[: max(0, max_files)]]
+    # notebooks: their code view (read_text), each a candidate entrypoint
+    wanted += [(p, MAX_CONFIG_BYTES) for p in sorted(inventory.notebooks)[: max(0, max_files)]]
     out: dict[str, tuple[str, bool]] = {}
     for path, limit in wanted:
         if path in out or is_skipped_path(path):
@@ -1553,10 +1585,14 @@ def subtask_sections(
         )
 
     cand_lines = [
+        (f"- {c.path}: notebook (run headless with papermill; "
+         + (f"parameters cell {c.parameters_cell}: {list(c.arg_names)})" if c.parameters_cell
+            is not None else "no parameters cell: no values can be passed)"))
+        if c.notebook else
         f"- {c.path}: args {list(c.arg_names)}" + ("" if c.has_main_guard else " (no main guard)")
         for c in scan.candidates
-    ] or ["(none found)"]
-    listed = [*inv.python_files, *inv.config_files][:_MAX_LISTED_FILES]
+    ] or ["(none found)"]  # fmt: skip
+    listed = [*inv.python_files, *inv.notebooks, *inv.config_files][:_MAX_LISTED_FILES]
     other_facts = [_fact_line(ev) for ev in facts if ev.content.get("parser") != "entrypoint"]
     fact_text = "\n".join(
         [
@@ -1786,6 +1822,24 @@ def run_subtask(
 # --------------------------------------------------------------------------- graph nodes
 
 
+def no_entrypoint_evidence(
+    evidence: Mapping[str, Evidence], scan: EntrypointScan, source: str
+) -> Evidence:
+    """The no_entrypoint record (rule, derived) of a repo with 0 code-found candidates (no
+    main guard / argparse / click script, no notebook), linked to the inventory."""
+    inv_ids = [ev.evidence_id for ev in evidence.values()
+               if ev.kind == "repo_file" and ev.locator == "inventory"]  # fmt: skip
+    inv = _inventory(evidence)
+    reason = (f"no_entrypoint: 0 entrypoint candidates found by code among "
+              f"{len(inv.python_files)} .py file(s) and {len(inv.notebooks)} notebook(s) "
+              f"(no main guard, argparse, click or notebook); no LLM call")  # fmt: skip
+    return make_evidence(kind="no_entrypoint", source=source, locator="subtask:B",
+                         content={"candidates": 0, "python_files": list(inv.python_files),
+                                  "notebooks": list(inv.notebooks),
+                                  "unparsable": dict(scan.unparsable), "reason": reason},
+                         confidence="derived", authority="rule", links=tuple(inv_ids))  # fmt: skip
+
+
 def _subtask_node(
     kind: SubtaskKind, state: Mapping[str, Any], deps: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -1807,6 +1861,11 @@ def _subtask_node(
             kind=kind, ok=False, attempts=0, tokens=0, latency_s=0.0, errors=(reason,)
         )
         return {"evidence": [], "events": [], "outcomes": [summary]}
+    if kind == "B" and not scan.candidates:  # nothing an LLM could pick: no call at all
+        ev = no_entrypoint_evidence(evidence, scan, state["source"])
+        summary = SubtaskSummary(kind=kind, ok=False, attempts=0, tokens=0, latency_s=0.0,
+                                 errors=(str(ev.content["reason"]),))  # fmt: skip
+        return {"evidence": [ev], "events": [], "outcomes": [summary]}
     max_chars = state.get("max_chars", 12_000)
     context, sections = subtask_sections(evidence, facts, scan)
     packed = pack_context(sections[kind], max_chars)

@@ -594,6 +594,18 @@ def plan_failure_reason(why: str) -> str:
     return why if why.startswith(f"{NOT_PLANNED}: ") else f"{PLAN_FAILED}: {why}"
 
 
+def no_entrypoint_record(records: Sequence[Evidence]) -> Evidence | None:
+    """The newest no_entrypoint record when it is newer than the newest subtask B output of
+    the same source (a later configure that found candidates supersedes it)."""
+    last = None
+    for ev in records:
+        if ev.kind == "no_entrypoint":
+            last = ev
+        elif last is not None and ev.kind == "entrypoints" and ev.source == last.source:
+            last = None
+    return last
+
+
 def not_planned_reason(records: Sequence[Evidence]) -> str:
     """Why the claims of a store that never planned (no tolerance evidence) have no plan:
     "not_planned: <stop>" from the newest stage outcome (file order): a data stage failure ->
@@ -602,6 +614,8 @@ def not_planned_reason(records: Sequence[Evidence]) -> str:
     critic-patch request -> awaiting_approval; a passed smoke -> plan not run."""
     last = next((ev for ev in reversed(records) if ev.kind in STAGE_KINDS), None)
     if last is None:
+        if (ne := no_entrypoint_record(records)) is not None:
+            return f"{NOT_PLANNED}: {str(ne.content.get('reason', 'no_entrypoint'))[:200]}"
         return f"{NOT_PLANNED}: no smoke run"
     if last.kind == "data_stage_failed":
         c = last.content
@@ -633,6 +647,7 @@ def unplanned_ledger(
     (blocked_reason), or on a stored triage finding (D59: "triage: <primary> (also: ...)")."""
     why = not_planned_reason(records)
     stop = stage_stop(records)
+    no_entry = no_entrypoint_record(records) if why.startswith(f"{NOT_PLANNED}: no_entry") else None
     out: dict[str, LedgerEntry] = {}
     for c in claims:
         blocked = None if stop is None else blocked_reason(stop, claims, c)
@@ -644,6 +659,8 @@ def unplanned_ledger(
                               and (not st.claim_ids or c.claim_id in st.claim_ids)))  # fmt: skip
         ids = tuple(ev.evidence_id for ev in records if ev.kind == "paper_claim"
                     and ev.content.get("claim_id") == c.claim_id) + triage_ids  # fmt: skip
+        if blocked is None and no_entry is not None:  # open(no_entrypoint): the inventory
+            ids += (no_entry.evidence_id, *no_entry.links)
         out[c.claim_id] = LedgerEntry(claim_id=c.claim_id, status=status, attempts=0,
                                       open_unknowns=opened, evidence_ids=ids,
                                       status_reason=blocked or why)  # fmt: skip

@@ -89,6 +89,10 @@ def download_asset(
         info = api.repo_info(asset.repo_id, repo_type=repo_type, revision=revision, token=token)
         sha = str(info.sha)
         ignore = list(MODEL_IGNORE) if asset.kind == "model" else None
+        names = [str(getattr(f, "rfilename", "")) for f in (getattr(info, "siblings", None) or [])]
+        if ignore is not None and "pytorch_model.bin" in names and any(
+                n.endswith(".safetensors") for n in names):  # fmt: skip
+            ignore.append("*.safetensors")  # the same weights twice: .bin loads everywhere
         path = snapshot(asset.repo_id, repo_type=repo_type, revision=sha,
                         cache_dir=str(Path(cache) / HUB_DIR), token=token,
                         ignore_patterns=ignore)  # fmt: skip
@@ -116,10 +120,92 @@ def write_ref(snapshot: Path, name: str, sha: str) -> None:
 
 # --- datasets: the processed (Arrow) cache -------------------------------------------------
 # `datasets` loads offline only from its processed cache (HF_HOME/datasets/<ns>___<name>), not
-# from the raw hub snapshot. Our fixed script builds it once in the repo's image (its
-# datasets version) - the trusted pattern of providers/datasets.py: bridge network (the Hub's
-# metadata), cache rw, no token, no repo code, -I. A snapshot that carries a loading script
-# (*.py at its root) is never prepared: that would run third-party code with network.
+# from the raw hub snapshot. Our fixed script builds it once in a CLEAN prepare image: the
+# python base + the repo's `datasets` version (and the pyarrow / huggingface_hub / fsspec
+# versions installed next to it in the repo image, so the Arrow files read back there), built
+# with `docker build -` (no build context: no repo file can reach it). Bridge network (the
+# Hub's metadata), cache rw, no token, -I. A snapshot that carries a loading script (*.py at
+# its root) is never run: the Hub's parquet conversion (refs/convert/parquet) is used instead,
+# pinned to its sha, or the dataset is refused when there is none.
+PREPARE_BASE = "python:3.10-slim"
+PARQUET_REF = "refs/convert/parquet"
+PREPARE_PINNED = ("datasets", "pyarrow", "huggingface-hub", "fsspec")
+VERSION_SCRIPT = r"""
+import json, sys
+from importlib import metadata
+out = {}
+for name in json.loads(sys.argv[1]):
+    try:
+        out[name] = metadata.version(name)
+    except metadata.PackageNotFoundError:
+        pass
+print("HF_VERSIONS " + json.dumps(out))
+"""
+
+
+def image_versions(image: str, packages: tuple[str, ...] = PREPARE_PINNED) -> dict[str, str]:
+    """Installed versions of `packages` in an image (our script, network none, no repo code)."""
+    import json
+    import subprocess
+
+    r = subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "python",
+                        image, "-I", "-c", VERSION_SCRIPT, json.dumps(list(packages))],
+                       capture_output=True, text=True, timeout=120)  # fmt: skip
+    line = next((ln for ln in r.stdout.splitlines() if ln.startswith("HF_VERSIONS ")), None)
+    return {} if line is None else dict(json.loads(line[len("HF_VERSIONS ") :]))
+
+
+def prepare_dockerfile(versions: Mapping[str, str]) -> str:
+    """The prepare image: base + pinned packages, nothing else (no COPY, no context)."""
+    if "datasets" not in versions:
+        raise ValueError("no datasets version to build the prepare image with")
+    pins = " ".join(f'"{n}=={v}"' for n, v in sorted(versions.items()))
+    major = int(str(versions["datasets"]).split(".")[0])
+    extra = ' "numpy<2"' if major < 3 else ""  # datasets 2.x predates numpy 2
+    if major < 3 and "pyarrow" not in versions:  # no repo image to read it from
+        extra += ' "pyarrow<15"'  # pa.PyExtensionType, used by datasets 2.x
+    minor = int(str(versions["datasets"]).split(".")[1]) if major == 2 else 99
+    if major == 2 and minor < 15 and "fsspec" not in versions:
+        extra += ' "fsspec<=2023.6.0"'  # newer fsspec breaks cache loading in datasets < 2.15
+    return (f"FROM {PREPARE_BASE}\n"
+            f"RUN pip install --no-cache-dir {pins}{extra}\n")  # fmt: skip
+
+
+def prepare_image_tag(versions: Mapping[str, str]) -> str:
+    import hashlib
+
+    digest = hashlib.sha256(prepare_dockerfile(versions).encode()).hexdigest()[:12]
+    return f"reproducer/hf-prepare:datasets-{versions['datasets']}-{digest}"
+
+
+def ensure_prepare_image(versions: Mapping[str, str], *, log_path: Path,
+                         timeout_s: float = 1800.0) -> str:  # fmt: skip
+    """Build the prepare image once (tag = datasets version + Dockerfile digest); returns the
+    tag. `docker build -` reads the Dockerfile from stdin: there is no build context."""
+    import subprocess
+
+    tag = prepare_image_tag(versions)
+    if subprocess.run(["docker", "image", "inspect", tag], capture_output=True).returncode == 0:
+        return tag
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    r = subprocess.run(["docker", "build", "-t", tag, "-"], input=prepare_dockerfile(versions),
+                       capture_output=True, text=True, timeout=timeout_s)  # fmt: skip
+    log_path.write_text(r.stdout + r.stderr)
+    if r.returncode != 0:
+        raise ValueError(f"prepare image build failed (see {log_path})")
+    return tag
+
+
+def parquet_conversion(repo_id: str, api: Any = None, token: str | None = None) -> str | None:
+    """The commit sha of the Hub's parquet conversion (refs/convert/parquet), or None."""
+    from huggingface_hub import HfApi
+
+    api = api if api is not None else HfApi()
+    refs = api.list_repo_refs(repo_id, repo_type="dataset", token=token)
+    return next((c.target_commit for c in refs.converts if c.ref == PARQUET_REF),
+                None)  # fmt: skip
+
+
 PREPARE_SCRIPT = r"""
 import json, os, sys
 import datasets
@@ -151,6 +237,7 @@ def has_loading_script(files: Any) -> bool:
 
 
 def prepare_args(image: str, cache: Path, payload: str, name: str) -> list[str]:
+    """`docker run` of the prepare script in the CLEAN prepare image (never the repo's)."""
     return ["docker", "run", "--rm", "--name", name, "--network", "bridge",
             "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp:rw,size=1g",
@@ -163,7 +250,8 @@ def prepare_args(image: str, cache: Path, payload: str, name: str) -> list[str]:
 
 def prepare_dataset(asset: HfAsset, revision: str, cache: Path, image: str, *, log_path: Path,
                     timeout_s: float = 1800.0) -> Prepared:  # fmt: skip
-    """Run the prepare script for one pinned dataset (never with a token)."""
+    """Run the prepare script for one pinned dataset (never with a token). `image` is the
+    clean prepare image (ensure_prepare_image), not the repo's."""
     import json
     import subprocess
     import uuid

@@ -61,11 +61,15 @@ from reproducer.providers.docker_runner import (
 from reproducer.providers.git import list_files, read_text
 from reproducer.providers.hf import (
     HUB_DIR,
+    PARQUET_REF,
     HfDownload,
     Prepared,
     download_asset,
+    ensure_prepare_image,
     has_loading_script,
     hf_cache_dir,
+    image_versions,
+    parquet_conversion,
     prepare_dataset,
 )
 from reproducer.providers.store import RunStore
@@ -411,16 +415,34 @@ class HfProvisioned:
         return [d for d in self.downloads if d.status in ("not_found", "failed")]
 
 
+MIN_OFFLINE_DATASETS = (2, 16)  # first `datasets` that reloads a Hub dataset from its cache
+
+
+def _version_tuple(v: str) -> tuple[int, ...]:
+    out = []
+    for part in v.split(".")[:3]:
+        digits = "".join(ch for ch in part if ch.isdigit())
+        out.append(int(digits) if digits else 0)
+    return tuple(out)
+
+
 def provision_hf(
     store: RunStore, source: str, cache: Path, download: Callable[..., HfDownload],
     env: Mapping[str, str] | None = None, prepare: Callable[..., Prepared] | None = None,
     image: str | None = None, log_dir: Path | None = None,
+    versions: Callable[[str], Mapping[str, str]] | None = None,
+    prepare_image: Callable[[Mapping[str, str]], str] | None = None,
+    parquet: Callable[[str], str | None] | None = None,
 ) -> HfProvisioned:  # fmt: skip
     """Download every HF asset the repo (or a human answer) names, once: an asset with an
     hf_asset record whose snapshot (and processed dirs) are still in the cache is reused.
-    A dataset is then prepared (processed cache, our script in `image`, no token) when
-    `prepare` is given. hf_asset evidence for each new asset (pinned commit sha; never the
-    token). A dataset with a loading script, or whose prepare fails, is status failed."""
+    A dataset is then prepared (processed cache, our script, no token) when `prepare` is
+    given - in the CLEAN prepare image built from the repo image's datasets / pyarrow /
+    huggingface_hub / fsspec versions (`versions(image)`, `prepare_image(versions)`), never in
+    the repo image. hf_asset evidence for each new asset (pinned commit sha; never the token).
+    Failed (no evidence): the repo's datasets is older than 2.16 (it cannot load a Hub dataset
+    offline at all), a loading-script dataset without a Hub parquet conversion
+    (`parquet(repo_id)` -> sha of refs/convert/parquet), or a failed prepare."""
     evidence = store.load_evidence()
     found = stored_scan(evidence.values(), source)
     if found is None:
@@ -430,6 +452,28 @@ def provision_hf(
             for e in evidence.values() if e.kind == "hf_asset"}  # fmt: skip
     downloads: list[HfDownload] = []
     reused: list[str] = []
+    prep: dict[str, Any] = {}  # versions / tag / error, computed once
+
+    def prepare_tag() -> str:
+        if "tag" not in prep and "error" not in prep:
+            try:
+                vs = dict(versions(image)) if versions is not None and image else {}
+                if "datasets" not in vs:
+                    raise ValueError(f"no datasets package in the repo image {image}")
+                if _version_tuple(vs["datasets"]) < MIN_OFFLINE_DATASETS:
+                    raise ValueError(
+                        f"the repo pins datasets {vs['datasets']}, which cannot load a Hub "
+                        f"dataset offline (reload from cache needs datasets >= 2.16; older "
+                        f"versions only reload a cached loading script, i.e. imported code)"
+                    )
+                prep["versions"] = vs
+                prep["tag"] = prepare_image(vs) if prepare_image is not None else image
+            except ValueError as e:
+                prep["error"] = str(e)
+        if "error" in prep:
+            raise ValueError(prep["error"])
+        return str(prep["tag"])
+
     for a in assets:
         prev = have.get(f"{a.kind}:{a.repo_id}")
         if prev is not None and _reusable(cache, a, prev, prepare is not None):
@@ -437,24 +481,35 @@ def provision_hf(
             continue
         d = download(a, cache, env)
         prepared: dict[str, Any] | None = None
+        requested: str | None = None
         if d.status == "ok" and d.revision is not None and a.kind == "dataset" and prepare:
-            if has_loading_script(d.files):
-                d = replace(d, status="failed", error="the dataset repo has a loading script "
-                            "(*.py): not run (third-party code); answer hf_dataset_id with a "
-                            "script-free id")  # fmt: skip
-            else:
-                log = (log_dir or cache) / f"prepare-{a.repo_id.replace('/', '--')}.log"
-                pr = prepare(a, d.revision, cache, image, log_path=log)
-                if not pr.ok:
-                    d = replace(d, status="failed", error=f"prepare: {pr.error}")
+            if has_loading_script(d.files):  # never run: the Hub's parquet conversion instead
+                sha = parquet(a.repo_id) if parquet is not None else None
+                if sha is None:
+                    d = replace(d, status="failed", error="the dataset repo has a loading "
+                                "script (*.py, third-party code: never run) and no parquet "
+                                "conversion (refs/convert/parquet)")  # fmt: skip
                 else:
-                    prepared = {"dirs": list(pr.dirs), "splits": dict(pr.splits),
-                                "datasets_version": pr.datasets_version,
-                                "image": image}  # fmt: skip
+                    d = download(a, cache, env, revision=sha)
+                    requested = PARQUET_REF
+            if d.status == "ok" and d.revision is not None:
+                log = (log_dir or cache) / f"prepare-{a.repo_id.replace('/', '--')}.log"
+                try:
+                    tag = prepare_tag()
+                except ValueError as e:
+                    d = replace(d, status="failed", error=f"prepare: {e}")
+                else:
+                    pr = prepare(a, d.revision, cache, tag, log_path=log)
+                    if not pr.ok:
+                        d = replace(d, status="failed", error=f"prepare: {pr.error}")
+                    else:
+                        prepared = {"dirs": list(pr.dirs), "splits": dict(pr.splits),
+                                    "datasets_version": pr.datasets_version,
+                                    "image": tag, "versions": prep.get("versions", {})}  # fmt: skip
         downloads.append(d)
         if d.status == "ok" and d.revision is not None:
             store.append_evidence(hf_asset_evidence(
-                a, revision=d.revision, requested=None, files=d.files,
+                a, revision=d.revision, requested=requested, files=d.files,
                 source=f"hf-cache@{found[1].source}", prepared=prepared))  # fmt: skip
     return HfProvisioned(tuple(downloads), tuple(reused))
 
@@ -570,7 +625,10 @@ def data_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, An
     hf = provision_hf(store, ds.source, hf_cache_dir(out, deps.get("env")),
                       deps.get("hf_download", download_asset), deps.get("env"),
                       prepare=deps.get("hf_prepare", prepare_dataset), image=image,
-                      log_dir=out / "data")  # fmt: skip
+                      log_dir=out / "data", versions=deps.get("hf_versions", image_versions),
+                      prepare_image=deps.get("hf_prepare_image", lambda vs: ensure_prepare_image(
+                          vs, log_path=out / "data" / "hf-prepare-image.log")),
+                      parquet=deps.get("hf_parquet", parquet_conversion))  # fmt: skip
     if hf.gated:  # a missing external resource: blocks the claims (ledger), no crash
         ids = [d.asset.repo_id for d in hf.gated]
         return failed(f"gated_model_access: {', '.join(ids)}: {hf.gated[0].error}", "hf",
