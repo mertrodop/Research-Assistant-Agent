@@ -65,6 +65,7 @@ from reproducer.domain.evaluate import ClaimEvaluation, evaluate_claims
 from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.smoke_plan import plan_smoke
 from reproducer.domain.telemetry import token_totals
+from reproducer.domain.triage import stored_outcome
 from reproducer.domain.unknowns import fold_unknowns
 from reproducer.domain.vault_render import render_vault
 from reproducer.graph.nodes.apply_lesson import (
@@ -426,6 +427,8 @@ def evaluate_store(
     evidence = store.load_evidence()
     unknowns = fold_unknowns(store.load_events(), evidence)
     claims = tuple(c for c, _ in paper_claims(evidence).values())
+    if not claims and stored_outcome(evidence.values()) is not None:
+        return (), {}  # D59: triaged with no claim (no_reproducible_claims)
     if not claims:
         raise ValueError("no paper_claim evidence: configure with --spec first")
     max_tries = max_trials_from_env(os.environ if env is None else env)

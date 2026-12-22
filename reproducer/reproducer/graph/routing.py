@@ -196,7 +196,7 @@ def _unexpected(
 
 
 def route_ingest(state: Mapping[str, Any]) -> str | Send:
-    """ingest_spec failed (configure_failed) or triaged the spec (D58) -> END; else
+    """ingest_spec failed (configure_failed) or triaged the spec (D59) -> END; else
     configure."""
     if (bad := _unexpected("route_ingest", state, status=True)) is not None:
         return bad
@@ -360,7 +360,7 @@ def final_setup_status(state: Mapping[str, Any]) -> str:
     status = state.get("setup_status", "running")
     if status != "running":
         return str(status)
-    if state.get("status") == "triaged":  # D58
+    if state.get("status") == "triaged":  # D59
         return "triaged"
     return "configure_failed" if state.get("status") != "configured" else "stopped"
 

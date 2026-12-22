@@ -123,7 +123,7 @@ def test_missing_spec_file_fails(tmp_path: Path) -> None:
 def test_empty_links_or_claims_are_triaged_never_configured(
     tmp_path: Path, changes: dict[str, Any], outcome: str, reasons: tuple[str, ...]
 ) -> None:
-    """D58: code_links=[] / claims=[] end the graph at ingest_spec with status triaged: no
+    """D59: code_links=[] / claims=[] end the graph at ingest_spec with status triaged: no
     clone, no configure, no LLM call, nothing written."""
     out = tmp_path / "runs" / "x"
     path = _spec_file(tmp_path, _fixture(**changes))

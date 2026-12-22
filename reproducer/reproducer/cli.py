@@ -170,6 +170,7 @@ from reproducer.domain.ledger import (
     ToleranceConfig,
     attempt_keys,
     compute_ledger,
+    default_tolerance_from_env,
     is_interrupted_segment,
     plan_failure_reason,
     stored_tolerance_evidence,
@@ -186,7 +187,7 @@ from reproducer.domain.metric_format import (
 )
 from reproducer.domain.repeat_stats import repeat_report
 from reproducer.domain.telemetry import CallRecord, token_totals
-from reproducer.domain.triage import Triage, triage_spec
+from reproducer.domain.triage import Triage, stored_outcome, triage_spec
 from reproducer.domain.unknowns import UnknownOpened, UnknownState, fold_unknowns
 from reproducer.domain.unmapped_fields import UnmappedField, unmapped_fields
 from reproducer.domain.vault_render import applied_of, change_text, lessons_by_trial
@@ -245,6 +246,7 @@ from reproducer.graph.nodes.execute import (
     spent_gpu_hours,
 )
 from reproducer.graph.nodes.fixes import make_rule_fn
+from reproducer.graph.nodes.ingest_spec import paper_source_for, triage_records
 from reproducer.graph.nodes.orchestrator import (
     DEFAULT_MAX_TOKENS as ORCH_MAX_TOKENS,
 )
@@ -258,6 +260,7 @@ from reproducer.graph.nodes.orchestrator import (
     run_orchestrator,
     tolerance_summary,
 )
+from reproducer.graph.nodes.persist import persist
 from reproducer.graph.nodes.pipeline import (
     WORKER_ERRORS,
     WorkerResult,
@@ -1479,7 +1482,7 @@ def pipeline_failed(final: Mapping[str, Any]) -> bool:
 
 
 def _spec_triage(spec_path: str | None) -> Triage | None:
-    """D58: the triage stop of a readable, valid spec (domain/triage.py); None otherwise (an
+    """D59: the triage stop of a readable, valid spec (domain/triage.py); None otherwise (an
     unreadable or invalid spec fails later, as before)."""
     if not spec_path:
         return None
@@ -1488,6 +1491,63 @@ def _spec_triage(spec_path: str | None) -> Triage | None:
     except (OSError, ValueError):
         return None
     return triage_spec(spec)
+
+
+def _persist_triage(args: argparse.Namespace, t: Triage) -> int:
+    """D59: write a triaged paper's store like a normal run up to the stop (paper evidence,
+    tolerances, triage findings + paper outcome; ledger: every claim blocked on its primary
+    reason) and render the vault. No LLM call, no clone, no Docker."""
+    out_dir = Path(args.out)
+    spec = ReproSpec.model_validate_json(Path(args.spec).read_text(encoding="utf-8"))
+    try:
+        with run_lock(out_dir):
+            store = RunStore(out_dir)
+            records, opened = triage_records(
+                spec, paper_source_for(args.spec), t, store.load_evidence(all_specs=True),
+                default_tolerance_from_env(os.environ),
+            )  # fmt: skip
+            written = persist({"evidence": records, "events": opened}, {"store": store})
+            print(f"triage:         {t.outcome} ({', '.join(t.reasons)})")
+            print(f"                {t.text}; not configured, no LLM call, no clone")
+            print(f"store:          {out_dir} ({written['evidence_written']} evidence, "
+                  f"{written['events_written']} event(s) written)")  # fmt: skip
+            _print_triage_ledger(store)
+            if args.no_vault:
+                return 0
+            root = vault_root(out_dir, None)
+            notes = render_store_vault(store, out_dir)
+            g = vault_gate(store, root, notes, policy_from_env(os.environ))
+            if not g.proceed:
+                print(f"vault:          not written ({g.status})")
+                return 4 if g.status == "pending" else 0
+            paper_note, counts = write_store_vault(store, out_dir, root, notes=notes)
+            print(
+                f"vault:          {root / paper_note} ({len(counts.created)} created, "
+                f"{len(counts.updated)} updated, {len(counts.unchanged)} unchanged)"
+            )
+            return 0
+    except RunLocked as e:
+        print(f"error: {e}; wait for it to finish (one writer per store)", file=sys.stderr)
+        return 3
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+
+def _print_triage_ledger(store: RunStore) -> None:
+    evidence = store.load_evidence()
+    claims = tuple(c for c, _ in paper_claims(evidence).values())
+    if not claims:
+        out = stored_outcome(evidence.values())
+        print(f"ledger:         no claims; paper outcome "
+              f"{out.content['outcome'] if out else '-'}")  # fmt: skip
+        return
+    _, evals = evaluate_store(store)
+    by = Counter(f"{e.status} ({e.status_reason})" for e in evals.values())
+    print(
+        f"ledger:         {len(claims)} claim(s): "
+        + "; ".join(f"{n} {k}" for k, n in sorted(by.items()))
+    )
 
 
 def _cmd_reproduce(args: argparse.Namespace) -> int:
@@ -1509,10 +1569,8 @@ def _cmd_reproduce(args: argparse.Namespace) -> int:
             print(f"error: unknown claim {args.claim!r} (spec claims: {', '.join(ids)})",
                   file=sys.stderr)  # fmt: skip
             return 2
-    if (t := _spec_triage(args.spec)) is not None:  # D58: before any LLM config, clone or store
-        print(f"triage:         {t.outcome} ({', '.join(t.reasons)})")
-        print(f"                {t.text}; not configured, no LLM call, nothing written")
-        return 0
+    if (t := _spec_triage(args.spec)) is not None:  # D59: before any LLM config or clone
+        return _persist_triage(args, t)
     if _approval_policy() is None:
         return 2
     if args.baseline_dry:
@@ -1905,6 +1963,10 @@ def print_claim_run(r: ClaimRun, out_dir: Path) -> None:
               f"({r.refusal.content.get('reason')})")  # fmt: skip
     elif r.status == "skipped":
         print("  status:       skipped (see decision)")
+    elif r.status == "triaged" and r.triage is not None:
+        c = r.triage.content
+        print(f"  status:       triaged: {c.get('reason')} ({c.get('text')}; "
+              f"triage {r.triage.evidence_id[:12]}); not executed")  # fmt: skip
     elif r.status == "awaiting_approval":
         g = r.approval
         if g is not None and g.request is not None:

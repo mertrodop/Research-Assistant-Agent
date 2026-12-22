@@ -169,6 +169,15 @@ EvidenceKind = Literal[
     "answer_retracted",  # a human retracted a human_input answer (human, observed):
     # {retracts, unknown_id, name, value, note}; fold_unknowns ignores the resolution it backed
     # (the Unknown reopens). Links: the retracted human_input
+    "paper_contradiction",  # D60: a prose number contradicting a claim's (table) value
+    # (paper, observed): {claim_id, quote, value, claim_value, claim_location}; links: the
+    # paper_claim. Evidence only: never the claim value, status or fidelity
+    "triage",  # D59: a code triage finding (rule, derived): per reason {reason, claim_ids
+    # ([] = the whole paper), field (the spec field / evidence it was read from), text}, or the
+    # paper outcome (locator "paper_outcome"): {outcome, reasons}; links: what it was read from
+    "compute_estimate",  # the memory arithmetic of a claim before execute (rule, derived):
+    # {claim_id, params, bytes_per_param, regime, factor, trainable_params, need_bytes,
+    # gpu_memory_bytes, verdict in_reach | out_of_reach | unknown, arithmetic}
     "store_repaired",  # `repair-store` moved a torn (newline-less) final line of a store file
     # aside, or a complete last line that is not JSON (rule, derived): {file, torn_path,
     # reason torn | corrupt_json, torn_bytes, torn_sha256, offset, at}
@@ -252,6 +261,23 @@ class Evidence(_Frozen):
                 f"{self.kind} evidence requires authority={required!r}, confidence='derived' "
                 f"and links, got authority={self.authority!r}, confidence={self.confidence!r}, "
                 f"links={list(self.links)}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_triage_kinds(self) -> Self:
+        if self.kind in ("triage", "compute_estimate") and (
+            self.authority != "rule" or self.confidence != "derived"
+        ):
+            raise ValueError(f"{self.kind} evidence requires authority='rule', "
+                             f"confidence='derived', got authority={self.authority!r}, "
+                             f"confidence={self.confidence!r}")  # fmt: skip
+        if self.kind == "paper_contradiction" and (
+            self.authority != "paper" or self.confidence != "observed" or not self.links
+        ):
+            raise ValueError(
+                "paper_contradiction evidence requires authority='paper', "
+                "confidence='observed' and a link to the paper_claim"
             )
         return self
 

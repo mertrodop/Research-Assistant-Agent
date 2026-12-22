@@ -20,10 +20,11 @@ from typing import Any
 from pydantic import ValidationError
 
 from reproducer.domain.contracts import ReproSpec
-from reproducer.domain.evidence import canonical_json
+from reproducer.domain.evidence import Evidence, canonical_json
+from reproducer.domain.ledger import DEFAULT_TOLERANCE_ABS, tolerance_evidence
 from reproducer.domain.spec_version import spec_digest, spec_version_evidence
-from reproducer.domain.triage import triage_spec
-from reproducer.domain.unknowns import spec_to_evidence
+from reproducer.domain.triage import Triage, triage_evidence, triage_spec
+from reproducer.domain.unknowns import UnknownOpened, spec_to_evidence
 from reproducer.graph.nodes.configure import parse_github_url
 
 LOCAL_LINK_PREFIX = "file:"
@@ -59,13 +60,45 @@ def first_local_link(code_links: tuple[str, ...], spec_dir: Path) -> str | None:
     return None
 
 
+def spec_json(spec: ReproSpec) -> dict[str, Any]:
+    """The spec as JSON for its digest; an empty D60 contradictions list is left out, so the
+    digest of a spec without contradictions is what it was before the field existed."""
+    data = spec.model_dump(mode="json")
+    for c in data["claims"]:
+        if not c["contradictions"]:
+            del c["contradictions"]
+    return data
+
+
+def triage_records(
+    spec: ReproSpec,
+    source: str,
+    triage: Triage,
+    stored: Mapping[str, Evidence],
+    default_abs: float = DEFAULT_TOLERANCE_ABS,
+) -> tuple[list[Evidence], list[UnknownOpened]]:
+    """D59: the store of a triaged paper, as a normal run writes it up to the stop: the paper
+    evidence (+ spec_version when the store held another spec; stored = all specs' records),
+    each claim's pre-registered tolerance, one triage record per finding, then the paper
+    outcome. Pure: the caller writes them (persist), no clone, no LLM, no Docker."""
+    evidence, opened = spec_to_evidence(spec, source)
+    version = spec_version_evidence(stored, evidence, spec_digest(canonical_json(spec_json(spec))),
+                                    source)  # fmt: skip
+    claim_ev = {str(ev.content["claim_id"]): ev for ev in evidence if ev.kind == "paper_claim"}
+    tols = [tolerance_evidence(c, claim_evidence_id=claim_ev[c.claim_id].evidence_id,
+                               source=source, default_abs=default_abs)
+            for c in spec.claims]  # fmt: skip
+    found = triage_evidence(triage, source, {c: e.evidence_id for c, e in claim_ev.items()})
+    return [*evidence, *([version] if version else []), *tols, *found], list(opened)
+
+
 def _failed(reason: str) -> dict[str, Any]:
     return {"status": "configure_failed", "failure_reason": reason}
 
 
 def ingest_spec(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, Any]:
     """Graph node. Invalid/unreadable spec or no GitHub code_link -> status
-    configure_failed with failure_reason (the graph then ends: nothing is cloned). D58: a spec
+    configure_failed with failure_reason (the graph then ends: nothing is cloned). D59: a spec
     with code_links=[] or claims=[] -> status triaged (domain/triage.py), same end."""
     spec_path = state.get("spec_path")
     if not spec_path:
@@ -78,7 +111,7 @@ def ingest_spec(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, 
         spec = ReproSpec.model_validate_json(raw)
     except ValidationError as e:
         return _failed(f"invalid ReproSpec {spec_path}: {e}")
-    if (t := triage_spec(spec)) is not None:  # D58: never configure, never an LLM
+    if (t := triage_spec(spec)) is not None:  # D59: never configure, never an LLM
         return {"status": "triaged", "spec": spec, "paper_source": paper_source_for(spec_path),
                 "triage": t, "failure_reason": f"triage: {t.outcome} "
                                                f"({', '.join(t.reasons)}): {t.text}"}  # fmt: skip
@@ -94,7 +127,7 @@ def ingest_spec(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, 
     evidence, opened = spec_to_evidence(spec, source)
     store = deps.get("store")
     if store is not None:
-        digest = spec_digest(canonical_json(spec.model_dump(mode="json")))
+        digest = spec_digest(canonical_json(spec_json(spec)))
         version = spec_version_evidence(store.load_evidence(all_specs=True), evidence, digest,
                                         source)  # fmt: skip
         if version is not None:

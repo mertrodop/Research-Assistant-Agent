@@ -129,8 +129,6 @@
     "comve_st_ra_reconstruct_reconst": "repo_mismatch",
     "comve_st_ra_reconstruct_total_unfaith": "repo_mismatch",
     "esnli_reconstructed_instances": "runnable",
-    "esnli_reconstruct_unfaith_max": "runnable",
-    "comve_reconstruct_unfaith_max": "repo_mismatch",
     "cose_st_re_editor_unfaith": "runnable",
     "cose_mt_re_editor_unfaith": "runnable"
   }

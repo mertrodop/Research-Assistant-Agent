@@ -65,6 +65,7 @@ from pydantic import BaseModel, ConfigDict
 from reproducer.domain.approval import decision_for
 from reproducer.domain.breaker import breaker_state
 from reproducer.domain.contracts import ResultClaim
+from reproducer.domain.contradictions import contradiction_text, contradictions_of
 from reproducer.domain.evaluate import ClaimEvaluation, evaluate_claims
 from reproducer.domain.evidence import Evidence
 from reproducer.domain.ledger import attempt_keys
@@ -73,6 +74,7 @@ from reproducer.domain.metric_deps import TOUCH_KEY
 from reproducer.domain.metric_format import format_metric, metric_decimals
 from reproducer.domain.repeat_stats import RepeatReport
 from reproducer.domain.telemetry import LOCAL_BACKENDS, CallRecord
+from reproducer.domain.triage import stored_outcome
 from reproducer.domain.unknowns import UnknownState
 
 CaseStatus = Literal["ok", "not run", "error"]
@@ -117,13 +119,16 @@ class ClaimOutcome(_Frozen):
     approvals_requested: int = 0  # approval_request with this claim as subject
     approvals_approved: int = 0
     approvals_rejected: int = 0
+    contradictions: tuple[str, ...] = ()  # D60: "paper internally inconsistent: ..." (info)
 
     def stop_text(self) -> str:
-        """Where the claim stops: its status and why (open reason / ledger reason)."""
+        """Where the claim stops: its status and why (open reason / ledger reason), then any
+        D60 contradiction (evidence only: it never changes the status)."""
         why = self.open_reason or self.status_reason
         if not why and self.status == "open" and self.within_tolerance is None:
             why = "no completed run"
-        return self.status + (f" ({why})" if why and self.status != "verified" else "")
+        text = self.status + (f" ({why})" if why and self.status != "verified" else "")
+        return "; ".join((text, *self.contradictions))
 
 
 def baseline_stop_text(c: ClaimOutcome, dry: bool) -> str:
@@ -307,6 +312,8 @@ def claim_outcomes(
             approvals_requested=len(mine),
             approvals_approved=sum(1 for d in decided if d == "approved"),
             approvals_rejected=sum(1 for d in decided if d == "rejected"),
+            contradictions=tuple(contradiction_text(ev)
+                                 for ev in contradictions_of(evidence, c.claim_id)),
         ))  # fmt: skip
     return tuple(out)
 
@@ -566,6 +573,15 @@ def paper_report(
     """One store's report. No claims -> "not run"; no pre-registered tolerance -> "error".
     plan_failures: claim_id -> why it did not plan (open with that reason)."""
     base = {k: str(case.get(k, "")) for k in ("name", "spec", "out", "note")}
+    out = stored_outcome(evidence.values())  # D59: a triaged paper (code, no LLM)
+    triaged = (
+        ""
+        if out is None
+        else (f"triage: {out.content.get('outcome')} ({', '.join(out.content.get('reasons', ()))})")
+    )
+    if not claims and out is not None:
+        return PaperReport(**base, status="ok", reason=triaged,
+                           efficiency=efficiency(evidence, calls))  # fmt: skip
     if not claims:
         return PaperReport(**base, status="not run", reason="no paper_claim evidence")
     try:
@@ -576,6 +592,7 @@ def paper_report(
     return PaperReport(
         **base,
         status="ok",
+        reason=triaged,
         claims=claim_outcomes(claims, evals, evidence),
         trajectory=trajectory(
             claims,

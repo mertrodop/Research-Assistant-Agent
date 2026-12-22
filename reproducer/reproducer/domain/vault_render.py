@@ -29,6 +29,7 @@ from typing import Any
 
 from reproducer.domain.approval import decision_for, human_resolution
 from reproducer.domain.contracts import ResultClaim
+from reproducer.domain.contradictions import contradiction_text, contradictions_of
 from reproducer.domain.evaluate import (
     ClaimEvaluation,
     display_metrics,
@@ -46,6 +47,7 @@ from reproducer.domain.metric_format import (
     metric_decimals,
 )
 from reproducer.domain.telemetry import CallRecord, token_totals
+from reproducer.domain.triage import applies_to, stored_findings, stored_outcome
 from reproducer.domain.unknowns import (
     Assumption,
     UnknownOpened,
@@ -206,10 +208,13 @@ def _claims_from_evidence(evidence: Mapping[str, Evidence]) -> dict[str, ResultC
 
 
 def paper_name(evidence: Mapping[str, Evidence]) -> str:
-    """'paper:cutout' -> 'cutout' (the source of the first paper_claim)."""
+    """'paper:cutout' -> 'cutout' (the source of the first paper_claim; of a triaged paper
+    without claims, its triage outcome's)."""
     for ev in evidence.values():
         if ev.kind == "paper_claim":
             return ev.source.removeprefix("paper:")
+    if (out := stored_outcome(evidence.values())) is not None:
+        return out.source.removeprefix("paper:")
     raise ValueError("no paper_claim evidence: configure with --spec first")
 
 
@@ -424,8 +429,19 @@ class _Ctx:
             body.append(f"- Commit: `{sha}`")
         else:
             body.append("- Repository: -")
-        paper_src = next(ev.source for ev in self.evidence.values() if ev.kind == "paper_claim")
+        paper_src = next((ev.source for ev in self.evidence.values() if ev.kind == "paper_claim"),
+                         f"paper:{self.paper}")  # fmt: skip
         body.append(f"- Paper source: {code(paper_src)}")
+        outcome = stored_outcome(self.evidence.values())
+        if outcome is not None:  # D59: decided by code before configure (no LLM, no clone)
+            c = outcome.content
+            reasons = text(", ".join(c.get("reasons", ())))
+            body += ["", "## Triage", "", f"- Outcome: {code(c.get('outcome'))} ({reasons}) "
+                     f"[{short(outcome.evidence_id)}]"]  # fmt: skip
+            for fid, fnd in stored_findings(self.evidence.values()):
+                scope = "paper" if not fnd.claim_ids else f"{len(fnd.claim_ids)} claim(s)"
+                body.append(f"  - {code(fnd.reason)} ({text(fnd.field)}; {scope}): "
+                            f"{text(fnd.text)} [{short(fid)}]")  # fmt: skip
 
         body += ["", "## Environment", ""]
         plan = env.content.get("plan", {}) if env is not None else {}
@@ -549,6 +565,14 @@ class _Ctx:
             body.append(f"- |diff|: {f(e.abs_diff)} {cmp} {f(bound)}")
         body.append(f"- Verdict: {VERDICT_TEXT[e.verdict]}")
         body.append(f"- Status: {e.status}")
+        if e.status == "blocked" and e.status_reason:
+            body.append(f"- Blocked: {text(e.status_reason)}")
+        for fid, fnd in stored_findings(self.evidence.values()):  # D59, code-decided
+            if applies_to(fnd, cid):
+                body.append(f"  - triage {code(fnd.reason)} ({text(fnd.field)}): "
+                            f"{text(fnd.text)} [{short(fid)}]")  # fmt: skip
+        for ev in contradictions_of(self.evidence, cid):  # D60: evidence only
+            body.append(f"- {text(contradiction_text(ev))} [{short(ev.evidence_id)}]")
         if e.open_reason is not None:  # computed by code (evaluate.open_reason)
             body.append(f"- Open reason: {e.open_reason.kind}: {text(e.open_reason.text)}")
         plan_failed = self.plan_failures.get(cid)

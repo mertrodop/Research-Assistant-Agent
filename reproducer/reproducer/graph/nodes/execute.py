@@ -116,7 +116,13 @@ from reproducer.domain.approval import (
     request_digest,
     unattended_rejection_evidence,
 )
-from reproducer.domain.contracts import ArgOption, ExperimentResult, find_option
+from reproducer.domain.contracts import (
+    ArgOption,
+    ExperimentResult,
+    ResultClaim,
+    SetupField,
+    find_option,
+)
 from reproducer.domain.env_rules import env_plan_to_evidence
 from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.gpu_budget import (
@@ -144,6 +150,14 @@ from reproducer.domain.run_plan import (
     raw_metric_name,
 )
 from reproducer.domain.smoke_plan import epoch_args, plan_smoke
+from reproducer.domain.triage import (
+    ComputeEstimate,
+    compute_check,
+    compute_finding,
+    compute_inputs,
+    finding_evidence,
+    stored_claim_triage,
+)
 from reproducer.domain.unknowns import Assumption, UnknownState, fold_unknowns
 from reproducer.graph.nodes.diagnose import CurveSpec, record_run_curve, wants_curve
 from reproducer.graph.nodes.fixes import make_rule_fn
@@ -155,7 +169,12 @@ from reproducer.graph.nodes.frozen import (
     stored_manifest,
     workdir_mismatches,
 )
-from reproducer.graph.nodes.orchestrator import PlannedClaim, load_current_plans
+from reproducer.graph.nodes.orchestrator import (
+    PlannedClaim,
+    load_current_plans,
+    paper_claims,
+    paper_setup_evidence,
+)
 from reproducer.graph.nodes.resume import (
     Restart,
     Resume,
@@ -1266,6 +1285,7 @@ class ClaimRun:
         "already_completed", "preflight_only", "skipped", "ran",
         "awaiting_approval",  # an approval_request waits for a human (nothing executed)
         "rejected",  # a human rejected the full run: the claim stays open
+        "triaged",  # D59: a code triage finding blocks the claim (nothing executed)
     ]  # fmt: skip
     preflight: Preflight | None = None
     report: RunReport | None = None
@@ -1274,6 +1294,7 @@ class ClaimRun:
     decimals: int = 2  # display precision of the claim metric (the paper's), printouts only
     approval: GateResult | None = None  # the full_run / critic gate, when one applied
     refusal: Evidence | None = None  # budget_refused (status skipped): the caps cannot fit it
+    triage: Evidence | None = None  # status triaged: the (first) triage finding
 
 
 def _stored_smoke(evidence: Mapping[str, Evidence], source: str, digest: str) -> Evidence | None:
@@ -1361,6 +1382,54 @@ def replace_reason(request: Evidence, reason: str) -> Evidence:
     )  # fmt: skip
 
 
+def gpu_memory_mb(evidence: Mapping[str, Evidence]) -> int | None:
+    """The GPU memory (MiB) the latest env plan recorded (nvidia-smi); None without one."""
+    mb = None
+    for ev in evidence.values():
+        if ev.kind == "env_spec" and ev.locator == "env_plan":
+            gpu = ev.content.get("gpu")
+            mb = gpu.get("memory_mb") if isinstance(gpu, Mapping) else None
+    return int(mb) if isinstance(mb, int) and mb > 0 else None
+
+
+def paper_setup_fields(evidence: Mapping[str, Evidence]) -> list[SetupField]:
+    return [SetupField(name=str(ev.content["name"]), value=ev.content.get("value"),
+                       location=ev.locator, quote=str(ev.content.get("quote") or ""))
+            for ev in paper_setup_evidence(evidence).values()]  # fmt: skip
+
+
+def compute_estimate_evidence(est: ComputeEstimate, source: str, claim_ev: Evidence) -> Evidence:
+    return make_evidence(kind="compute_estimate", source=source,
+                         locator=f"compute:{est.claim_id}", content=est.model_dump(mode="json"),
+                         confidence="derived", authority="rule",
+                         links=(claim_ev.evidence_id,))  # fmt: skip
+
+
+def triage_before_execute(store: RunStore, claim: ResultClaim) -> Evidence | None:
+    """D59, before any pre-flight: the claim's first stored triage finding, else the compute
+    check (params x bytes x factor vs the env plan's GPU memory; compute_estimate evidence
+    always, a compute_out_of_reach triage record when out of reach). None: go on."""
+    evidence = store.load_evidence()
+    reasons, ids = stored_claim_triage(evidence.values(), claim.claim_id)
+    if reasons:
+        return evidence[ids[0]]
+    found = paper_claims(evidence).get(claim.claim_id)
+    if found is None:  # no paper evidence for the claim: nothing to decide from
+        return None
+    claim_ev = found[1]
+    source = claim_ev.source
+    params, bpp, regime = compute_inputs(claim, paper_setup_fields(evidence))
+    est = compute_check(claim.claim_id, params, bpp, regime, gpu_memory_mb(evidence))
+    est_ev = compute_estimate_evidence(est, source, claim_ev)
+    store.append_evidence(est_ev)
+    finding = compute_finding(est, est_ev.evidence_id)
+    if finding is None:
+        return None
+    tri = finding_evidence(finding, source, {claim.claim_id: claim_ev.evidence_id})
+    store.append_evidence(tri)
+    return tri
+
+
 def run_claims(
     out: Path,
     store: RunStore,
@@ -1399,6 +1468,11 @@ def run_claims(
     out_runs: list[ClaimRun] = []
     for p in plans:
         cid = p.claim.claim_id
+        tri = triage_before_execute(store, p.claim)
+        if tri is not None:  # D59: blocked by code (repo_mismatch / compute_out_of_reach ...)
+            out_runs.append(ClaimRun(cid, p.command, "", "", "triaged", triage=tri,
+                                     decimals=metric_decimals(p.claim)))  # fmt: skip
+            continue
         setup0 = prepare_smoke(out, store, p.plan.entrypoint)
         setup: SmokeSetup = replace(setup0, example=p.command)
         build = make_build(

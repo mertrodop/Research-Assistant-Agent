@@ -84,7 +84,7 @@ ReasonKind = Literal[
     "metric_protocol_changed",  # a lesson changed how the metric is read (plan deviation)
     "test_set_selection",  # ... to which=best that the repo does not itself report
     "resume_trim_unavailable",  # a resumed run whose earlier log has no "Epoch N" headers
-    "value_from_figure",  # D58: the paper value was read off a figure (no quote)
+    "value_from_figure",  # D59: the paper value was read off a figure (no quote)
 ]
 METRIC_PROTOCOL_FIELD = "metric_protocol:"  # run_plan deviation notes of such a change
 Verdict = Literal["within_tolerance", "outside_tolerance", "no_completed_run"]
@@ -448,7 +448,7 @@ def inferred_reasons(
 
     out += resumed_reasons(run)
 
-    if claim.from_figure:  # D58
+    if claim.from_figure:  # D59
         fig = [ev.evidence_id for ev in evidence.values() if ev.kind == "paper_claim"
                and ev.content.get("claim_id") == claim.claim_id]  # fmt: skip
         out.append(InferredReason(kind="value_from_figure",
@@ -717,7 +717,7 @@ def evaluate_claims(
                 _run_faithful(best.content) or best.evidence_id in confirmed
             ) and protocol_faithful(len(completed), paper_num_runs(evidence))
             faithful = faithful and not is_default_tolerance(evidence[tol_id])
-            faithful = faithful and not claim.from_figure  # D58
+            faithful = faithful and not claim.from_figure  # D59
             faithful = faithful and not (
                 best.content.get("shared_files_patched")
                 or best.content.get("eval_code_patched")
@@ -735,7 +735,7 @@ def evaluate_claims(
                         and not (c.get("shared_files_patched") or c.get("eval_code_patched")
                                  or c.get("resumed_from"))
                         and ev.evidence_id not in retracted
-                        and not from_figure)  # D58  # fmt: skip
+                        and not from_figure)  # D59  # fmt: skip
 
             vals = [(v, counts(ev)) for ev in completed
                     if (v := run_value(ev.content, claim.metric)) is not None]  # fmt: skip

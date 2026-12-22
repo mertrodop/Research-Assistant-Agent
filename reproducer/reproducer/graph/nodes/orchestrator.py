@@ -50,6 +50,7 @@ from reproducer.domain.contracts import (
     ClaimMapping,
     ResultClaim,
     RunPlan,
+    SetupField,
     appears_in,
     command_values,
     find_option,
@@ -89,6 +90,12 @@ from reproducer.domain.run_plan import ClaimMapping as PlanMapping
 from reproducer.domain.run_plan import metric_conversions as build_metric_conversions
 from reproducer.domain.setup_value import UNPARSEABLE
 from reproducer.domain.train_config import train_config_evidence
+from reproducer.domain.triage import (
+    SEARCHED_KINDS,
+    api_findings,
+    finding_evidence,
+    repo_mismatch,
+)
 from reproducer.domain.unknowns import Assumption, UnknownOpened, fold_unknowns, unknown_id_for
 from reproducer.graph.eviction import call_with_eviction, markdown_sections, shrink_prompt
 from reproducer.graph.nodes.subtasks import load_repo_facts
@@ -916,6 +923,41 @@ def namespace_notes(
     return tuple(out)
 
 
+def repo_packages(repo: Mapping[str, Evidence]) -> set[str]:
+    """Package names the repo declares: subtask A's env_spec packages + README versions."""
+    names: set[str] = set()
+    for ev in repo.values():
+        if ev.kind == "env_spec" and ev.locator.startswith("subtask:"):
+            names |= {str(p["name"]) for p in ev.content.get("packages") or ()
+                      if isinstance(p, Mapping) and p.get("name")}  # fmt: skip
+        elif ev.content.get("parser") == "versions":
+            names |= {str(r["package"]) for r in _result(ev) if r.get("package")}
+    return names
+
+
+def searched_evidence(repo: Mapping[str, Evidence]) -> list[tuple[str, Mapping[str, Any]]]:
+    """What repo_mismatch searches: subtask B (entrypoints) / C (workflow) evidence and the
+    metric-line scans they cite."""
+    return [(ev.evidence_id, ev.content) for ev in repo.values()
+            if ev.kind in SEARCHED_KINDS or ev.content.get("parser") == "metric_lines"]  # fmt: skip
+
+
+def post_configure_triage(evidence: Mapping[str, Evidence]) -> list[Evidence]:
+    """D59 after configure (code only): api_model_required when a claim setting / setup value
+    names a closed API model and the repo has no local LM package; repo_mismatch per claim
+    whose metric no subtask B/C evidence mentions (citing what was searched)."""
+    source, _, repo = repo_evidence(evidence)
+    claims = paper_claims(evidence)
+    setup = [SetupField(name=str(ev.content["name"]), value=ev.content.get("value"),
+                        location=ev.locator, quote=str(ev.content.get("quote") or ""))
+             for ev in paper_setup_evidence(evidence).values()]  # fmt: skip
+    findings = api_findings([c for c, _ in claims.values()], setup, repo_packages(repo))
+    searched = searched_evidence(repo)
+    findings += [f for c, _ in claims.values() if (f := repo_mismatch(c, searched)) is not None]
+    ids = {cid: ev.evidence_id for cid, (_, ev) in claims.items()}
+    return [finding_evidence(f, source, ids) for f in findings]
+
+
 def plan_claims(
     mapping: ClaimMapping,
     mapping_evidence: Evidence,
@@ -1492,6 +1534,8 @@ def run_orchestrator(
             store.append_evidence(tol)
         tolerances[cid] = tol
 
+    for tri in post_configure_triage(evidence):  # D59: code only, after the tolerances (the
+        store.append_evidence(tri)  # mapping inputs and digest are unchanged)
     target, tc, evidence, context, prompt, digest = _prepare(evidence, tolerances, repo_dir,
                                                              store.root)  # fmt: skip
     store.append_evidence(tc)

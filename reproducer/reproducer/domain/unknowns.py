@@ -196,21 +196,29 @@ def spec_to_evidence(
     spec: ReproSpec, source: str
 ) -> tuple[tuple[Evidence, ...], tuple[UnknownOpened, ...]]:
     """One paper_claim per ResultClaim, one paper_setup per SetupField, and one
-    UnknownOpened (global, claim_ids=()) per SetupField with value None."""
+    UnknownOpened (global, claim_ids=()) per SetupField with value None. D60: each claim
+    contradiction becomes a paper_contradiction record linked to its paper_claim (the
+    paper_claim content leaves contradictions out, so its id is what it always was)."""
     records: list[Evidence] = []
     unknowns: list[UnknownOpened] = []
     for claim in spec.claims:
-        records.append(
-            make_evidence(
-                kind="paper_claim",
-                source=source,
-                locator=claim.location,
-                content=claim.model_dump(mode="json", exclude={"location"}),
-                # D58: a value read off a figure (quote None) is derived, not observed
-                confidence="derived" if claim.from_figure else "observed",
-                authority="paper",
-            )
+        claim_ev = make_evidence(
+            kind="paper_claim",
+            source=source,
+            locator=claim.location,
+            content=claim.model_dump(mode="json", exclude={"location", "contradictions"}),
+            # D59: a value read off a figure (quote None) is derived, not observed
+            confidence="derived" if claim.from_figure else "observed",
+            authority="paper",
         )
+        records.append(claim_ev)
+        for c in claim.contradictions:
+            records.append(make_evidence(
+                kind="paper_contradiction", source=source, locator=c.location,
+                content={"claim_id": claim.claim_id, "quote": c.quote, "value": c.value,
+                         "claim_value": claim.value, "claim_location": claim.location},
+                confidence="observed", authority="paper", links=(claim_ev.evidence_id,),
+            ))  # fmt: skip
     for field in spec.setup:
         ev = make_evidence(
             kind="paper_setup",

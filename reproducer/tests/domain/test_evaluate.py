@@ -567,7 +567,7 @@ def test_rule_patch_is_a_known_fix_patch_reason_not_critic(
                      ("critic_patch", "patch llllllllllll")]  # fmt: skip
 
 
-# --- D58: a paper value read off a figure ------------------------------------------------------
+# --- D59: a paper value read off a figure ------------------------------------------------------
 
 
 def _from_figure(claims: tuple[ResultClaim, ...]) -> tuple[ResultClaim, ...]:

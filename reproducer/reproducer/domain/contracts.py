@@ -35,6 +35,15 @@ class _Frozen(BaseModel):
 # --- ReproSpec -----------------------------------------------------------------------------
 
 
+class Contradiction(_Frozen):
+    """D60: a number elsewhere in the paper (prose) that contradicts the claim's table value.
+    Evidence only: never the claim value, status or fidelity."""
+
+    quote: str = Field(min_length=1)
+    location: str
+    value: float
+
+
 class ResultClaim(_Frozen):
     claim_id: str
     metric: str
@@ -46,9 +55,12 @@ class ResultClaim(_Frozen):
     split: str | None
     setting: str | None
     location: str
-    # D58: None only for a value read off a figure (location "Figure ..." / "Fig. ..."): it is
+    # D59: None only for a value read off a figure (location "Figure ..." / "Fig. ..."): it is
     # recorded as derived evidence and a run against it is at most inferred (value_from_figure)
     quote: str | None
+    # D60: prose quotes that contradict the value (paper internally inconsistent); evidence
+    # only (paper_contradiction), never the value; default [] keeps old specs valid
+    contradictions: tuple[Contradiction, ...] = ()
 
     @property
     def from_figure(self) -> bool:
@@ -83,7 +95,7 @@ class SetupField(_Frozen):
 
 
 class ReproSpec(_Frozen):
-    # D58: empty code_links / claims are valid; they route to triage (blocked: no_code_link /
+    # D59: empty code_links / claims are valid; they route to triage (blocked: no_code_link /
     # no_reproducible_claims), never to configure or an LLM (domain/triage.py)
     code_links: tuple[str, ...]
     datasets: tuple[str, ...]

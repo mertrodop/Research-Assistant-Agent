@@ -303,7 +303,14 @@
       "split": "test",
       "setting": "MT-Ra-Rand+Edit (counterfactual test; Rand = random baseline, Edit = editor)",
       "location": "Table 2",
-      "quote": "MT-Ra-Rand+Edit 63.84 48.63 31.05"
+      "quote": "MT-Ra-Rand+Edit 63.84 48.63 31.05",
+      "contradictions": [
+        {
+          "quote": "between 37.04% (for MT-Ra-Rand+Edit on eSNLI)",
+          "location": "Section 3.1",
+          "value": 37.04
+        }
+      ]
     },
     {
       "claim_id": "esnli_st_ra_rand_counter",
@@ -1238,7 +1245,14 @@
       "split": "test",
       "setting": "ST-Re (input reconstruction test)",
       "location": "Table 3",
-      "quote": "ST-Re 39.99 9.7"
+      "quote": "ST-Re 39.99 9.7",
+      "contradictions": [
+        {
+          "quote": "There are, again, a substantial number of unfaithful NLEs: up to 14% for e-SNLI",
+          "location": "Section 3.1",
+          "value": 14.0
+        }
+      ]
     },
     {
       "claim_id": "esnli_mt_ra_reconstruct_reconst",
@@ -1382,28 +1396,6 @@
       "setting": "input reconstruction test, best model",
       "location": "Section 3.1",
       "quote": "We were able to reconstruct inputs for up to 4487 out of the 10K test instances in e-SNLI"
-    },
-    {
-      "claim_id": "esnli_reconstruct_unfaith_max",
-      "metric": "pct_total_unfaith",
-      "value": 14.0,
-      "unit": "%",
-      "dataset": "e-SNLI",
-      "split": "test",
-      "setting": "input reconstruction test, max over models",
-      "location": "Section 3.1",
-      "quote": "There are, again, a substantial number of unfaithful NLEs: up to 14% for e-SNLI"
-    },
-    {
-      "claim_id": "comve_reconstruct_unfaith_max",
-      "metric": "pct_total_unfaith",
-      "value": 40.0,
-      "unit": "%",
-      "dataset": "ComVE",
-      "split": "test",
-      "setting": "input reconstruction test, max over models",
-      "location": "Section 3.1",
-      "quote": "and up to 40% for ComVE"
     },
     {
       "claim_id": "cose_st_re_editor_unfaith",

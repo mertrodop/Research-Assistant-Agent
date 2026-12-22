@@ -28,7 +28,7 @@ Full pipeline (--until plan / run / vault; graph/nodes/pipeline.py), orchestrato
 
 Configure graph: START -> ingest_spec -> configure -> {subtask_a, subtask_b, subtask_c}
 (parallel) -> persist (runs once, after all three) -> END. ingest_spec is a no-op without
-spec_path; if it fails (status configure_failed) or triages the spec (status triaged, D58: no
+spec_path; if it fails (status configure_failed) or triages the spec (status triaged, D59: no
 code link / no claim) the graph ends there, before any clone or LLM call.
 Only persist writes evidence/events; the subtask branches write LLM telemetry through
 MeteredLLM.on_record (lock-safe appends).

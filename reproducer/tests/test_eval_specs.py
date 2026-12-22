@@ -51,6 +51,9 @@ def test_every_quote_verifies(name: str) -> None:
            and not any(quote_in_evidence(c.quote, t) for t in texts)]  # fmt: skip
     bad += [f"setup {s.name}: {s.quote!r}" for s in spec.setup if s.quote
             and not any(quote_in_evidence(s.quote, t) for t in texts)]  # fmt: skip
+    bad += [f"contradiction of {c.claim_id}: {x.quote!r}" for c in spec.claims  # D60
+            for x in c.contradictions
+            if not any(quote_in_evidence(x.quote, t) for t in texts)]  # fmt: skip
     assert not bad, "quotes not found verbatim in the paper text:\n" + "\n".join(bad)
     # an unstated setup field (Unknown) carries no quote; a stated one always does
     assert all(bool(s.quote) == (s.value is not None) for s in spec.setup)

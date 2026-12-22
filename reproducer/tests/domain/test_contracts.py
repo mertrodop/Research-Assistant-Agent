@@ -74,13 +74,13 @@ def test_extra_field_in_nested_claim_rejected(spec_data: dict[str, Any]) -> None
 
 @pytest.mark.parametrize("field", ["code_links", "claims"])
 def test_empty_code_links_and_claims_are_valid(spec_data: dict[str, Any], field: str) -> None:
-    spec_data[field] = []  # D58: valid; they route to triage (tests/domain/test_triage.py)
+    spec_data[field] = []  # D59: valid; they route to triage (tests/domain/test_triage.py)
     assert getattr(ReproSpec.model_validate(spec_data), field) == ()
 
 
 def test_quote_none_only_for_a_figure_location(spec_data: dict[str, Any]) -> None:
     claim = spec_data["claims"][0]
-    for loc in ("Figure 3", "Fig. 2 (left)"):  # D58: a value read off a figure
+    for loc in ("Figure 3", "Fig. 2 (left)"):  # D59: a value read off a figure
         c = ReproSpec.model_validate(
             {**spec_data, "claims": [{**claim, "quote": None, "location": loc}]}
         ).claims[0]

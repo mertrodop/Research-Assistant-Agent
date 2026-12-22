@@ -20,6 +20,8 @@ from typing_extensions import Self
 from reproducer.domain.contracts import ExperimentResult, ResultClaim
 from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.gpu_budget import current_budget_stop
+from reproducer.domain.triage import status_reason as triage_status_reason
+from reproducer.domain.triage import stored_claim_triage
 from reproducer.domain.unknowns import UnknownState
 
 ClaimStatus = Literal["verified", "open", "contradicted", "blocked"]
@@ -625,17 +627,20 @@ def unplanned_ledger(
     """The ledger of a store whose claims were never planned (no pre-registered tolerance):
     every claim open, status_reason not_planned_reason (no run can exist without a plan);
     blocked instead when the data stage or the smoke stopped on a missing external resource
-    (blocked_reason)."""
+    (blocked_reason), or on a stored triage finding (D59: "triage: <primary> (also: ...)")."""
     why = not_planned_reason(records)
     stop = stage_stop(records)
     out: dict[str, LedgerEntry] = {}
     for c in claims:
         blocked = None if stop is None else blocked_reason(stop, claims, c)
+        reasons, triage_ids = stored_claim_triage(records, c.claim_id)
+        if reasons:  # D59: a code triage finding blocks the claim (primary reason first)
+            blocked = triage_status_reason(reasons)
         status: ClaimStatus = "open" if blocked is None else "blocked"
         opened = tuple(sorted(uid for uid, st in unknowns.items() if st.status == "open"
                               and (not st.claim_ids or c.claim_id in st.claim_ids)))  # fmt: skip
         ids = tuple(ev.evidence_id for ev in records if ev.kind == "paper_claim"
-                    and ev.content.get("claim_id") == c.claim_id)  # fmt: skip
+                    and ev.content.get("claim_id") == c.claim_id) + triage_ids  # fmt: skip
         out[c.claim_id] = LedgerEntry(claim_id=c.claim_id, status=status, attempts=0,
                                       open_unknowns=opened, evidence_ids=ids,
                                       status_reason=blocked or why)  # fmt: skip
@@ -739,7 +744,7 @@ def compute_ledger(
     is never contradicted: it stays open (status_reason TOLERANCE_DEFAULT_MISS); works on old
     stores.
 
-    D58: a claim whose value was read off a figure (quote None) has no spec-faithful run: it
+    D59: a claim whose value was read off a figure (quote None) has no spec-faithful run: it
     is verified at most as inferred and never contradicted.
 
     Smoke blocking is per paper/repo; scope by repo@commit when multiple code_links are
@@ -783,7 +788,7 @@ def compute_ledger(
                     (r, abs(ours - claim.value), within_tolerance(ours, claim.value, tol))
                 )
 
-        from_figure = claim.from_figure  # D58: a figure value is at most inferred
+        from_figure = claim.from_figure  # D59: a figure value is at most inferred
 
         def faithful(r: _Run, from_figure: bool = from_figure) -> bool:
             # a shared-file / eval-code patch: at most inferred
@@ -817,6 +822,9 @@ def compute_ledger(
                 status, status_reason = "open", TOLERANCE_DEFAULT_MISS
             else:
                 status = "contradicted"
+        elif not runs and (tri := stored_claim_triage(records, cid))[0]:  # D59: code triage
+            status, status_reason = "blocked", triage_status_reason(tri[0])
+            claim_ev_ids += list(tri[1])
         elif cid in unplanned:  # a reason that already says not_planned (the rules-only
             # baseline's, e.g. "not_planned: baseline_no_command") is kept as it is
             status, status_reason = "open", plan_failure_reason(unplanned[cid])
