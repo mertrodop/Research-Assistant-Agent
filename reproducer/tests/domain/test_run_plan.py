@@ -253,7 +253,7 @@ def test_paper_value_differing_from_default_is_appended(
     ("update", "msg"),
     [
         ({"claim_args": (ClaimArg(flag="--dataset", value="imagenet"),)}, "not a choice"),
-        ({"setup_args": (SetupArg(setup="optimizer", flag="--epochs"),)}, "not a valid int"),
+        ({"setup_args": (SetupArg(setup="momentum", flag="--epochs"),)}, "not a valid int"),
         ({"setup_args": (SetupArg(setup="momentum", flag="--cutout"),)}, "takes no value"),
         ({"setup_args": (SetupArg(setup="nope", flag="--epochs"),)}, "not in the paper setup"),
         ({"base_command": "python train.py --cutout"}, "not in the cited evidence"),

@@ -25,6 +25,7 @@ from reproducer.domain.patching import (
     value_literals,
 )
 from reproducer.domain.pyparse import parse_python
+from reproducer.domain.setup_value import is_compound_setup_value, normalize_setup_value
 
 
 class _Frozen(BaseModel):
@@ -163,6 +164,40 @@ def parse_arg_value(opt: ArgOption, value: str) -> Any:
             f"{value!r} is not a choice of {opt.option_strings[0]}: {list(opt.choices)}"
         )
     return parsed
+
+
+def setup_arg_value(opt: ArgOption, text: str) -> tuple[str | None, str | None]:
+    """(the value to pass for a paper setup value, its unit): the text itself when it is one
+    token argparse accepts ("SGD", "200", "5e-4"); else its normalised single value
+    (setup_value.normalize_setup_value) when argparse accepts that; any other single token
+    except a numeric range is passed on as is (a wrong mapping: argument parsing rejects it),
+    and so is a compound field of several key=value pairs (to be split, one flag per part);
+    else (None, None): unparseable, the caller opens an Unknown instead of passing the raw
+    text on."""
+    raw = text.strip()
+    if is_compound_setup_value(raw):
+        return raw, None  # several values in one field: argument parsing rejects it (split)
+    single = len(raw.split()) == 1
+    if single:
+        try:
+            parse_arg_value(opt, raw)
+            return raw, None
+        except ValueError:
+            pass
+    nv = normalize_setup_value(raw)
+    ok = nv.value is not None
+    if ok:
+        try:
+            parse_arg_value(opt, str(nv.value))
+        except ValueError:
+            ok = False
+    if ok:
+        return nv.value, nv.unit
+    # one token that is not a value of the flag ("SGD" or 0.9 for an int flag) is a wrong
+    # mapping: passed on, argument parsing rejects it; a range ("0.1-0.2") or prose with no
+    # single value -> Unknown
+    wrong_mapping = single and (nv.value is not None or not raw[:1].isdigit())
+    return (raw, None) if wrong_mapping else (None, None)
 
 
 class ArgSetting(_Frozen):
@@ -1232,9 +1267,11 @@ class ClaimMap(_Frozen):
     dest -> {name: "path:line definition"}, domain/namespace_choices.py), one of the names
     that module defines, and no more specific name the claim also names; setup names are
     paper setup fields, each once; flags are value-taking options and a stated paper value
-    parses with the flag's type and choices; the quoted metric line is one line of the cited
-    evidence and the conversion is allowed from it; the scale citation matches the
-    conversion."""
+    parses with the flag's type and choices (its normalised single value, setup_arg_value; a
+    single value that cannot be parsed, a range or text, is let through: the plan opens an
+    Unknown for it; a compound field of several key=value pairs is rejected: split it); the quoted
+    metric line is one line of the cited evidence and the conversion is allowed from it; the
+    scale citation matches the conversion."""
 
     claim_id: str
     claim_args: tuple[ClaimFlag, ...] = Field(min_length=1)
@@ -1322,8 +1359,11 @@ class ClaimMap(_Frozen):
             opt = option(m.flag, f"setup_mappings {m.setup_name}")
             value = ctx["paper_setup"][m.setup_name]
             if opt is not None and value is not None:
+                use, _ = setup_arg_value(opt, str(value))
+                if use is None:
+                    continue  # no single value: planned as an Unknown (unparseable_value)
                 try:
-                    parse_arg_value(opt, str(value))
+                    parse_arg_value(opt, use)
                 except ValueError as e:
                     errors.append(
                         f"setup_mappings {m.setup_name} (paper value {value!r}): {e}; a mapped "

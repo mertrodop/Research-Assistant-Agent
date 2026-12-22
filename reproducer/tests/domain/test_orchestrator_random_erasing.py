@@ -140,6 +140,11 @@ def test_compound_setup_value_says_split_it(ctx: dict[str, Any]) -> None:
     data = _claim("c10", GOOD, setup=[{"setup_name": "re_params", "flag": "--p"}])
     with pytest.raises(ValidationError, match="split compound setup fields"):
         ClaimMap.model_validate(data, context=ctx)
+    one_word = _claim("c10", GOOD, setup=[{"setup_name": "re_p", "flag": "--depth"}])
+    with pytest.raises(ValidationError, match="split compound setup fields"):
+        ClaimMap.model_validate(one_word, context=ctx)  # 0.5 for an int flag: wrong mapping
+    split = _claim("c10", GOOD, setup=[{"setup_name": "re_p", "flag": "--p"}])
+    ClaimMap.model_validate(split, context=ctx)  # the split field maps
 
 
 # --- 3. metric pattern from several formatted values --------------------------------------

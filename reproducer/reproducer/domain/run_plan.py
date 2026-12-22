@@ -52,10 +52,12 @@ from reproducer.domain.contracts import (
     find_option,
     make_run_plan,
     parse_arg_value,
+    setup_arg_value,
 )
 from reproducer.domain.evidence import Evidence
 from reproducer.domain.grounding import normalize_repo_path
 from reproducer.domain.metric_resolve import format_arg_exprs
+from reproducer.domain.setup_value import UNPARSEABLE, is_compound_setup_value
 from reproducer.domain.unknowns import Assumption, unknown_id_for
 
 Direction = Literal["max", "min"]
@@ -695,10 +697,14 @@ def build_run_plan(
     config_keys: Set[str] = frozenset(),
     answers: Mapping[str, tuple[str, str]] | None = None,
     lessons: Sequence[LessonOverride] = (),
+    extra_assumptions: Sequence[Assumption] = (),
 ) -> tuple[RunPlan, tuple[Assumption, ...], tuple[PlanNote, ...]]:
     """RunPlan for one claim (see the module docstring). answers: setup name -> (value,
     evidence id) of RESOLVED unknowns; used instead of an assumption. lessons: applied lesson
-    changes, in order (a paper value they conflict with raises). Raises ValueError when
+    changes, in order (a paper value they conflict with raises). extra_assumptions: unknowns
+    decided outside the setup (e.g. Unknown(architecture), domain/architecture.py), assumed
+    like the others (depends_on_unknowns). A mapped setup value is normalised first
+    (setup_arg_value): its single value, else an unparseable_value Unknown. Raises ValueError when
     the mapping does not fit the evidence or the argparse spec (and ValidationError from the
     contract)."""
     answers = dict(answers or {})
@@ -804,21 +810,38 @@ def build_run_plan(
         apply(f"claim:{ca.flag}", ca.flag, ca.value, "claim", claim_ev.evidence_id)
 
     mapped = {sa.setup: sa.flag for sa in mapping.setup_args}
+    unparseable: dict[str, str] = {}  # setup name -> the text with no single value
     for sa in mapping.setup_args:
         ev = setup_ev.get(sa.setup)
         if ev is None:
             raise ValueError(f"setup field {sa.setup!r} is not in the paper setup")
         value = ev.content.get("value")
-        if value is not None:
-            apply(sa.setup, sa.flag, str(value), "paper", ev.evidence_id, attribute=True)
+        if value is None:
+            continue
+        if is_compound_setup_value(str(value)):
+            raise ValueError(
+                f"setup field {sa.setup!r} is compound ({value!r}): split compound setup fields "
+                "(one value per field, each mapped to its own flag), or leave it unmapped"
+            )
+        opt = find_option(spec, sa.flag)
+        use, unit = setup_arg_value(opt, str(value)) if opt is not None else (str(value), None)
+        if use is None:
+            unparseable[sa.setup] = str(value)
+            continue
+        label = None
+        if use != str(value):
+            label = f"normalised from {str(value)!r}" + (f", unit {unit}" if unit else "")
+        apply(sa.setup, sa.flag, use, "paper", ev.evidence_id, label=label, attribute=True)
 
     parsed_ev = next(
         (ev for ev in evidence.values() if ev.locator == f"{ep}#parsed"),
         None,
     )
     for name, ev in setup_ev.items():
-        if ev.content.get("value") is not None or name == "eval_checkpoint":
+        if (ev.content.get("value") is not None and name not in unparseable) or (
+                name == "eval_checkpoint"):  # fmt: skip
             continue
+        pre = f"{UNPARSEABLE} {unparseable[name]!r}: " if name in unparseable else ""
         flag = mapped.get(name)
         if flag:
             opt = find_option(spec, flag)
@@ -830,7 +853,7 @@ def build_run_plan(
             if answer is not None:
                 label = _answer_label(answer, evidence)
                 detail = f"resolved to {answer[0]} ({label}); no argparse flag to set it"
-            notes.append(PlanNote(field=name, status="open", detail=detail))
+            notes.append(PlanNote(field=name, status="open", detail=pre + detail))
             continue
         if answer is not None:
             src: ArgSource = "human" if _is_human(answer[1], evidence) else "paper"
@@ -845,12 +868,14 @@ def build_run_plan(
             value, evid = str(opt.default), parsed_ev.evidence_id
             detail = f"repo default {opt.option_strings[0]} {value}"
         else:
-            notes.append(PlanNote(field=name, status="open", detail="no repo value; stays open"))
+            notes.append(PlanNote(field=name, status="open",
+                                  detail=pre + "no repo value; stays open"))  # fmt: skip
             continue
         assumptions.append(
             Assumption(unknown_id=unknown_id_for(name), value=str(value), evidence_id=evid)
         )
-        notes.append(PlanNote(field=name, status="assumption", detail=detail))
+        notes.append(PlanNote(field=name, status="assumption", detail=pre + detail))
+    assumptions.extend(extra_assumptions)
 
     # applied Reflexion lessons: arg changes (a later lesson replaces an earlier one)
     conversion: Conversion = mapping.conversion

@@ -16,6 +16,7 @@ from reproducer.domain.contracts import ReproSpec
 from reproducer.domain.evidence import make_evidence
 from reproducer.domain.unknowns import (
     Assumption,
+    UnknownOpened,
     UnknownResolved,
     fold_unknowns,
     spec_to_evidence,
@@ -87,9 +88,17 @@ EXPECTED = {
 }
 
 
-def _make_store(root: Path, train_text: str = TRAIN) -> RunStore:
+def _make_store(
+    root: Path,
+    train_text: str = TRAIN,
+    *,
+    extra_files: dict[str, str] | None = None,
+    spec_data: dict[str, Any] | None = None,
+    readme: str = README,
+) -> RunStore:
     store = RunStore(root)
-    spec = ReproSpec.model_validate_json(SPEC.read_text())
+    spec = (ReproSpec.model_validate(spec_data) if spec_data is not None
+            else ReproSpec.model_validate_json(SPEC.read_text()))  # fmt: skip
     paper, opened = spec_to_evidence(spec, "arxiv:1708.04552")
 
     def repo(locator: str, content: dict[str, Any], **kw: Any):  # noqa: ANN202
@@ -103,7 +112,8 @@ def _make_store(root: Path, train_text: str = TRAIN) -> RunStore:
             **kw,
         )
 
-    files = ["README.md", "train.py"]
+    extra = dict(extra_files or {})
+    files = ["README.md", "train.py", *extra]
     inv = repo(
         "inventory",
         {
@@ -114,12 +124,14 @@ def _make_store(root: Path, train_text: str = TRAIN) -> RunStore:
             "docker_files": [],
             "config_files": [],
             "notebooks": [],
-            "python_files": ["train.py"],
+            "python_files": ["train.py", *extra],
             "has_submodules": False,
         },
     )
-    readme = repo("README.md", {"path": "README.md", "text": README}, kind="readme")
+    readme = repo("README.md", {"path": "README.md", "text": readme}, kind="readme")
     train = repo("train.py", {"path": "train.py", "head": train_text, "truncated": False})
+    others = [repo(path, {"path": path, "head": text, "truncated": False})
+              for path, text in extra.items()]  # fmt: skip
     (cand,) = candidate_entrypoints({"train.py": train_text}).candidates
     parsed = repo(
         "train.py#parsed",
@@ -129,7 +141,7 @@ def _make_store(root: Path, train_text: str = TRAIN) -> RunStore:
     )
     base = {ev.evidence_id: ev for ev in (inv, readme, train, parsed)}
     derived = (*command_evidence(base), *metric_line_evidence(base))
-    for ev in (*paper, inv, readme, train, parsed, *derived):
+    for ev in (*paper, inv, readme, train, parsed, *derived, *others):
         store.append_evidence(ev)
     for u in opened:
         store.append_event(u)
@@ -541,7 +553,6 @@ def test_claim_that_does_not_plan_is_reported_and_the_other_planned(
 def test_resolved_non_setup_unknown_keeps_plans_current(tmp_path: Path) -> None:
     """An unknown that is no paper setup field (e.g. dataset_source, resolved by the data
     node) never changes the plan digest: stored plans stay current."""
-    from reproducer.domain.unknowns import UnknownOpened
 
     store = _make_store(tmp_path)
     first = run_orchestrator(store, _fake(_mapping()))
@@ -555,3 +566,73 @@ def test_resolved_non_setup_unknown_keeps_plans_current(tmp_path: Path) -> None:
                                        evidence_id=src.evidence_id))  # fmt: skip
     current = load_current_plans(store)
     assert current.input_digest == first.plan_digest
+
+
+def test_unparseable_setup_value_opens_unknown_instead_of_failing(tmp_path: Path) -> None:
+    data = json.loads(SPEC.read_text())
+    for s in data["setup"]:
+        if s["name"] == "learning_rate":
+            s["value"] = "0.1-0.2"
+        if s["name"] == "batch_size":
+            s["value"] = "128 images"
+    store = _make_store(tmp_path, spec_data=data)
+    out = run_orchestrator(store, _fake(_mapping()))
+    assert out.ok, out.errors
+    for p in out.plans:
+        args = {a.flag: a for a in p.plan.args}
+        assert "unk:learning_rate" in p.plan.depends_on_unknowns and p.fidelity == "inferred"
+        assert "--learning_rate" not in args  # the repo default 0.1 is assumed, not passed
+        assert "unk:batch_size" not in p.plan.depends_on_unknowns  # 128 is its single value
+    events = store.load_events()
+    evidence = store.load_evidence()
+    [opened] = [e for e in events if isinstance(e, UnknownOpened)
+                and e.unknown_id == "unk:learning_rate"]  # fmt: skip
+    assert evidence[opened.evidence_id].content["value"] == "0.1-0.2"  # the paper_setup record
+    assert fold_unknowns(events, evidence)["unk:learning_rate"].status == "open"
+
+
+TRAIN_RE = TRAIN.replace(
+    "parser.add_argument('--seed', type=int, default=0)\n",
+    "parser.add_argument('--seed', type=int, default=0)\n"
+    "parser.add_argument('--p', type=float, default=0)\n"
+    "parser.add_argument('--sh', type=float, default=0.3)\n"
+    "parser.add_argument('--r1', type=float, default=0.2)\n",
+)
+
+
+def test_compound_setup_field_is_sent_back_to_split_and_the_parts_are_planned(
+    tmp_path: Path,
+) -> None:
+    data = json.loads(SPEC.read_text())
+    loc = data["setup"][0]["location"]
+    for name, value in (("re_params", "p=0.5, sl=0.02, sh=0.4, r1=0.3"), ("re_p", "0.5"),
+                        ("re_sl", "0.02"), ("re_sh", "0.4"), ("re_r1", "0.3")):  # fmt: skip
+        data["setup"].append({"name": name, "value": value, "location": loc,
+                              "quote": f"Random Erasing {value}"})  # fmt: skip
+    store = _make_store(tmp_path, TRAIN_RE, spec_data=data)
+    compound = _mapping()
+    for c in compound["claims"]:
+        c["setup_mappings"].append({"setup_name": "re_params", "flag": "--p"})
+    split = _mapping()
+    for c in split["claims"]:
+        c["setup_mappings"] += [{"setup_name": f"re_{n}", "flag": f"--{n}"}
+                                for n in ("p", "sh", "r1")]  # fmt: skip
+    split["unmapped_setup"].append({"setup_name": "re_sl", "reason": "no --sl flag"})
+    prompts: list[str] = []
+
+    def answer(system: str, prompt: str) -> str:
+        prompts.append(prompt)
+        return json.dumps(split if len(prompts) > 1 else compound)
+
+    out = run_orchestrator(store, FakeLLM(answer))
+    assert out.ok, out.errors
+    assert len(prompts) == 2 and "split compound setup fields" in prompts[1]
+    for p in out.plans:
+        args = {a.flag: (a.value, a.source) for a in p.plan.args}
+        assert {f: args[f] for f in ("--p", "--sh", "--r1")} == {
+            "--p": ("0.5", "paper"),
+            "--sh": ("0.4", "paper"),
+            "--r1": ("0.3", "paper"),
+        }
+        assert p.command.endswith("--p 0.5 --sh 0.4 --r1 0.3")
+        assert not any(u in p.plan.depends_on_unknowns for u in ("unk:re_params", "unk:re_p"))

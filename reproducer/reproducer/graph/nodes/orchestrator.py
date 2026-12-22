@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from reproducer.domain.architecture import ArchCheck, check_architecture
 from reproducer.domain.contracts import (
     ArgOption,
     ClaimMap,
@@ -86,8 +87,9 @@ from reproducer.domain.run_plan import (
 )
 from reproducer.domain.run_plan import ClaimMapping as PlanMapping
 from reproducer.domain.run_plan import metric_conversions as build_metric_conversions
+from reproducer.domain.setup_value import UNPARSEABLE
 from reproducer.domain.train_config import train_config_evidence
-from reproducer.domain.unknowns import Assumption, fold_unknowns
+from reproducer.domain.unknowns import Assumption, UnknownOpened, fold_unknowns, unknown_id_for
 from reproducer.graph.eviction import call_with_eviction, markdown_sections, shrink_prompt
 from reproducer.graph.nodes.subtasks import load_repo_facts
 from reproducer.providers.git import read_text
@@ -786,6 +788,7 @@ class PlannedClaim:
     tolerance: Evidence
     evidence: Evidence  # run_plan
     fidelity: str  # "spec_faithful" | "inferred"
+    architecture: Evidence | None = None  # architecture_check (domain/architecture.py)
 
     @property
     def command(self) -> str:
@@ -811,6 +814,47 @@ class OrchestratorOutcome:
 
 
 DATASET_NOT_IN_REPO = "dataset_not_in_repo"
+ARCHITECTURE_NOT_IN_REPO = "architecture_not_in_repo"
+ARCHITECTURE_MISMATCH = "architecture_mismatch"
+ARCH_UNKNOWN = "architecture"  # Unknown(architecture): the claim's model cannot be checked
+ARCH_DEPTH_UNKNOWN = "architecture_depth"  # Unknown(depth): matched, depth not derivable
+
+
+def architecture_check_evidence(cid: str, check: ArchCheck, source: str,
+                                claim_ev: Evidence) -> Evidence:  # fmt: skip
+    """The architecture check of one plan, with the factory it resolved (the evidence)."""
+    return make_evidence(
+        kind="architecture_check", source=source, locator=f"architecture:{cid}",
+        content={"claim_id": cid, **check.as_content()},
+        confidence="derived", authority="rule", links=(claim_ev.evidence_id,),
+    )  # fmt: skip
+
+
+def arch_unknown_evidence(name: str) -> Evidence:
+    """The record an architecture Unknown is opened on (one per name, the same every time,
+    so re-opening it never conflicts)."""
+    return make_evidence(
+        kind="architecture_check", source="rule:architecture", locator=f"unknown:{name}",
+        content={"unknown": name, "reason": "the claim's model (or its depth) is not "
+                 "established by the repo code; see the claims' architecture_check records"},
+        confidence="derived", authority="rule",
+    )  # fmt: skip
+
+
+def arch_unknowns(check: ArchCheck) -> tuple[str, ...]:
+    """Unknowns an architecture check leaves: architecture when the claim names a model the
+    repo side cannot be resolved against; architecture_depth when it matched without a
+    derivable depth. A claim naming no model leaves none (nothing claimed to check)."""
+    if check.status == "unknown" and check.claim_model is not None:
+        return (ARCH_UNKNOWN,)
+    if check.status == "accepted" and check.depth_unknown:
+        return (ARCH_DEPTH_UNKNOWN,)
+    return ()
+
+
+def unparseable_setup(notes: Sequence[PlanNote]) -> tuple[str, ...]:
+    """Setup fields whose paper value had no single value (build_run_plan notes)."""
+    return tuple(dict.fromkeys(n.field for n in notes if n.detail.startswith(UNPARSEABLE)))
 
 
 def dataset_unreachable(
@@ -864,33 +908,70 @@ def plan_claims(
     digest: str,
     answers: Answers | None = None,
     lessons: Mapping[str, Sequence[LessonOverride]] | None = None,
-) -> tuple[list[PlannedClaim], list[str]]:
+    read: Callable[[str], str | None] | None = None,
+) -> tuple[list[PlannedClaim], list[str], list[Evidence]]:
     """Per claim (in mapping order): RunPlan via build_run_plan + run_plan evidence (pure).
     digest: the plan digest stored on each run_plan; answers: resolved unknowns; lessons:
-    claim_id -> applied lesson changes."""
+    claim_id -> applied lesson changes. read (repo file text): the semantic architecture
+    check runs on each plan (domain/architecture.py): rejected -> a plan failure
+    "architecture_mismatch: ... use <flag> <value>"; not_in_repo -> "not_planned:
+    architecture_not_in_repo (<model>)"; an Unknown -> assumed (the plan depends on it, so the
+    claim is capped at inferred). Returns (plans, errors, architecture_check evidence)."""
     claims = paper_claims(evidence)
     setup = paper_setup_evidence(evidence)
     paper_values = {n: ev.content.get("value") for n, ev in setup.items()}
     check_notes, devs = setup_check_notes(mapping, paper_values, mapping_evidence.evidence_id)
     planned: list[PlannedClaim] = []
     errors: list[str] = []
+    checks: list[Evidence] = []
     for cm in mapping.claims:
         claim, claim_ev = claims[cm.claim_id]
         unreachable = dataset_unreachable(claim, cm, evidence, target.source)
         if unreachable is not None:
             errors.append(f"{cm.claim_id}: {unreachable}")
             continue
-        try:
-            plan, assumptions, notes = build_run_plan(
-                claim,
-                to_plan_mapping(cm, target, context),
+        arch_ev: Evidence | None = None
+
+        def build(extra: Sequence[Assumption] = ()) -> Any:
+            return build_run_plan(
+                claim,  # noqa: B023
+                to_plan_mapping(cm, target, context),  # noqa: B023
                 evidence,
                 target.argparse_spec,
                 setup.values(),
                 repo_files=target.repo_files,
                 answers=answers,
-                lessons=(lessons or {}).get(cm.claim_id, ()),
+                lessons=(lessons or {}).get(cm.claim_id, ()),  # noqa: B023
+                extra_assumptions=extra,
             )
+
+        try:
+            plan, assumptions, notes = build()
+            if read is not None:
+                check = check_architecture(
+                    claim, target.argparse_spec, [(a.flag, a.value) for a in plan.args], read,
+                    target.repo_files, target.entrypoint,
+                )  # fmt: skip
+                arch_ev = architecture_check_evidence(cm.claim_id, check, target.source,
+                                                      claim_ev)  # fmt: skip
+                checks.append(arch_ev)
+                if check.status == "rejected":
+                    errors.append(f"{cm.claim_id}: {ARCHITECTURE_MISMATCH}: {check.reason}; use "
+                                  f"{check.flag} {check.suggestion}")  # fmt: skip
+                    continue
+                if check.status == "not_in_repo":
+                    model = check.claim_model.text if check.claim_model else "?"
+                    errors.append(f"{cm.claim_id}: {NOT_PLANNED}: {ARCHITECTURE_NOT_IN_REPO} "
+                                  f"({model}): {check.reason}")  # fmt: skip
+                    continue
+                extra = [Assumption(unknown_id=unknown_id_for(n), value=str(check.value or "-"),
+                                    evidence_id=arch_ev.evidence_id)
+                         for n in arch_unknowns(check)]  # fmt: skip
+                if extra:  # capped: the plan depends on the Unknown (an accepted check is
+                    # recorded in architecture_check only, so stored plans stay current)
+                    plan, assumptions, notes = build(extra)
+                    notes = (*notes, PlanNote(field="architecture", status="assumption",
+                                              detail=check.reason))  # fmt: skip
             argv = tuple(render_command(plan, target.argparse_spec))
         except ValueError as e:  # includes pydantic ValidationError
             errors.append(f"{cm.claim_id}: {e}")
@@ -938,9 +1019,10 @@ def plan_claims(
                 tolerance=tol,
                 evidence=ev,
                 fidelity=fidelity,
+                architecture=arch_ev,
             )
         )
-    return planned, errors
+    return planned, errors, checks
 
 
 def _prepare(
@@ -1331,9 +1413,10 @@ def load_current_plans(
     )
     answers = resolved_answers(store.load_events(), evidence)
     digest = plan_digest(mdigest, answers, applied_lesson_ids(evidence))
-    planned, errors = plan_claims(
+    _, _, repo = repo_evidence(evidence)
+    planned, errors, _ = plan_claims(
         mapping, mapping_ev, evidence, target, context, tolerances, digest, answers,
-        lesson_overrides(evidence),
+        lesson_overrides(evidence), read=_code_reader(repo, repo_dir),
     )  # fmt: skip
     if errors and not partial:
         raise ValueError(f"stored mapping no longer plans: {errors}")
@@ -1496,16 +1579,58 @@ def run_orchestrator(
     events = store.load_events()
     answers = resolved_answers(events, evidence)
     pdigest = plan_digest(digest, answers, applied_lesson_ids(evidence))
-    planned, errors = plan_claims(
+    _, _, repo = repo_evidence(evidence)
+    read = _code_reader(repo, repo_dir)
+    planned, errors, checks = plan_claims(
         mapping, mapping_ev, evidence, target, context, tolerances, pdigest, answers,
-        lesson_overrides(evidence),
+        lesson_overrides(evidence), read=read,
     )  # fmt: skip
+    mismatch = [e for e in errors if f": {ARCHITECTURE_MISMATCH}: " in e]
+    if mismatch and rule_mapper is None and (llm is not None or llm_factory is not None):
+        # back to the orchestrator once, with the fix as feedback
+        for ev in checks:
+            store.append_evidence(ev)
+        feedback = ("\n\n## Architecture check (code) rejected your mapping; fix it\n"
+                    + "\n".join(f"- {e}" for e in mismatch))  # fmt: skip
+        notes += [f"architecture check: {e}" for e in mismatch]
+        llm = llm or llm_factory()  # type: ignore[misc]
+        retry = call_with_eviction(
+            llm, orchestrator_prompt_builder(prompt + feedback), schema=ClaimMapping,
+            context=context, max_tokens=max_tokens, max_retries=max_retries,
+            required_context=("evidence_ids", "repo_files"), examples=ORCHESTRATOR_EXAMPLES,
+            give_up=orchestrator_give_up,
+        )  # fmt: skip
+        attempts += retry.result.attempts
+        notes += retry.result.errors
+        if retry.result.ok and retry.result.value is not None:
+            mapping = retry.result.value
+            mapping_ev = make_evidence(
+                kind="claim_mapping", source=target.source,
+                locator=f"{ORCHESTRATOR_NODE}:claim_mapping",
+                content={"input_digest": digest, "mapping": mapping.model_dump(mode="json"),
+                         "gate_attempts": retry.result.attempts,
+                         "architecture_feedback": mismatch},
+                confidence="derived", authority="llm",
+                links=[*_cited_ids(mapping), *(f.evidence_id for f in facts)],
+            )  # fmt: skip
+            store.append_evidence(mapping_ev)
+            evidence = {**evidence, mapping_ev.evidence_id: mapping_ev}
+            reused = False
+            planned, errors, checks = plan_claims(
+                mapping, mapping_ev, evidence, target, context, tolerances, pdigest, answers,
+                lesson_overrides(evidence), read=read,
+            )  # fmt: skip
     errors += [f"{cid}: {why}" for cid, why in unplanned_of(mapping_ev).items()]
+    for ev in checks:
+        store.append_evidence(ev)
+    opened = _open_plan_unknowns(store, events, planned, paper_setup_evidence(evidence))
+    events = (*events, *opened)
     for p in planned:
         store.append_evidence(p.evidence)
 
     # Assumption events: open unknowns each plan depends on; none for resolved ones, none twice
     stored = {**evidence, **{p.evidence.evidence_id: p.evidence for p in planned}}
+    stored.update({ev.evidence_id: ev for ev in store.load_evidence().values()})
     states = fold_unknowns(events, stored)
     have = {(e.unknown_id, e.value, e.evidence_id) for e in events if isinstance(e, Assumption)}
     written: list[Assumption] = []
@@ -1543,6 +1668,34 @@ def run_orchestrator(
         reused=reused,
         plan_digest=pdigest,
     )
+
+
+def _open_plan_unknowns(
+    store: RunStore,
+    events: Sequence[Any],
+    planned: Sequence[PlannedClaim],
+    setup: Mapping[str, Evidence],
+) -> list[UnknownOpened]:
+    """Open the Unknowns plans found (once each): architecture / architecture_depth (on their
+    stable opener record) and setup fields whose paper value had no single value
+    (unparseable_value, on the paper_setup evidence, like the spec's own Unknowns)."""
+    have = {e.unknown_id for e in events if isinstance(e, UnknownOpened)}
+    out: list[UnknownOpened] = []
+    for p in planned:
+        names = [(n, arch_unknown_evidence(n)) for n in (ARCH_UNKNOWN, ARCH_DEPTH_UNKNOWN)
+                 if unknown_id_for(n) in p.plan.depends_on_unknowns]  # fmt: skip
+        names += [(n, setup[n]) for n in unparseable_setup(p.notes) if n in setup]
+        for name, opener in names:
+            uid = unknown_id_for(name)
+            if uid in have:
+                continue
+            if opener.kind == "architecture_check":
+                store.append_evidence(opener)
+            ev = UnknownOpened(unknown_id=uid, name=name, evidence_id=opener.evidence_id)
+            store.append_event(ev)
+            have.add(uid)
+            out.append(ev)
+    return out
 
 
 def tolerance_summary(tolerance: Evidence) -> str:

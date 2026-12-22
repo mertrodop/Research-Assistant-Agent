@@ -246,7 +246,7 @@ BAD_CASES = [
     ("unknown flag", _mutate(["claims", 0, "setup_mappings", 1, "flag"], "--lr"), "not an arg"),
     (
         "paper value does not fit the flag",
-        _mutate(["claims", 0, "setup_mappings", 1, "setup_name"], "optimizer"),
+        _mutate(["claims", 0, "setup_mappings", 1, "setup_name"], "momentum"),
         "not a valid int",
     ),
     (

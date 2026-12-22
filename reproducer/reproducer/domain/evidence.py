@@ -149,6 +149,11 @@ EvidenceKind = Literal[
     "claim_crashed",  # an unexpected exception in one claim worker (rule, derived): {claim_id,
     # phase plan | run, exception_type, message, traceback_tail}; the other claims go on and
     # the claim stays open: not_planned | run_failed: internal_error
+    "architecture_check",  # the semantic architecture check of a run plan (rule, derived;
+    # domain/architecture.py): {claim_id, status accepted | rejected | not_in_repo | unknown,
+    # reason, flag, value, claim_model, factory {value, name, path, line, construction, depth,
+    # depth_source, via, text}, suggestion, depth_unknown}; links: the paper_claim. Also the
+    # stable record Unknown(architecture | architecture_depth) is opened on: {unknown, reason}
     "workdir_cleaned",  # the kept working copy of an abandoned (restarted, not resumed) run,
     # deleted once the claim's replacement run was scored (rule, derived): {claim_id, run_id,
     # bytes, path, replacement_run_id, run_restarted_id}; links: run_restarted + replacement
