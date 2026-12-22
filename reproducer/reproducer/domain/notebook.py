@@ -354,3 +354,78 @@ def cell_error(nb: Mapping[str, Any] | None) -> dict[str, Any] | None:
                 return {"cell": i, "ename": str(out.get("ename", "")),
                         "evalue": _ANSI_RE.sub("", str(out.get("evalue", "")))}  # fmt: skip
     return None
+
+
+# --- write paths outside the workdir (known fix colab_path_mount) ---------------------------
+
+MOUNTS_DIR = "_mounts"  # under the run workdir: the host side of each write-path mount
+COLAB_ROOT = "/content"  # Colab's working dir: every /content path mounts at /content
+# never a mount target (system dirs, ours): a write there stays a failure of the run
+DENIED_MOUNT_ROOTS = ("/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/opt",
+                      "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/usr", "/var", "/tmp",
+                      "/work", "/out", "/hf")  # fmt: skip
+_ABS_LITERAL_RE = re.compile(r"""(['"])(/[^'"\s{}]+)\1""")
+_WRITE_HINT_RE = re.compile(
+    r"""['"](?:w|a|x|wb|ab|xb|w\+|a\+)['"]|mode\s*=|\.to_(?:csv|json|pickle|parquet|excel|"""
+    r"""html|feather)\(|savefig\(|\.save(?:_pretrained)?\(|makedirs\(|mkdir\(|"""
+    r"""write_(?:text|bytes)\(|\.dump\(|copy(?:file|tree)?\(|move\("""
+)
+
+
+class PathMount(_Frozen):
+    """A writable dir the notebook expects outside the workdir: `target` (container path) is
+    bind-mounted from <run workdir>/_mounts/<target> (fresh, empty); paths = the literals."""
+
+    target: str
+    paths: tuple[str, ...]
+
+    @property
+    def host_rel(self) -> str:
+        return f"{MOUNTS_DIR}/{self.target.lstrip('/')}"
+
+
+def _mount_target(path: str, line: str) -> str | None:
+    import posixpath
+
+    p = posixpath.normpath(path)
+    if p == COLAB_ROOT or p.startswith(COLAB_ROOT + "/"):
+        return COLAB_ROOT
+    last = p.rsplit("/", 1)[-1]
+    is_dir = "." not in last and re.search(r"makedirs\(|mkdir\(", line) is not None
+    target = p if is_dir else posixpath.dirname(p)
+    if target in ("/", "") or any(target == r or target.startswith(r + "/")
+                                  for r in DENIED_MOUNT_ROOTS):  # fmt: skip
+        return None
+    return target
+
+
+def write_mounts(nb: Mapping[str, Any]) -> tuple[PathMount, ...]:
+    """The dirs outside the workdir the notebook's code writes to: absolute path literals in
+    code lines (not comments; run on the shimmed copy, so Colab / shell lines that never run
+    are not read) under /content (Colab's working dir: written or read, it must exist), or on
+    a line that writes (open(..., 'w'), .to_csv, savefig, json.dump, makedirs, ...). A path
+    held in a variable set on another line is seen only under /content. Nested targets fold
+    into the outer one; system dirs (DENIED_MOUNT_ROOTS) are never mounted."""
+    found: dict[str, list[str]] = {}
+    for _, src, _ in code_cells(nb):
+        for line in src.splitlines():
+            if line.lstrip().startswith("#") or SHIM_MARK in line:
+                continue  # a comment, or a shimmed Colab line (never runs)
+            code = line
+            for m in _ABS_LITERAL_RE.finditer(code):
+                path = m.group(2)
+                colab = path == COLAB_ROOT or path.startswith(COLAB_ROOT + "/")
+                if not colab and _WRITE_HINT_RE.search(code) is None:
+                    continue
+                target = _mount_target(path, code)
+                if target is not None:
+                    found.setdefault(target, []).append(path)
+    kept: list[str] = []
+    for t in sorted(found):
+        if not any(t.startswith(k + "/") for k in kept):
+            kept.append(t)
+    return tuple(
+        PathMount(target=k, paths=tuple(dict.fromkeys(
+            p for t, ps in found.items() if t == k or t.startswith(k + "/") for p in ps)))
+        for k in kept
+    )  # fmt: skip

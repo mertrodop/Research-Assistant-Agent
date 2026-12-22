@@ -55,6 +55,7 @@ from reproducer.graph.nodes.shared_runs import (
 )
 from reproducer.graph.nodes.smoke import SmokeResult, make_build, prepare_smoke, run_smoke
 from reproducer.providers.store import RunStore, make_ref
+from reproducer.rules.known_fixes import colab_path_mount_evidence
 
 PrerunStatus = Literal["ran", "already_ran", "awaiting_approval", "rejected", "skipped"]
 SUBJECT = "notebook:{path}"
@@ -211,6 +212,12 @@ def prerun_notebooks(
                 missing=missing, links=(filed.evidence_id, held.evidence_id),
             )  # fmt: skip
             store.append_evidence(run_ev)
+            if res.notebook is not None and res.notebook.get("path_mounts"):
+                store.append_evidence(
+                    colab_path_mount_evidence(
+                        res.notebook, source=setup.source, run_evidence_id=run_ev.evidence_id
+                    )
+                )
         except BaseException:
             release_gpu(store, held, "crashed")
             raise

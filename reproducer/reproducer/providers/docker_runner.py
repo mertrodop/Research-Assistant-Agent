@@ -126,6 +126,10 @@ def build_args(tag: str) -> list[str]:
 
 
 DataMounts = Mapping[str, str] | Sequence[tuple[str, str]]
+# never a writable mount target (rw_mounts): system dirs and ours
+WRITE_DENIED_ROOTS = ("/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/opt",
+                      "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/usr", "/var", "/tmp",
+                      "/work", "/out", "/hf")  # fmt: skip
 
 
 def mount_pairs(data_mounts: DataMounts) -> list[tuple[str, str]]:
@@ -158,9 +162,13 @@ def run_args(
     cpus: float = 4.0,
     pids: int = 512,
     tty: bool = False,
+    rw_mounts: DataMounts = (),
 ) -> list[str]:
     """The full `docker run` argument list (see module docstring for the policy). tty: a
-    pseudo-TTY with TTY_ENV (known fix no_tty)."""
+    pseudo-TTY with TTY_ENV (known fix no_tty). rw_mounts (known fix colab_path_mount): a
+    writable (host, container) bind for a dir a notebook writes to outside /work; the host
+    dir must lie inside the workdir (a fresh dir of this run's copy), the target never a
+    reserved or system path (WRITE_DENIED_ROOTS)."""
     if not _NAME_RE.match(name):
         raise ValueError(f"invalid container name {name!r}")
     if not cmd:
@@ -220,9 +228,24 @@ def run_args(
         args.append("-t")
         for k, v in TTY_ENV:
             args += ["-e", f"{k}={v}"]
+    rw = mount_pairs(rw_mounts)
+    for host, container in rw:
+        _check_mount_path(host, "rw mount source")
+        _check_mount_path(container, "rw mount target")
+        if posixpath.normpath(container) != container or container.startswith("//"):
+            raise ValueError(f"rw mount target {container!r} is not a normalized path")
+        if not posixpath.normpath(host).startswith(posixpath.normpath(workdir) + "/"):
+            raise ValueError(f"rw mount source {host!r} is not inside the workdir")
+        if container == "/" or any(container == r or container.startswith(r + "/")
+                                   for r in WRITE_DENIED_ROOTS):  # fmt: skip
+            raise ValueError(f"rw mount target {container!r} is a reserved or system path")
+        if container in targets:
+            raise ValueError(f"rw mount target {container!r} collides with a data mount")
     args += ["-v", f"{workdir}:{WORK_MOUNT}:rw", "-v", f"{out_dir}:{OUT_MOUNT}:rw"]
     for host, container in sorted(pairs, key=lambda hc: (hc[1], hc[0])):
         args += ["-v", f"{host}:{container}:ro"]
+    for host, container in sorted(rw, key=lambda hc: (hc[1], hc[0])):
+        args += ["-v", f"{host}:{container}:rw"]
     args += ["-w", WORK_MOUNT, image, *cmd]
     return args
 
@@ -629,6 +652,7 @@ def run_container(
     gpu_sample_s: float = GPU_SAMPLE_S,
     log_head_bytes: int | None = None,
     log_tail_bytes: int | None = None,
+    rw_mounts: DataMounts = (),
 ) -> RunResult:
     """Run cmd in a locked-down container (run_args). On timeout: docker kill. OOM state is
     read with docker inspect before the container is removed; it is always removed.
@@ -658,7 +682,10 @@ def run_container(
         cpus=cpus,
         pids=pids,
         tty=tty,
+        rw_mounts=[(str(Path(h).resolve()), c) for h, c in mount_pairs(rw_mounts)],
     )
+    for h, _ in mount_pairs(rw_mounts):  # the fresh host dirs of the writable mounts
+        Path(h).mkdir(parents=True, exist_ok=True)
     # HOME first (created by us, writable), then the data mountpoints (may sit below HOME)
     _make_mountpoints(workdir, [CONTAINER_HOME, *(c for _, c in mount_pairs(data_mounts))])
     start = time.monotonic()

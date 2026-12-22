@@ -216,6 +216,10 @@ EvidenceKind = Literal[
     # by terms (execution, observed): the smoke_result fields + {full_run: true, subject
     # 'notebook:<path>', config_digest, run_id, gpu_hours, claims_without_selector}; links: the
     # approval request (if any) and the gpu reservation
+    "selector_observed",  # a validated output selector: our run produced exactly this output
+    # (execution, observed): {claim_id, notebook, selector, run_evidence_id, run_id,
+    # output_selector_evidence_id}; links: the output_selector check, the run. Resolves the
+    # claim's output_selector_<id> / ambiguous_selector_<id> Unknown (value = the selector)
     "notebook_run_reused_as_run",  # execute reads the claims' selectors from that pre-plan run
     # instead of running the notebook again (execution, observed): {notebook,
     # notebook_run_evidence_id, run_id, run_digest, claim_ids}; links: the notebook_run
@@ -330,6 +334,7 @@ class Evidence(_Frozen):
             "pypi_release",
             "notebook_run",
             "notebook_run_reused_as_run",
+            "selector_observed",
         ) and (self.authority != "execution" or self.confidence != "observed"):
             raise ValueError(
                 f"{self.kind} evidence requires authority='execution', confidence='observed'"

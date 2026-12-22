@@ -70,6 +70,7 @@ from reproducer.domain.notebook import (
     metric_text,
     sha256_bytes,
     shim_notebook,
+    write_mounts,
 )
 from reproducer.domain.patching import diff_sha256, error_signature
 from reproducer.domain.smoke_plan import (
@@ -128,9 +129,11 @@ from reproducer.providers.store import RunStore, make_ref
 from reproducer.rules.classify import Classification, ClassifyContext, classify
 from reproducer.rules.frozen import FrozenManifest
 from reproducer.rules.known_fixes import (
+    RECORD_ONLY_FIXES,
     FixAction,
     FixState,
     apply_fix,
+    colab_path_mount_evidence,
     colab_shim_evidence,
     count_attempts,
     fix_for,
@@ -359,10 +362,13 @@ def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResul
         def collect(w: Path) -> None:
             collected.extend(fresh_files(w, started_wall, inp.notebook.shipped))  # type: ignore[union-attr]
 
+    # known fix colab_path_mount: a fresh writable dir of the run copy at each path the
+    # notebook writes to outside /work (its files then count as fresh run outputs)
+    rw = [(str(work / m["host"]), m["target"]) for m in (nb_info or {}).get("path_mounts", ())]
     start = time.monotonic()
     res = container(
         "run", plan.argv, work, time_box if time_box is not None else inp.timeout_s,
-        before_cleanup=collect, data_mounts=inp.data_mounts,
+        before_cleanup=collect, data_mounts=inp.data_mounts, **({"rw_mounts": rw} if rw else {}),
     )  # fmt: skip
     duration = res.duration_s or (time.monotonic() - start)
     text = _read(logs["run"])
@@ -434,10 +440,13 @@ def write_notebook_copy(nb: NotebookExec, work: Path) -> dict[str, Any]:
     dest = work / NB_INPUT_DIR / nb.path.rsplit("/", 1)[-1]
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(json.dumps(copy))
+    mounts = write_mounts(copy)  # read from the run copy: shimmed lines never run
     return {
         "path": nb.path, "notebook_sha256": sha256_bytes(raw),
         "colab_applied": [c.model_dump(mode="json") for c in applied],
         "colab_skipped": [c.model_dump(mode="json") for c in skipped],
+        **({"path_mounts": [{"target": m.target, "host": m.host_rel, "paths": list(m.paths)}
+                            for m in mounts]} if mounts else {}),
     }  # fmt: skip
 
 
@@ -921,7 +930,8 @@ def prepare_smoke(out: Path, store: RunStore, entrypoint: str | None = None) -> 
         repo_paths=repo_paths, text=text, arguments=arguments, mount_plan=mount_plan,
         fix_state0=fold_fix_state(stored),
         known_fixes0=len({e.evidence_id for e in stored if e.kind == "known_fix"
-                          and (e.content.get("action") or {}).get("kind") != "colab_shim"}),
+                          and (e.content.get("action") or {}).get("kind")
+                          not in RECORD_ONLY_FIXES}),
         critic_state0=fold_critic_state(stored),
         metric_lines=metric_lines, metric_line_nos=tuple(entry_metric), metric_texts=metric_texts,
         ctx=ctx,
@@ -1051,6 +1061,10 @@ def record_iteration(
     if nb is not None and nb.get("colab_applied"):
         shim = colab_shim_evidence(nb, source=source, smoke_evidence_id=smoke_ev.evidence_id)
         store.append_evidence(shim)
+    if nb is not None and nb.get("path_mounts"):
+        store.append_evidence(
+            colab_path_mount_evidence(nb, source=source, run_evidence_id=smoke_ev.evidence_id)
+        )
     if nb is not None and nb.get("unknown_params"):  # a value no parameters cell can take
         opened = {e.unknown_id for e in store.load_events() if isinstance(e, UnknownOpened)}
         for name in nb["unknown_params"]:

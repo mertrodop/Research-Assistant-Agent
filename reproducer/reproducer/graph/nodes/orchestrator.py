@@ -89,13 +89,21 @@ from reproducer.domain.run_plan import ClaimMapping as PlanMapping
 from reproducer.domain.run_plan import metric_conversions as build_metric_conversions
 from reproducer.domain.setup_value import UNPARSEABLE
 from reproducer.domain.train_config import train_config_evidence
-from reproducer.domain.unknowns import Assumption, UnknownOpened, fold_unknowns, unknown_id_for
+from reproducer.domain.unknowns import (
+    Assumption,
+    UnknownOpened,
+    UnknownResolved,
+    fold_unknowns,
+    resolve,
+    unknown_id_for,
+)
 from reproducer.graph.eviction import call_with_eviction, markdown_sections, shrink_prompt
 from reproducer.graph.nodes.shared_runs import (
     AMBIGUOUS_UNKNOWN,
     SELECTOR_UNKNOWN,
     notebook_runs,
     selector_evidence,
+    selector_observed_evidence,
     selectors_prompt,
 )
 from reproducer.graph.nodes.subtasks import load_repo_facts
@@ -1761,6 +1769,7 @@ def run_orchestrator(
     opened = _open_plan_unknowns(store, events, planned, paper_setup_evidence(evidence))
     opened += open_selector_unknowns(store, (*events, *opened), checks)
     events = (*events, *opened)
+    events = (*events, *resolve_selector_unknowns(store, events, checks))
     for p in planned:
         store.append_evidence(p.evidence)
         store.append_evidence(lessons_used_evidence(p, evidence))
@@ -1827,6 +1836,35 @@ def open_selector_unknowns(
         store.append_event(e)
         have.add(uid)
         out.append(e)
+    return tuple(out)
+
+
+def resolve_selector_unknowns(
+    store: RunStore, events: Sequence[Any], checks: Sequence[Evidence]
+) -> tuple[UnknownResolved, ...]:
+    """A selector that validates resolves the claim's open output_selector_<claim_id> and
+    ambiguous_selector_<claim_id> (once; value = the selector). The resolving record is
+    selector_observed (execution, observed: the run produced exactly this output), linked
+    to the output_selector check: rule evidence never resolves an Unknown by itself."""
+    opened = {e.unknown_id: e for e in events if isinstance(e, UnknownOpened)}
+    done = {e.unknown_id for e in events if isinstance(e, UnknownResolved)}
+    out: list[UnknownResolved] = []
+    for ev in checks:
+        if ev.kind != "output_selector" or not ev.content.get("ok"):
+            continue
+        cid = str(ev.content["claim_id"])
+        uids = [unknown_id_for(f.format(claim_id=cid)) for f in (SELECTOR_UNKNOWN,
+                                                                  AMBIGUOUS_UNKNOWN)]  # fmt: skip
+        todo = [u for u in uids if u in opened and u not in done]
+        if not todo:
+            continue
+        obs = selector_observed_evidence(ev)
+        store.append_evidence(obs)
+        for uid in todo:
+            r = resolve(opened[uid], obs, str(ev.content["selector"]))
+            store.append_event(r)
+            done.add(uid)
+            out.append(r)
     return tuple(out)
 
 

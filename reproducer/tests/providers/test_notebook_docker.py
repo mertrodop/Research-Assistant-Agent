@@ -110,3 +110,35 @@ def test_prepare_image_contains_no_repo_files(tmp_path: Path) -> None:
                           tag, "-I", "-c", probe], capture_output=True, text=True,
                          check=True).stdout  # fmt: skip
     assert "WORK False HITS []" in out, out
+
+
+@pytest.mark.docker
+def test_a_notebook_writing_to_content_drive_gets_a_writable_mount(tmp_path: Path) -> None:
+    """Known fix colab_path_mount in the real sandbox (read-only root, network none): the
+    notebook writes /content/drive/MyDrive/x.json; the file reaches the run outputs."""
+    if not _image(NB_IMAGE):
+        pytest.skip(f"no image {NB_IMAGE} (set REPRODUCER_TEST_NB_IMAGE)")
+    from reproducer.domain.output_selector import run_outputs
+    from reproducer.graph.nodes.smoke import NotebookExec, SmokeInputs, run_smoke
+
+    nb = {"cells": [{"cell_type": "code", "metadata": {}, "outputs": [], "execution_count": None,
+                     "source": ["import json, os\n",
+                                "os.makedirs('/content/drive/MyDrive', exist_ok=True)\n",
+                                "json.dump({'esnli': {'xsmall': {'accuracy': 0.9}}},\n",
+                                "          open('/content/drive/MyDrive/x.json', 'w'))"]}],
+          "metadata": FIXTURE["metadata"], "nbformat": 4, "nbformat_minor": 5}  # fmt: skip
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    (clone / "eval.ipynb").write_text(json.dumps(nb))
+    inp = SmokeInputs(image=NB_IMAGE, clone_dir=clone, example="papermill eval.ipynb",
+                      arguments=(), third_party=("json",), local_modules=(),
+                      run_root=tmp_path / "smoke", gpu=False, timeout_s=300, mem="2g",
+                      probe_cmd=("python", "-c", "print('REPRODUCER_PROBE_OK')"),
+                      notebook=NotebookExec(path="eval.ipynb"))  # fmt: skip
+    res = run_smoke(inp)
+    assert res.exit_code == 0, res.log_path.read_text()[-3000:]
+    assert res.notebook is not None
+    assert res.notebook["metric_files"] == ["_mounts/content/drive/MyDrive/x.json"]
+    text = (res.run_dir / "notebook_metrics.txt").read_text()
+    sel = "file:_mounts/content/drive/MyDrive/x.json#esnli.xsmall.accuracy"
+    assert run_outputs(text).selectors()[sel] == 0.9

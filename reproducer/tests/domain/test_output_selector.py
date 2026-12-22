@@ -384,3 +384,46 @@ def test_a_selector_only_mapping_links_the_runs_its_selectors_read() -> None:
     m = ClaimMapping.model_construct(claims=(claim,), unmapped_setup=(), setup_checks=())
     assert _cited_ids(m, {"selector_run_ids": ("run-b", "run-a")}) == ["run-a", "run-b"]
     assert _cited_ids(m) == []  # no context: nothing invented
+
+
+def test_a_validated_selector_resolves_its_open_unknowns(tmp_path: Path) -> None:
+    from reproducer.domain.unknowns import UnknownResolved, fold_unknowns
+    from reproducer.graph.nodes.orchestrator import resolve_selector_unknowns
+
+    store = RunStore(tmp_path / "s")
+    cid = "esnli_xsmall_accu"
+    sel = OutputSelector(notebook=NB, selector="file:results.json#esnli.xsmall.accuracy",
+                         conversion="identity")  # fmt: skip
+    # 1. no run yet: the check fails -> output_selector_<id> opens; an ambiguous run -> the
+    #    ambiguous_selector_<id> opens too
+    no_run = selector_evidence(sel, BY_ID[cid], CLAIMS, None, source=SOURCE, links=("m",))
+    smoke = _smoke(tmp_path, "smoke-1")
+    (tmp_path / "runs" / "smoke-1" / NOTEBOOK_METRICS).write_text(AMBIG_TEXT)
+    amb_run = notebook_runs({smoke.evidence_id: smoke}, tmp_path)[NB]
+    amb = selector_evidence(sel, BY_ID[cid], CLAIMS, amb_run, source=SOURCE, links=("m",))
+    for e in (smoke, no_run, amb):
+        store.append_evidence(e)
+    open_selector_unknowns(store, (), [no_run])
+    open_selector_unknowns(store, store.load_events(), [amb])
+    states = fold_unknowns(store.load_events(), store.load_evidence())
+    names = {s.name: s.status for s in states.values()}
+    assert names == {f"output_selector_{cid}": "open", f"ambiguous_selector_{cid}": "open"}
+    # 2. a run where the selector validates (one match by terms)
+    good = _smoke(tmp_path, "smoke-2")
+    run = notebook_runs({good.evidence_id: good}, tmp_path)[NB]
+    ok = selector_evidence(sel, BY_ID[cid], CLAIMS, run, source=SOURCE, links=("m",))
+    assert ok.content["ok"]
+    store.append_evidence(good)
+    store.append_evidence(ok)
+    got = resolve_selector_unknowns(store, store.load_events(), [ok])
+    assert len(got) == 2 and all(isinstance(r, UnknownResolved) for r in got)
+    evidence = store.load_evidence()
+    states = fold_unknowns(store.load_events(), evidence)  # passes the resolution policy
+    for s in states.values():
+        assert s.status == "resolved" and s.value == sel.selector
+        obs = evidence[str(s.resolved_by)]
+        assert obs.kind == "selector_observed" and obs.confidence == "observed"
+        assert obs.content["output_selector_evidence_id"] == ok.evidence_id
+        assert ok.evidence_id in obs.links and good.evidence_id in obs.links
+    # 3. validated again on a later plan: nothing written twice
+    assert resolve_selector_unknowns(store, store.load_events(), [ok]) == ()

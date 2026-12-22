@@ -40,8 +40,16 @@ from reproducer.domain.smoke_plan import Override
 from reproducer.rules.classify import ASYNC_KWARG_RE, Classification
 
 FixKind = Literal[
-    "prep_dir", "override", "add_package", "add_mount", "tty", "rule_patch", "colab_shim"
+    "prep_dir",
+    "override",
+    "add_package",
+    "add_mount",
+    "tty",
+    "rule_patch",
+    "colab_shim",
+    "colab_path_mount",
 ]
+RECORD_ONLY_FIXES = ("colab_shim", "colab_path_mount")  # records of a run, not fix state / cap
 RULE_SOURCE = ("CLAUDE.md error rulebook: exit!=0 + known pattern -> code fix, zero tokens",)
 
 
@@ -84,7 +92,7 @@ def apply_fix(state: FixState, action: FixAction) -> FixState:
         return state.model_copy(update={"packages": (*state.packages, str(p["package"]))})
     if action.kind == "tty":
         return state.model_copy(update={"tty": True})
-    if action.kind == "colab_shim":  # a record of the run copy, not a state change
+    if action.kind in RECORD_ONLY_FIXES:  # a record of the run copy, not a state change
         return state
     if action.kind == "rule_patch":
         key = f"{p['file']}:{p['line']}"
@@ -223,6 +231,27 @@ def colab_shim_evidence(notebook: Mapping[str, Any], *, source: str,
         content={"action": action.model_dump(mode="json"), "pattern": "colab_cell",
                  "classification_reason": "notebook run on a Colab-only cell"},
         confidence="derived", authority="rule", links=(smoke_evidence_id,),
+    )  # fmt: skip
+
+
+def colab_path_mount_evidence(notebook: Mapping[str, Any], *, source: str,
+                              run_evidence_id: str) -> Evidence:  # fmt: skip
+    """known_fix (rule, derived) for the dirs outside the workdir a notebook writes to, each
+    given as a fresh writable bind mount under the run workdir (no cell edited): {action
+    {kind colab_path_mount, params {notebook, mounts [{target, host, paths}]}}, pattern
+    colab_write_path}; linked to the run's smoke / notebook_run evidence. Zero tokens."""
+    mounts = list(notebook.get("path_mounts") or [])
+    action = FixAction(kind="colab_path_mount",
+                       params={"notebook": notebook.get("path"), "mounts": mounts},
+                       reason="the notebook writes outside the workdir at "
+                              f"{[m['target'] for m in mounts]}: a fresh writable dir of the "
+                              "run workdir is mounted there (no cell changed)")  # fmt: skip
+    return make_evidence(
+        kind="known_fix", source=source,
+        locator=f"known_fix:{run_evidence_id[:12]}:colab_path_mount",
+        content={"action": action.model_dump(mode="json"), "pattern": "colab_write_path",
+                 "classification_reason": "notebook writes to a path outside the workdir"},
+        confidence="derived", authority="rule", links=(run_evidence_id,),
     )  # fmt: skip
 
 

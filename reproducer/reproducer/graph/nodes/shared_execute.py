@@ -70,7 +70,7 @@ from reproducer.graph.nodes.shared_runs import (
 )
 from reproducer.graph.nodes.smoke import make_build, prepare_smoke, run_smoke
 from reproducer.providers.store import RunStore, make_ref
-from reproducer.rules.known_fixes import FixState
+from reproducer.rules.known_fixes import FixState, colab_path_mount_evidence
 
 
 def is_selector_plan(p: PlannedClaim) -> bool:
@@ -316,6 +316,7 @@ def run_selector_plans(
         except OSError:
             pass
         log_ref = make_ref(out, res.log_path)
+        mount_logged = False
         for p in todo:
             result, reading = selector_result(
                 p, text, run_id=res.run_dir.name, exit_code=res.exit_code,
@@ -328,6 +329,13 @@ def run_selector_plans(
                                        p.plan.metric_source.metric_line_evidence_id),
                                       timed_out=res.timed_out)  # fmt: skip
             store.append_evidence(ev)
+            if not mount_logged and res.notebook is not None and res.notebook.get("path_mounts"):
+                store.append_evidence(
+                    colab_path_mount_evidence(
+                        res.notebook, source=setup.source, run_evidence_id=ev.evidence_id
+                    )
+                )
+                mount_logged = True
             report = RunReport(result=result, reading=reading, evidence=ev, run_dir=res.run_dir,
                                artifacts=(), timed_out=res.timed_out,
                                oom_killed=res.oom_killed)  # fmt: skip

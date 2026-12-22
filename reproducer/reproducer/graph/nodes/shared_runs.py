@@ -172,6 +172,22 @@ def selector_evidence(
     )
 
 
+def selector_observed_evidence(check: Evidence) -> Evidence:
+    """What our run produced for a validated selector (execution, observed): the selector is
+    one numeric output of that run; links the output_selector check and the run. It resolves
+    the claim's output_selector_ / ambiguous_selector_ Unknown."""
+    c = check.content
+    return make_evidence(
+        kind="selector_observed", source=check.source,
+        locator=f"selector_observed:{c['claim_id']}",
+        content={"claim_id": c["claim_id"], "notebook": c["notebook"],
+                 "selector": c["selector"], "run_evidence_id": c["run_evidence_id"],
+                 "run_id": c["run_id"], "output_selector_evidence_id": check.evidence_id},
+        confidence="observed", authority="execution",
+        links=[check.evidence_id, *([c["run_evidence_id"]] if c.get("run_evidence_id") else [])],
+    )  # fmt: skip
+
+
 def eval_only(evidence: Mapping[str, Evidence], source: str, notebook: str) -> bool:
     """Subtask C's workflow names no train script (or not this notebook as one)."""
     wf = [ev for ev in evidence.values() if ev.kind == "workflow" and ev.source == source]
