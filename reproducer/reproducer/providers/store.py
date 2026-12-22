@@ -24,6 +24,7 @@ import os
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, TypeVar
 
@@ -46,6 +47,8 @@ EVIDENCE_FILE = "evidence.jsonl"
 EVENTS_FILE = "unknown_events.jsonl"
 LLM_CALLS_FILE = "llm_calls.jsonl"  # telemetry (CallRecord), not evidence; no dedupe
 RUN_LOCK_FILE = "run.lock"  # held by `run` for its whole duration (one run per store)
+BUDGET_LOCK_FILE = "budget.lock"  # held while a GPU reservation is checked and written
+STORE_FILES = (EVIDENCE_FILE, EVENTS_FILE, LLM_CALLS_FILE)
 
 UnknownEventT = UnknownOpened | UnknownResolved | Assumption
 T = TypeVar("T")
@@ -154,6 +157,60 @@ def run_lock(root: Path) -> Iterator[Path]:
             fcntl.flock(f.fileno(), fcntl.LOCK_UN)
     finally:
         f.close()
+
+
+_BUDGET_THREAD_LOCK = threading.Lock()
+
+
+@contextmanager
+def budget_lock(root: Path) -> Iterator[None]:
+    """Blocking exclusive lock for a GPU-budget check + append (graph/nodes/execute.py
+    reserve_gpu): a thread lock for the workers of this process and an fcntl.flock on
+    <root>/budget.lock for any other process. The file is never deleted."""
+    path = Path(root) / BUDGET_LOCK_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _BUDGET_THREAD_LOCK, open(path, "a+b") as f, _flocked(f, fcntl.LOCK_EX):
+        yield
+
+
+@dataclass(frozen=True)
+class TornTail:
+    """A store file's bytes after its last newline (a torn write)."""
+
+    path: Path
+    offset: int  # where the torn bytes start (the file is cut back to this size)
+    data: bytes
+
+
+def torn_tail(path: Path) -> TornTail | None:
+    """The file's bytes after its last newline, if any (read-only); None for a missing file,
+    an empty one or one that ends with a newline."""
+    try:
+        raw = Path(path).read_bytes()
+    except FileNotFoundError:
+        return None
+    if not raw or raw.endswith(b"\n"):
+        return None
+    cut = raw.rfind(b"\n") + 1
+    return TornTail(Path(path), cut, raw[cut:])
+
+
+def move_torn_tail(tail: TornTail, stamp: str) -> Path:
+    """Copy the torn bytes to <file>.torn-<stamp> (fsynced, never overwriting), then cut the
+    file back to its last newline under the file's exclusive lock. Refuses (ValueError) when
+    the file changed since the tail was read. Returns the new file's path. Nothing is
+    deleted: the bytes live on in the .torn file."""
+    dest = tail.path.with_name(f"{tail.path.name}.torn-{stamp}")
+    with open(tail.path, "r+b") as f, _flocked(f, fcntl.LOCK_EX):
+        f.seek(tail.offset)
+        if f.read() != tail.data:
+            raise ValueError(f"{tail.path}: changed since it was checked; run repair again")
+        with open(dest, "xb") as out:
+            _write_durable(out, tail.data)
+        f.truncate(tail.offset)
+        f.flush()
+        os.fsync(f.fileno())
+    return dest
 
 
 def lock_holder(root: Path) -> str | None:

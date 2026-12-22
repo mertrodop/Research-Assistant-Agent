@@ -112,6 +112,7 @@ evidence. Re-running `reproduce` resumes and proceeds with the decisions.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -151,7 +152,13 @@ from reproducer.domain.eval_report import (
     report_json,
 )
 from reproducer.domain.evaluate import ClaimEvaluation, display_metrics
-from reproducer.domain.evidence import BASELINE_SYSTEM, Evidence, system_tag, without_system
+from reproducer.domain.evidence import (
+    BASELINE_SYSTEM,
+    Evidence,
+    make_evidence,
+    system_tag,
+    without_system,
+)
 from reproducer.domain.inventory import RepoInventory
 from reproducer.domain.ledger import (
     Tolerance,
@@ -317,12 +324,16 @@ from reproducer.providers.llm import (
     parse_spec,
 )
 from reproducer.providers.store import (
+    EVIDENCE_FILE,
+    STORE_FILES,
     NotARunStore,
     RunLocked,
     RunStore,
     UnknownEventT,
+    move_torn_tail,
     resolve_ref,
     run_lock,
+    torn_tail,
 )
 from reproducer.providers.vault import run_files  # noqa: F401  (re-exported for callers)
 from reproducer.rules.classify import ClassifyContext
@@ -1791,6 +1802,9 @@ def print_claim_run(r: ClaimRun, out_dir: Path) -> None:
               f"metrics {format_metrics(shown, r.decimals)}); skipped")  # fmt: skip
     elif r.status == "preflight_only":
         print("  status:       pre-flight only (no full run started)")
+    elif r.status == "skipped" and r.refusal is not None:
+        print(f"  status:       skipped: budget_refused {r.refusal.evidence_id[:12]} "
+              f"({r.refusal.content.get('reason')})")  # fmt: skip
     elif r.status == "skipped":
         print("  status:       skipped (see decision)")
     elif r.status == "awaiting_approval":
@@ -2361,6 +2375,51 @@ def _read_store(out_dir: Path) -> RunStore | None:
         return None
 
 
+def _cmd_repair_store(args: argparse.Namespace) -> int:
+    """--check: read-only, reports each store file's torn (newline-less) final line; exit 1
+    if there is one, else 0. Without --check (holds run.lock; refused while a run is in
+    progress): moves each torn tail to <file>.torn-<UTC timestamp> (never deleted), cuts the
+    file back to its last newline and appends one store_repaired record per file."""
+    out_dir = Path(args.out)
+    if not (out_dir / EVIDENCE_FILE).is_file():
+        print(f"error: {out_dir}: not a run store (no {EVIDENCE_FILE})", file=sys.stderr)
+        return 2
+    torn = [t for name in STORE_FILES if (t := torn_tail(out_dir / name)) is not None]
+    for t in torn:
+        print(f"torn:           {t.path.name}: {len(t.data)} bytes after the last newline "
+              f"(offset {t.offset}): {t.data[:80]!r}")  # fmt: skip
+    if not torn:
+        print(f"ok:             no torn line in {', '.join(STORE_FILES)}")
+        return 0
+    if args.check:
+        print(f"next:           `repair-store --out {out_dir}` moves it aside (never deleted)")
+        return 1
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    try:
+        with run_lock(out_dir):
+            moved = [(t, move_torn_tail(t, stamp)) for t in torn]
+            store = RunStore(out_dir, create=False)
+            for t, dest in moved:
+                ev = make_evidence(
+                    kind="store_repaired", source="repair-store", locator=t.path.name,
+                    content={"file": t.path.name, "torn_path": dest.name,
+                             "torn_bytes": len(t.data),
+                             "torn_sha256": hashlib.sha256(t.data).hexdigest(),
+                             "offset": t.offset, "at": stamp},
+                    confidence="derived", authority="rule",
+                )  # fmt: skip
+                store.append_evidence(ev)
+                print(f"moved:          {t.path.name} torn tail -> {dest.name}; "
+                      f"store_repaired {ev.evidence_id[:12]}")  # fmt: skip
+    except RunLocked as e:
+        print(f"error: {e}; repair after it finishes", file=sys.stderr)
+        return 3
+    except (ValueError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _cmd_queue(args: argparse.Namespace) -> int:
     """Read-only: nothing is written to the store."""
     out_dir = Path(args.out)
@@ -2746,6 +2805,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     vt.set_defaults(func=_cmd_vault)
 
+    rs = sub.add_parser(
+        "repair-store", help="move a torn final store line aside (--check: report only)"
+    )
+    rs.add_argument("--out", required=True, help="run folder with the store")
+    rs.add_argument("--check", action="store_true", help="read-only: report, change nothing")
+    rs.set_defaults(func=_cmd_repair_store)
     qu = sub.add_parser("queue", help="escalation queue: pending approvals + open unknowns")
     qu.add_argument("--out", required=True, help="run folder with the store")
     qu.set_defaults(func=_cmd_queue)

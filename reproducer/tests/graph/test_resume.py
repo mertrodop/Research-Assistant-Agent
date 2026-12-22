@@ -405,6 +405,37 @@ def test_resumed_segment_is_not_an_attempt_and_caps_use_the_sum(
     assert pf.content["caps"]["spent_h"] == pytest.approx(0.9)
 
 
+def test_resumed_segment_reserves_only_its_remaining_estimate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = _harness(tmp_path, monkeypatch, RE_TRAIN, RE_SPEC, "python train.py --epochs 3")
+    _interrupt_first(h, Interrupted({"checkpoint/checkpoint.pth.tar": "w"}, RE_LOG1, hours=0.5))
+    [first] = h.kinds("gpu_reserved")
+    assert first.content["reserved_h"] == pytest.approx(0.5, abs=1e-3)  # 3 epochs x 600 s
+    assert first.content["resumed"] is False
+    [rel1] = h.kinds("gpu_released")
+    assert (rel1.content["reservation_id"], rel1.content["reason"]) == (
+        first.evidence_id, "interrupted")  # fmt: skip
+    assert rel1.content["used_h"] == pytest.approx(0.5)  # the aborted segment's run_result
+    # paper cap 0.7 h with 0.5 h used: the full 3-epoch estimate (0.5 h) would not fit, the
+    # remaining epoch (600 s = 0.167 h) does
+    h.deps["env"] = {**h.deps["env"], "REPRODUCER_PAPER_GPU_HOURS": "0.7"}
+    [run] = h.reproduce(Finishing())
+    assert run.status == "ran"
+    second = h.kinds("gpu_reserved")[-1]
+    c = second.content
+    assert c["reserved_h"] == pytest.approx(600 / 3600, abs=1e-3)
+    assert c["resumed"] is True and c["prior_h"] == pytest.approx(0.5)
+    assert c["resume"]["remaining_epochs"] == 1
+    assert c["caps"]["spent_h"] == pytest.approx(0.5) and c["caps"]["reserved_h"] == 0
+    rel2 = h.kinds("gpu_released")[-1]
+    assert rel2.content["reservation_id"] == second.evidence_id
+    assert rel2.content["reason"] == "run_ended"
+    assert rel2.content["used_h"] == pytest.approx(0.01)  # the finishing segment: 36 s
+    assert rel2.content["released_h"] == pytest.approx(600 / 3600 - 0.01, abs=1e-3)
+    assert not h.kinds("budget_refused")
+
+
 def test_sigterm_during_run_records_interrupt_and_keeps_workdir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

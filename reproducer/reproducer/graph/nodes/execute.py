@@ -91,6 +91,7 @@ Per current plan (orchestrator.load_current_plans; mapping order):
 
 from __future__ import annotations
 
+import datetime
 import math
 import os
 import re
@@ -118,6 +119,16 @@ from reproducer.domain.approval import (
 from reproducer.domain.contracts import ArgOption, ExperimentResult, find_option
 from reproducer.domain.env_rules import env_plan_to_evidence
 from reproducer.domain.evidence import Evidence, make_evidence
+from reproducer.domain.gpu_budget import (
+    REFUSED_KIND,
+    RELEASED_KIND,
+    RESERVED_KIND,
+    check_reservation,
+    open_reservations,
+    reserved_hours,
+    stale_reservations,
+    used_hours,
+)
 from reproducer.domain.ledger import (
     log_capture_content,
     make_aborted_run_evidence,
@@ -176,7 +187,7 @@ from reproducer.providers.docker_runner import (
     reap_container,
 )
 from reproducer.providers.run_log import read_log
-from reproducer.providers.store import RunStore, make_ref
+from reproducer.providers.store import RunStore, budget_lock, make_ref
 from reproducer.rules.frozen import FrozenManifest, shared_touched
 from reproducer.rules.known_fixes import FixState, smoke_input_digest
 
@@ -334,6 +345,98 @@ def decide(
             f"({caps.paper_h:g} h cap - {caps.spent_h:.2f} h spent)"
         )
     return "run", f"estimate {estimate_h:.2f} h within caps"
+
+
+# --- GPU reservations (domain/gpu_budget.py) --------------------------------------------------
+
+_LIVE_RESERVATIONS: set[str] = set()  # gpu_reserved ids of runs this process is running
+_LIVE_LOCK = threading.Lock()
+
+
+def _now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")
+
+
+def released_evidence(
+    evidence: Mapping[str, Evidence], reservation: Evidence, reason: str
+) -> Evidence:
+    """gpu_released for the reservation: the hours its run's run_results used, the unused
+    part handed back (released_h) and any overrun (over_h)."""
+    reserved = float(reservation.content.get("reserved_h") or 0.0)
+    used, ids = used_hours(evidence, reservation)
+    return make_evidence(
+        kind=RELEASED_KIND, source=reservation.source, locator=reservation.locator,
+        content={"reservation_id": reservation.evidence_id,
+                 "claim_id": reservation.content.get("claim_id"),
+                 "reserved_h": round(reserved, 4), "used_h": round(used, 4),
+                 "released_h": round(max(0.0, reserved - used), 4),
+                 "over_h": round(max(0.0, used - reserved), 4), "reason": reason,
+                 "run_result_ids": list(ids)},
+        confidence="derived", authority="rule", links=(reservation.evidence_id, *ids),
+    )  # fmt: skip
+
+
+def reserve_gpu(
+    store: RunStore,
+    *,
+    claim_id: str,
+    digest: str,
+    estimate_h: float,
+    prior_h: float,
+    env: Mapping[str, str],
+    source: str,
+    links: Sequence[str],
+    resume: Mapping[str, Any] | None = None,
+) -> Evidence:
+    """Reserve the run's estimated GPU hours (a resumed segment: its remaining estimate)
+    against the per-run and per-paper caps, atomically (budget_lock): reservations a dead
+    process left open are released first (stale), then the caps are checked against the
+    hours used (run_results) plus every open reservation. Returns the gpu_reserved record
+    (now live: release it with release_gpu) or a budget_refused one (nothing reserved)."""
+    with budget_lock(store.root):
+        evidence = store.load_evidence()
+        with _LIVE_LOCK:
+            live = set(_LIVE_RESERVATIONS)
+        for stale in stale_reservations(evidence, live):
+            store.append_evidence(released_evidence(evidence, stale, "stale"))
+        evidence = store.load_evidence()
+        caps = caps_from_env(env, spent_gpu_hours(evidence.values()))
+        held = open_reservations(evidence)
+        chk = check_reservation(estimate_h, prior_h, run_cap_h=caps.run_h,
+                                paper_cap_h=caps.paper_h, spent_h=caps.spent_h,
+                                reserved_h=reserved_hours(held))  # fmt: skip
+        caps_c = {"run_h": caps.run_h, "paper_h": caps.paper_h, **chk.as_content()}
+        base = {"claim_id": claim_id, "run_digest": digest, "prior_h": round(prior_h, 4),
+                "resumed": resume is not None, "caps": caps_c, "at": _now()}  # fmt: skip
+        if resume is not None:
+            base["resume"] = dict(resume)
+        if chk.ok:
+            ev = make_evidence(kind=RESERVED_KIND, source=source, locator=f"gpu:{claim_id}",
+                               content={**base, "reserved_h": round(estimate_h, 4)},
+                               confidence="derived", authority="rule",
+                               links=tuple(links))  # fmt: skip
+            with _LIVE_LOCK:
+                _LIVE_RESERVATIONS.add(ev.evidence_id)
+        else:
+            ev = make_evidence(kind=REFUSED_KIND, source=source, locator=f"gpu:{claim_id}",
+                               content={**base, "estimate_h": round(estimate_h, 4),
+                                        "cap": chk.cap, "reason": chk.reason,
+                                        "open_reservations": [r.evidence_id for r in held]},
+                               confidence="derived", authority="rule",
+                               links=tuple(links))  # fmt: skip
+        store.append_evidence(ev)
+        return ev
+
+
+def release_gpu(store: RunStore, reservation: Evidence, reason: str = "run_ended") -> Evidence:
+    """Hand the reservation back when its run ended: gpu_released with the hours actually
+    used (its run_results) and the unused part."""
+    with budget_lock(store.root):
+        rel = released_evidence(store.load_evidence(), reservation, reason)
+        store.append_evidence(rel)
+        with _LIVE_LOCK:
+            _LIVE_RESERVATIONS.discard(reservation.evidence_id)
+        return rel
 
 
 def run_timeout_s(estimate_h: float, run_cap_h: float) -> float:
@@ -1139,6 +1242,7 @@ class ClaimRun:
     spec_faithful: bool | None = None
     decimals: int = 2  # display precision of the claim metric (the paper's), printouts only
     approval: GateResult | None = None  # the full_run / critic gate, when one applied
+    refusal: Evidence | None = None  # budget_refused (status skipped): the caps cannot fit it
 
 
 def _stored_smoke(evidence: Mapping[str, Evidence], source: str, digest: str) -> Evidence | None:
@@ -1468,7 +1572,7 @@ def run_claims(
                                      approval=g))  # fmt: skip
             continue
 
-        # 3. execute
+        # 3. reserve the estimate (a resumed segment: what is left), then execute
         assert timeout is not None and sec is not None
         found = stored_manifest(evidence, setup.source)
         manifest = found[1] if found is not None else None
@@ -1519,20 +1623,48 @@ def run_claims(
             stall_s=stall_s,
             stall_gpu_max=stall_gpu,
         )
-        if restart is not None:
-            r_ev = run_restarted_evidence(
-                restart, claim_id=cid, digest=digest, source=setup.source,
-                links=(p.evidence.evidence_id, pf_ev.evidence_id),
-            )  # fmt: skip
-            store.append_evidence(r_ev)
-            log(f"  restart:      {restart.run_id} not resumed ({restart.reason}: "
-                f"{restart.detail}); fresh run, run_restarted {r_ev.evidence_id[:12]}")  # fmt: skip
-        deps["unload"]()
-        log(f"  running:      {command} (timeout {timeout / 3600:.2f} h)")
-        report = execute_job(
-            job, out, store, runner=deps["runner"], no_checkpoints=no_checkpoints,
-            progress=progress, image_exists=deps["image_exists"],
+        held = reserve_gpu(
+            store, claim_id=cid, digest=digest, estimate_h=estimate, prior_h=prior_h, env=env,
+            source=setup.source, links=(p.evidence.evidence_id, pf_ev.evidence_id),
+            resume=pf_content.get("resume"),
         )  # fmt: skip
+        if held.kind == REFUSED_KIND:
+            log(f"  refused:      {held.content['reason']} (budget_refused "
+                f"{held.evidence_id[:12]})")  # fmt: skip
+            out_runs.append(ClaimRun(cid, command, image, digest, "skipped", pf,
+                                     spec_faithful=faithful, decimals=dec,
+                                     refusal=held))  # fmt: skip
+            continue
+        log(f"  reserved:     {held.content['reserved_h']:.2f} GPU h "
+            f"(gpu_reserved {held.evidence_id[:12]})")  # fmt: skip
+        why = "run_ended"
+        try:
+            if restart is not None:
+                r_ev = run_restarted_evidence(
+                    restart, claim_id=cid, digest=digest, source=setup.source,
+                    links=(p.evidence.evidence_id, pf_ev.evidence_id),
+                )  # fmt: skip
+                store.append_evidence(r_ev)
+                log(f"  restart:      {restart.run_id} not resumed ({restart.reason}: "
+                    f"{restart.detail}); fresh run, run_restarted "
+                    f"{r_ev.evidence_id[:12]}")  # fmt: skip
+            deps["unload"]()
+            log(f"  running:      {command} (timeout {timeout / 3600:.2f} h)")
+            report = execute_job(
+                job, out, store, runner=deps["runner"], no_checkpoints=no_checkpoints,
+                progress=progress, image_exists=deps["image_exists"],
+            )  # fmt: skip
+        except Exception:
+            why = "crashed"
+            raise
+        except BaseException:
+            why = "interrupted"
+            raise
+        finally:
+            rel = release_gpu(store, held, why)
+            log(f"  released:     {rel.content['released_h']:.2f} of "
+                f"{rel.content['reserved_h']:.2f} GPU h unused ({rel.content['used_h']:.2f} h "
+                f"used; gpu_released {rel.evidence_id[:12]})")  # fmt: skip
         out_runs.append(ClaimRun(cid, command, image, digest, "ran", pf, report=report,
                                  spec_faithful=faithful, decimals=dec))  # fmt: skip
     return out_runs

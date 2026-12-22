@@ -18,6 +18,7 @@ from typing_extensions import Self
 
 from reproducer.domain.contracts import ExperimentResult, ResultClaim
 from reproducer.domain.evidence import Evidence, make_evidence
+from reproducer.domain.gpu_budget import current_refusal
 from reproducer.domain.unknowns import UnknownState
 
 ClaimStatus = Literal["verified", "open", "contradicted", "blocked"]
@@ -522,6 +523,29 @@ AWAITING_APPROVAL = "awaiting_approval"
 PLAN_FAILED = "plan_failed"
 NOT_PLANNED = "not_planned"
 BUDGET_EXHAUSTED = "budget_exhausted"
+RUN_FAILED = "run_failed"
+INTERNAL_ERROR = "internal_error"
+
+
+def current_crash(records: Sequence[Evidence], claim_id: str) -> Evidence | None:
+    """The claim's newest claim_crashed when no run_result, preflight or gpu_reserved of it
+    follows (store order): its newest worker died of an unexpected exception."""
+    hit: Evidence | None = None
+    for ev in records:
+        if ev.content.get("claim_id") != claim_id:
+            continue
+        if ev.kind == "claim_crashed":
+            hit = ev
+        elif ev.kind in ("run_result", "preflight", "gpu_reserved"):
+            hit = None
+    return hit
+
+
+def crash_reason(crash: Evidence) -> str:
+    """run_failed: internal_error when the worker died during its run (phase run), else
+    not_planned: internal_error."""
+    head = RUN_FAILED if crash.content.get("phase") == "run" else NOT_PLANNED
+    return f"{head}: {INTERNAL_ERROR}"
 
 
 def plan_failure_reason(why: str) -> str:
@@ -753,6 +777,10 @@ def compute_ledger(
         elif cid in unplanned:  # a reason that already says not_planned (the rules-only
             # baseline's, e.g. "not_planned: baseline_no_command") is kept as it is
             status, status_reason = "open", plan_failure_reason(unplanned[cid])
+        elif (crash := current_crash(records, cid)) is not None:
+            status, status_reason = "open", crash_reason(crash)
+        elif current_refusal(records, cid) is not None:
+            status, status_reason = "open", f"{NOT_PLANNED}: {BUDGET_EXHAUSTED}"
         elif (req := pending_full_run(records, cid)) is not None:
             status = "open"
             status_reason = f"{AWAITING_APPROVAL}: full run request {req[:12]} (see `queue`)"

@@ -38,6 +38,7 @@ import dataclasses
 import os
 import threading
 import time
+import traceback
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -61,7 +62,7 @@ from reproducer.domain.breaker import (
 )
 from reproducer.domain.contracts import ResultClaim
 from reproducer.domain.evaluate import ClaimEvaluation, evaluate_claims
-from reproducer.domain.evidence import Evidence
+from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.smoke_plan import plan_smoke
 from reproducer.domain.telemetry import token_totals
 from reproducer.domain.unknowns import fold_unknowns
@@ -99,6 +100,8 @@ WORKER_ERRORS = (ValueError, OSError, DockerError, LLMError, BudgetExceeded, Run
 
 
 GPU_TURN_GRACE_S = 5.0  # wait this long for the in-order worker before skipping ahead
+CRASH_TRACEBACK_LINES = 30  # claim_crashed keeps this many final traceback lines
+CRASH_MESSAGE_CHARS = 500
 
 
 @dataclass
@@ -324,7 +327,9 @@ def claim_worker(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str,
     """One claim: pre-flight + execute via run_claims(claim_id=...), holding the GPU for the
     whole job (the pre-flight smoke uses the GPU too): first its turn in plan order
     (worker_order), then the semaphore. An error is recorded in the result; the other
-    workers continue."""
+    workers continue. An unexpected exception is isolated to its claim: claim_crashed is
+    recorded (crash_evidence), the GPU turn is released normally and the siblings go on;
+    only KeyboardInterrupt / SystemExit still end the fan-out."""
     cid = state["worker_claim_id"]
     order = state.get("worker_order") or [cid]
     run_deps = {
@@ -339,16 +344,60 @@ def claim_worker(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str,
         "build_timeout_s": state.get("build_timeout_s", 3600),
     }
     noop = lambda s: None  # noqa: E731
+    store: RunStore = deps["store"]
+    before = _known_ids(store)
     with deps.get("gpu_turns", GPU_TURNS).hold(order, cid), deps.get("gpu_lock", GPU_SEMAPHORE):
         try:
-            runs = run_claims(
-                Path(state["out_dir"]), deps["store"], run_deps, claim_id=cid,
+            runs = deps.get("run_claims", run_claims)(
+                Path(state["out_dir"]), store, run_deps, claim_id=cid,
                 no_checkpoints=bool(state.get("no_checkpoints", False)), partial_plans=True,
                 log=deps.get("log", noop), progress=deps.get("progress", noop),
             )  # fmt: skip
         except WORKER_ERRORS as e:
             return {"worker_results": [WorkerResult(cid, (), f"{type(e).__name__}: {e}")]}
+        except Exception as e:  # isolated: this claim only, the turn is released cleanly
+            why = f"{type(e).__name__}: {str(e)[:CRASH_MESSAGE_CHARS]}"
+            try:
+                ev = crash_evidence(store, cid, e, before)
+                store.append_evidence(ev)
+                deps.get("log", noop)(f"  CRASHED:      claim {cid}: {why} (claim_crashed "
+                                      f"{ev.evidence_id[:12]}; other claims continue)")  # fmt: skip
+            except Exception as rec_err:  # the store itself failed: report, never re-raise
+                why += f" (claim_crashed not recorded: {type(rec_err).__name__}: {rec_err})"
+            return {"worker_results": [WorkerResult(cid, (), f"internal_error: {why}")]}
     return {"worker_results": [WorkerResult(cid, tuple(runs))]}
+
+
+def _known_ids(store: RunStore) -> frozenset[str]:
+    try:
+        return frozenset(store.load_evidence())
+    except (ValueError, OSError):
+        return frozenset()
+
+
+def crash_evidence(
+    store: RunStore, claim_id: str, exc: BaseException, before: frozenset[str]
+) -> Evidence:
+    """claim_crashed for an unexpected exception in a claim worker: the exception type, its
+    message, the traceback tail, and the phase: run when the worker reserved GPU hours for a
+    full run (gpu_reserved written since it started), else plan (pre-flight / planning)."""
+    try:
+        new = [ev for eid, ev in store.load_evidence().items() if eid not in before]
+    except (ValueError, OSError):
+        new = []
+    ran = any(ev.kind == "gpu_reserved" and ev.content.get("claim_id") == claim_id
+              for ev in new)  # fmt: skip
+    tb = traceback.format_exception(type(exc), exc, exc.__traceback__)
+    tail = "".join(tb).rstrip("\n").splitlines()[-CRASH_TRACEBACK_LINES:]
+    return make_evidence(
+        kind="claim_crashed", source="pipeline", locator=f"claim:{claim_id}",
+        content={"claim_id": claim_id, "phase": "run" if ran else "plan",
+                 "exception_type": type(exc).__name__,
+                 "message": str(exc)[:CRASH_MESSAGE_CHARS], "traceback_tail": tail,
+                 "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                 "new_evidence": len(new)},
+        confidence="derived", authority="rule",
+    )  # fmt: skip
 
 
 def join_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, Any]:

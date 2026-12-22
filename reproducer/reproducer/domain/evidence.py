@@ -137,6 +137,20 @@ EvidenceKind = Literal[
     "run_lost",  # a full-run segment the CLI died with, found on the next invocation
     # (execution, observed): {run_id, segment, last_output_at, last_output_source heartbeat |
     # log_mtime | none, last_epoch_seen, duration_s, container}; links: earlier segments + plan
+    "gpu_reserved",  # GPU hours reserved for a full run before it starts (rule, derived;
+    # domain/gpu_budget.py): {claim_id, run_digest, reserved_h, prior_h, resumed, caps, at};
+    # links: run_plan + preflight
+    "gpu_released",  # a reservation handed back when its run ended (rule, derived):
+    # {reservation_id, claim_id, reserved_h, used_h, released_h, over_h, reason run_ended |
+    # crashed | interrupted | stale, run_result_ids}; links: the reservation + run_results
+    "budget_refused",  # a full run the GPU caps cannot fit, open reservations included (rule,
+    # derived): {claim_id, run_digest, estimate_h, prior_h, cap run | paper, reason, caps,
+    # open_reservations, at}; the claim stays open: not_planned: budget_exhausted
+    "claim_crashed",  # an unexpected exception in one claim worker (rule, derived): {claim_id,
+    # phase plan | run, exception_type, message, traceback_tail}; the other claims go on and
+    # the claim stays open: not_planned | run_failed: internal_error
+    "store_repaired",  # `repair-store` moved a torn (newline-less) final line of a store file
+    # aside (rule, derived): {file, torn_path, torn_bytes, torn_sha256, at}
 ]
 Confidence = Literal["observed", "derived", "inferred"]
 # "rule": a deterministic code decision (env plan, known fix). Like "llm", it never resolves
