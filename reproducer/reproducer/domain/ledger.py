@@ -102,15 +102,43 @@ def default_tolerance_from_env(env: Mapping[str, str]) -> float:
     return v
 
 
+FRACTION_UNITS = (None, "", "fraction", "ratio")  # a value in [0, 1] in these is a fraction
+TOLERANCE_UNKNOWN = "tolerance_{claim_id}"  # D70: Unknown for a claim of no known unit
+
+
+def default_tolerance_abs(claim: ResultClaim, default_abs: float = DEFAULT_TOLERANCE_ABS
+                          ) -> float | None:  # fmt: skip
+    """D70 unit-consistent default (no paper std): default_abs (0.5) for a "%" claim,
+    default_abs / 100 (0.005) for a fraction (unit None / fraction and a value in [0, 1]);
+    None for any other unit (an Unknown: a bound in an unknown unit is never guessed)."""
+    if claim.unit == "%":
+        return default_abs
+    if claim.unit in FRACTION_UNITS and 0.0 <= claim.value <= 1.0:
+        return default_abs / 100.0
+    return None
+
+
 def pre_registered_tolerance(
     claim: ResultClaim, default_abs: float = DEFAULT_TOLERANCE_ABS
-) -> tuple[Tolerance, float | None, str]:
-    """(tolerance, sigma, reason): abs = SIGMA_K * sigma from the quote, else default_abs
-    (default_tolerance_from_env; sigma None marks a default tolerance)."""
+) -> tuple[Tolerance | None, float | None, str]:
+    """(tolerance, sigma, reason): abs = SIGMA_K * sigma from the quote (in the claim's
+    unit), else the D70 unit-consistent default (default_tolerance_abs; sigma None marks a
+    default tolerance); None (no bound: Unknown tolerance_<claim_id>) for a claim of no
+    known unit without a paper std."""
     sigma = sigma_from_quote(claim)
     if sigma is None:
-        reason = f"no '± sigma' after {claim.value} in the claim quote: default abs {default_abs}"
-        return Tolerance(abs=default_abs), None, reason
+        abs_ = default_tolerance_abs(claim, default_abs)
+        if abs_ is None:
+            return None, None, (f"no '± sigma' in the quote and unit {claim.unit!r} is not % "
+                                f"or a fraction in [0, 1] (value {claim.value}): no default "
+                                "bound (Unknown)")  # fmt: skip
+        if claim.unit == "%":  # unchanged text: the same record (id) as before D70
+            reason = (f"no '± sigma' after {claim.value} in the claim quote: default abs "
+                      f"{default_abs}")  # fmt: skip
+        else:
+            reason = (f"no '± sigma' after {claim.value} in the claim quote: default abs "
+                      f"{abs_:g} for a fraction (D70: {default_abs:g} pp / 100)")  # fmt: skip
+        return Tolerance(abs=abs_), None, reason
     reason = f"{SIGMA_K:g} x paper std (± {sigma:g} after {claim.value} in the claim quote)"
     return Tolerance(abs=SIGMA_K * sigma), sigma, reason
 
@@ -124,7 +152,9 @@ def tolerance_evidence(
 ) -> Evidence:
     """tolerance evidence for a claim (authority rule, derived), linked to its paper_claim
     evidence. Written before any run; never changed afterwards. With the default
-    default_abs the content (and id) is what it was before REPRODUCER_DEFAULT_TOL_PP."""
+    default_abs the content (and id) is what it was before REPRODUCER_DEFAULT_TOL_PP. D70: a
+    claim of no known unit (no paper std) gets a record with no bound, unknown: true (its
+    Unknown tolerance_<claim_id> is opened by tolerance_unknowns)."""
     tol, sigma, reason = pre_registered_tolerance(claim, default_abs)
     return make_evidence(
         kind="tolerance",
@@ -135,11 +165,12 @@ def tolerance_evidence(
             "metric": claim.metric,
             "value": claim.value,
             "unit": claim.unit,
-            "abs": tol.abs,
-            "rel": tol.rel,
+            "abs": tol.abs if tol is not None else None,
+            "rel": tol.rel if tol is not None else None,
             "sigma": sigma,
             "k": SIGMA_K if sigma is not None else None,
             "reason": reason,
+            **({"unknown": True} if tol is None else {}),
         },
         confidence="derived",
         authority="rule",
@@ -684,12 +715,39 @@ def pending_full_run(records: Sequence[Evidence], claim_id: str) -> str | None:
     return pending
 
 
+# D70: a tolerance counts only when written before any output that can carry a claim's
+# value exists in the store: a run_result, a whole-notebook run, or a notebook smoke (an
+# eval-only notebook's smoke can execute every cell and is reused as the claims' run). A
+# script smoke is a budgeted partial run (1 epoch / time box), not an output.
+OUTPUT_KINDS = frozenset({"notebook_run", "run_result"})
+
+
+def is_output(ev: Evidence) -> bool:
+    return ev.kind in OUTPUT_KINDS or (
+        ev.kind == "smoke_result" and isinstance(ev.content.get("notebook"), Mapping)
+    )
+
+
+def outputs_exist(evidence: Mapping[str, Evidence]) -> bool:
+    """An output that can carry a claim's value is stored (is_output): a tolerance written
+    now would be chosen after outputs could be seen (D70: rejected)."""
+    return any(is_output(ev) for ev in evidence.values())
+
+
+def first_output_position(evidence: Mapping[str, Evidence]) -> int | None:
+    return next((i for i, ev in enumerate(evidence.values()) if is_output(ev)), None)
+
+
 def stored_tolerance_evidence(
     evidence: Mapping[str, Evidence], claim: ResultClaim
 ) -> Evidence | None:
     """The pre-registered tolerance evidence of this claim (same claim_id, metric and value;
-    the first one stored wins); None if there is none."""
+    the first one stored wins); None if there is none. D70: only records appended before the
+    store's first output (is_output) count; one written after outputs exist is
+    rejected (ignored), whatever it says."""
     for ev in evidence.values():
+        if is_output(ev):
+            return None
         c = ev.content
         if (
             ev.kind == "tolerance"
@@ -706,7 +764,50 @@ TOLERANCE_DEFAULT_MISS = "tolerance_default: miss against a default tolerance, n
 
 def is_default_tolerance(tolerance: Evidence) -> bool:
     """A pre-registered tolerance with no paper std (sigma None): the default bound."""
-    return tolerance.kind == "tolerance" and tolerance.content.get("sigma") is None
+    return (tolerance.kind == "tolerance" and tolerance.content.get("sigma") is None
+            and not is_unknown_tolerance(tolerance))  # fmt: skip
+
+
+def is_unknown_tolerance(tolerance: Evidence) -> bool:
+    """D70: no bound was registered (no paper std, unit not % or a fraction)."""
+    return tolerance.kind == "tolerance" and tolerance.content.get("unknown") is True
+
+
+TOLERANCE_UNKNOWN_REASON = "tolerance_unknown: no pre-registered bound (unit unknown)"
+
+
+def tolerance_unknowns(records: Sequence[Evidence]) -> list[Any]:
+    """UnknownOpened tolerance_<claim_id> for each unknown-tolerance record (caller dedups)."""
+    from reproducer.domain.unknowns import UnknownOpened, unknown_id_for
+
+    out = []
+    for ev in records:
+        if is_unknown_tolerance(ev):
+            name = TOLERANCE_UNKNOWN.format(claim_id=ev.content["claim_id"])
+            out.append(UnknownOpened(unknown_id=unknown_id_for(name), name=name,
+                                     claim_ids=(str(ev.content["claim_id"]),),
+                                     evidence_id=ev.evidence_id))  # fmt: skip
+    return out
+
+
+def human_tolerance(
+    evidence: Mapping[str, Evidence], unknowns: Mapping[str, UnknownState], claim: ResultClaim
+) -> float | None:
+    """A human answer resolving tolerance_<claim_id> with an abs bound (a number >= 0),
+    counted only when its evidence was stored before the first run output (D70)."""
+    from reproducer.domain.unknowns import unknown_id_for
+
+    st = unknowns.get(unknown_id_for(TOLERANCE_UNKNOWN.format(claim_id=claim.claim_id)))
+    if st is None or st.status != "resolved" or st.evidence_id not in evidence:
+        return None
+    try:
+        v = float(str(st.value))
+    except (TypeError, ValueError):
+        return None
+    pos = list(evidence).index(st.evidence_id)
+    first = first_output_position(evidence)
+    ok = math.isfinite(v) and v >= 0 and (first is None or pos < first)
+    return v if ok else None
 
 
 def stored_tolerance(
@@ -716,6 +817,8 @@ def stored_tolerance(
     ev = stored_tolerance_evidence(evidence, claim)
     if ev is None:
         return None
+    if is_unknown_tolerance(ev):  # no bound: compute_ledger never lets a run pass on it
+        return Tolerance(abs=0.0), ev.evidence_id
     return Tolerance(abs=ev.content.get("abs"), rel=ev.content.get("rel")), ev.evidence_id
 
 
@@ -785,6 +888,9 @@ def compute_ledger(
         stored = stored_tolerance(evidence, claim)
         tol = stored[0] if stored else tolerance.tolerance_for(claim)
         tol_default = stored is not None and is_default_tolerance(evidence[stored[1]])
+        tol_unknown = stored is not None and is_unknown_tolerance(evidence[stored[1]])
+        if tol_unknown and (h := human_tolerance(evidence, unknowns, claim)) is not None:
+            tol, tol_unknown = Tolerance(abs=h), False  # answered before any output
         claim_ev_ids = [
             ev.evidence_id
             for ev in records
@@ -803,10 +909,9 @@ def compute_ledger(
         completed: list[tuple[_Run, float, bool]] = []
         for r in runs:
             ours = _metric_value(r, claim.metric)
-            if ours is not None:
-                completed.append(
-                    (r, abs(ours - claim.value), within_tolerance(ours, claim.value, tol))
-                )
+            if ours is not None:  # an unknown tolerance never passes (no bound)
+                within = not tol_unknown and within_tolerance(ours, claim.value, tol)
+                completed.append((r, abs(ours - claim.value), within))
 
         from_figure = claim.from_figure  # D59: a figure value is at most inferred
 
@@ -842,6 +947,8 @@ def compute_ledger(
                 status, status_reason = "open", TOLERANCE_DEFAULT_MISS
             else:
                 status = "contradicted"
+        elif tol_unknown and completed:  # D70: no bound -> neither verified nor contradicted
+            status, status_reason = "open", TOLERANCE_UNKNOWN_REASON
         elif not runs and (tri := stored_claim_triage(records, cid))[0]:  # D59: code triage
             status, status_reason = "blocked", triage_status_reason(tri[0])
             claim_ev_ids += list(tri[1])

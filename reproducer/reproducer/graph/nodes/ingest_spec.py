@@ -21,7 +21,7 @@ from pydantic import ValidationError
 
 from reproducer.domain.contracts import ReproSpec
 from reproducer.domain.evidence import Evidence, canonical_json
-from reproducer.domain.ledger import DEFAULT_TOLERANCE_ABS, tolerance_evidence
+from reproducer.domain.ledger import DEFAULT_TOLERANCE_ABS, tolerance_evidence, tolerance_unknowns
 from reproducer.domain.spec_version import spec_digest, spec_version_evidence
 from reproducer.domain.triage import Triage, ingest_outcome, triage_evidence, triage_spec
 from reproducer.domain.unknowns import UnknownOpened, spec_to_evidence
@@ -90,7 +90,9 @@ def triage_records(
             for c in spec.claims]  # fmt: skip
     found = triage_evidence(triage, source, {c: e.evidence_id for c, e in claim_ev.items()},
                             digest, stored.values())  # fmt: skip
-    return [*evidence, *([version] if version else []), *tols, *found], list(opened)
+    unknown_tols = [u for u in tolerance_unknowns(tols)
+                    if u.unknown_id not in {o.unknown_id for o in opened}]  # D70  # fmt: skip
+    return [*evidence, *([version] if version else []), *tols, *found], [*opened, *unknown_tols]
 
 
 def _failed(reason: str) -> dict[str, Any]:

@@ -10,20 +10,24 @@ Only reads stored evidence and our own run directories; never executes anything.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from reproducer.domain.contracts import OutputSelector, ResultClaim
-from reproducer.domain.evidence import Evidence, make_evidence
+from reproducer.domain.evidence import Evidence, make_evidence, without_system
 from reproducer.domain.notebook import cell_error
 from reproducer.domain.output_selector import (
     RunOutputs,
+    SelectorTerms,
     check_selector,
     matching_selectors,
+    notebook_computes,
     prompt_lines,
     run_outputs,
+    selector_terms,
 )
 
 NOTEBOOK_METRICS = "notebook_metrics.txt"  # written by smoke.run_smoke next to run.log
@@ -46,6 +50,7 @@ class NotebookRun:
     whole: bool  # exit 0, not timed out, every code cell executed, no error output
     # blind selection: the selector NAMES the prompt may list (values never leave `outputs`)
     selector_names: tuple[str, ...] = ()
+    terms: SelectorTerms | None = None  # D72: the claim terms the names were built with
 
     @property
     def full_run(self) -> bool:
@@ -87,7 +92,24 @@ def _read_json(path: Path) -> Mapping[str, Any] | None:
     return data if isinstance(data, Mapping) else None
 
 
-def notebook_run_of(ev: Evidence, root: Path) -> NotebookRun | None:
+def stored_claims(evidence: Mapping[str, Evidence]) -> list[ResultClaim]:
+    """Every paper claim of the store (first record per claim_id), for selector terms."""
+    out: dict[str, ResultClaim] = {}
+    for ev in evidence.values():
+        if ev.kind == "paper_claim":
+            c = ResultClaim.model_validate({**without_system(ev.content), "location": ev.locator})
+            out.setdefault(c.claim_id, c)
+    return list(out.values())
+
+
+def store_terms(evidence: Mapping[str, Evidence]) -> SelectorTerms | None:
+    """D72 selector terms of the store's claims (None without claims: plain labels)."""
+    claims = stored_claims(evidence)
+    return selector_terms(claims) if claims else None
+
+
+def notebook_run_of(ev: Evidence, root: Path, terms: SelectorTerms | None = None
+                    ) -> NotebookRun | None:  # fmt: skip
     """The notebook run a smoke_result (or a pre-plan notebook_run) records, None when it is
     not a notebook run or its outputs are gone."""
     c = ev.content
@@ -101,7 +123,7 @@ def notebook_run_of(ev: Evidence, root: Path) -> NotebookRun | None:
         return None
     ok = c.get("exit_code") == 0 and not c.get("timed_out")
     executed = _read_json(run_dir / "out" / "executed.ipynb")
-    outputs = run_outputs(text, executed=executed)  # printed labels with section context
+    outputs = run_outputs(text, executed=executed, terms=terms)  # D72 structure names
     return NotebookRun(
         notebook=str(nb.get("path")),
         evidence=ev,
@@ -112,6 +134,7 @@ def notebook_run_of(ev: Evidence, root: Path) -> NotebookRun | None:
         passed=bool(c.get("passed")) and ok,
         whole=ok and whole_notebook_executed(executed),
         selector_names=outputs.selector_names(),
+        terms=terms,
     )
 
 
@@ -119,8 +142,9 @@ def notebook_runs(evidence: Mapping[str, Evidence], root: Path) -> dict[str, Not
     """notebook path -> the newest of our runs of it with outputs (a pre-plan whole-notebook
     run first, then a passed one)."""
     best: dict[str, NotebookRun] = {}
+    terms = store_terms(evidence)
     for ev in evidence.values():  # evidence order = append order: later wins
-        run = notebook_run_of(ev, root)
+        run = notebook_run_of(ev, root, terms)
         if run is None:
             continue
         prev = best.get(run.notebook)
@@ -149,6 +173,47 @@ def selectors_prompt(runs: Mapping[str, NotebookRun]) -> str:
     return "\n".join(lines)
 
 
+SELECTOR_CONFLICT = "selector_conflict_{claim_id}"  # D72: label vs heading / code datasets
+Guard = tuple[str, str]  # (incomplete | ambiguous | other, reason)
+
+
+def producing(run: NotebookRun | None, claim: ResultClaim, claims: Sequence[ResultClaim]) -> bool:
+    """The run has an output naming the claim by terms (a conflicted name does not count)."""
+    return run is not None and any(
+        m not in run.outputs.conflicts for m in matching_selectors(claim, claims, run.outputs)
+    )
+
+
+def protocol_guard(
+    claim: ResultClaim, claims: Sequence[ResultClaim], notebook: str,
+    runs: Mapping[str, NotebookRun], views: Mapping[str, str],
+) -> Guard | None:  # fmt: skip
+    """D72 protocol guard. The notebooks whose code computes the claim's metric on its
+    dataset (output_selector.notebook_computes) are the only ones the claim's value may come
+    from: one of them without an output naming the claim -> the claim waits (incomplete),
+    never taking another notebook's value; two of them with such outputs -> ambiguous; a
+    selector into another notebook -> other. None: no such notebook, or the selector's
+    notebook is the one."""
+    protocol = [nb for nb, view in views.items() if notebook_computes(view, claim)]
+    if not protocol:
+        return None
+    have = [nb for nb in protocol if producing(runs.get(nb), claim, claims)]
+    waiting = [nb for nb in protocol if nb not in have]
+    if waiting:
+        state = ", ".join(f"{nb}: " + ("no run" if runs.get(nb) is None
+                                       else "partial run" if runs[nb].partial else "run")
+                          for nb in waiting)  # fmt: skip
+        return ("incomplete", f"{NOTEBOOK_INCOMPLETE}: {state} computes {claim.metric} on "
+                f"{claim.dataset} and has no output naming the claim yet; the claim waits "
+                "for it and never takes another notebook's value")  # fmt: skip
+    if len(have) > 1:
+        return ("ambiguous", f"ambiguous: {have} each produce an output naming the claim")
+    if notebook not in protocol:
+        return ("other", f"protocol: {notebook} does not compute {claim.metric} on "
+                f"{claim.dataset}; the value must come from {protocol}")  # fmt: skip
+    return None
+
+
 def selector_evidence(
     sel: OutputSelector,
     claim: ResultClaim,
@@ -157,23 +222,32 @@ def selector_evidence(
     *,
     source: str,
     links: Sequence[str],
+    resolved_cell: int | None = None,
+    guard: Guard | None = None,
 ) -> Evidence:
-    """output_selector evidence: code's check of the selector against the notebook's run."""
+    """output_selector evidence: code's check of the selector against the notebook's run.
+    resolved_cell: the cell a valid human answer to selector_conflict_<claim_id> cites (D72);
+    guard: protocol_guard's verdict (it overrides the check)."""
     ambiguous: bool = False
+    conflict = False
     candidates: tuple[str, ...] = ()
     incomplete = False
     if run is None:
         ok, value, reason = False, None, f"no run of {sel.notebook} has outputs yet"
     else:
-        chk = check_selector(sel.selector, claim, claims, run.outputs)
+        chk = check_selector(sel.selector, claim, claims, run.outputs, resolved_cell)
         ok, value, reason = chk.ok, chk.value, chk.reason
-        ambiguous, candidates = chk.ambiguous, chk.candidates
+        ambiguous, candidates, conflict = chk.ambiguous, chk.candidates, chk.conflict
         if not ok and run.partial and not matching_selectors(claim, claims, run.outputs):
             # the run stopped before any output naming the claim (by terms): not a bad
             # selector, a missing value
             incomplete = True
             reason = (f"{NOTEBOOK_INCOMPLETE}: run {run.run_id} {run.ended()} before an "
                       f"output naming the claim ({reason})")  # fmt: skip
+    if guard is not None:  # D72 protocol guard
+        ok, value, conflict = False, None, False
+        incomplete, ambiguous = guard[0] == "incomplete", guard[0] == "ambiguous"
+        reason = guard[1]
     return make_evidence(
         kind="output_selector",
         source=source,
@@ -193,11 +267,72 @@ def selector_evidence(
             # additive: a value from a whole-notebook run that did not finish
             **({"partial_run": True} if ok and run is not None and run.partial else {}),
             **({NOTEBOOK_INCOMPLETE: True} if incomplete else {}),
+            **({"conflict": True} if conflict else {}),
+            **({"resolved_cell": resolved_cell} if resolved_cell is not None else {}),
         },
         confidence="derived",
         authority="rule",
         links=[*links, *([run.evidence.evidence_id] if run is not None else [])],
     )
+
+
+CONFLICT_LIFT = "selector_conflict"
+CONFLICT_NOTE_RE = re.compile(r"^\s*(?P<path>[^\s:]+):(?P<line>\d+)\b")
+HUMAN_CLI = "human:cli"
+
+
+def conflict_answer_evidence(claim_id: str, path: str, line: int, note: str) -> Evidence:
+    """The human_input of `answer selector_conflict_<claim_id> --note "<nb>:<line> ..."`
+    (the code-view line of the cell whose dataset is the claim's). It counts only after code
+    checked the citation (conflict_lifts)."""
+    name = SELECTOR_CONFLICT.format(claim_id=claim_id)
+    return make_evidence(
+        kind="human_input", source=HUMAN_CLI, locator=f"lift:{name}",
+        content={"unknown": name, "value": f"{path}:{line}", "note": note,
+                 "lift": CONFLICT_LIFT, "claim_id": claim_id, "path": path, "line": line},
+        confidence="observed", authority="human",
+    )  # fmt: skip
+
+
+def conflict_lifts(evidence: Mapping[str, Evidence], views: Mapping[str, str]
+                   ) -> tuple[dict[str, tuple[str, int]], list[Evidence]]:  # fmt: skip
+    """D72: code's check of each human answer to a selector_conflict_<claim_id> (validated
+    like the repo_mismatch lift): valid iff the cited path is a notebook entrypoint (its code
+    view is known) and the line is a code-view line inside one of its cells. Returns claim_id
+    -> (notebook, cell) of the newest valid answer, and the selector_conflict_lift records.
+    Automated answers (not human:cli) and retracted ones are never considered."""
+    from reproducer.domain.notebook import cell_of_line
+
+    recs = list(evidence.values())
+    gone = {str(ev.content.get("retracts")) for ev in recs if ev.kind == "answer_retracted"}
+    cells: dict[str, tuple[str, int]] = {}
+    checks: list[Evidence] = []
+    for ans in recs:
+        c = ans.content
+        if (ans.kind != "human_input" or ans.authority != "human" or ans.source != HUMAN_CLI
+                or c.get("lift") != CONFLICT_LIFT or ans.evidence_id in gone):  # fmt: skip
+            continue
+        cid, path, line = str(c.get("claim_id")), str(c.get("path")), c.get("line")
+        view = views.get(path)
+        cell = None
+        if view is None:
+            why = f"{path} is not a notebook entrypoint of the repo"
+        elif not isinstance(line, int) or not 1 <= line <= len(view.splitlines()):
+            why = f"line {line} is out of range ({path} code view has {len(view.splitlines())})"
+        elif (cell := cell_of_line(view, line)) is None:
+            why = f"{path}:{line} is a cell header, not a line of a cell"
+        else:
+            why = f"{path}:{line} is in cell {cell}"
+        ok = cell is not None
+        if ok:
+            cells[cid] = (path, int(cell))  # type: ignore[arg-type]
+        checks.append(make_evidence(
+            kind="selector_conflict_lift", source=ans.source, locator=f"lift:{cid}",
+            content={"claim_id": cid, "answer_id": ans.evidence_id, "notebook": path,
+                     "line": line, "cell": cell, "valid": ok, "reason": why},
+            confidence="derived", authority="rule", links=(ans.evidence_id,),
+        ))  # fmt: skip
+    return cells, checks
 
 
 def selector_observed_evidence(check: Evidence) -> Evidence:

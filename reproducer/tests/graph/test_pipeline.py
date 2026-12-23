@@ -38,9 +38,9 @@ from reproducer.graph.routing import final_setup_status, route_plan
 from reproducer.providers.store import RunStore
 
 CLAIMS = [
-    {"claim_id": "c1", "metric": "test_acc", "value": 96.0, "dataset": "CIFAR-10",
+    {"claim_id": "c1", "metric": "test_acc", "value": 96.0, "unit": "%", "dataset": "CIFAR-10",
      "split": "test", "setting": "s", "location": "Table 1", "quote": "96.0"},
-    {"claim_id": "c2", "metric": "test_acc", "value": 80.0, "dataset": "CIFAR-10",
+    {"claim_id": "c2", "metric": "test_acc", "value": 80.0, "unit": "%", "dataset": "CIFAR-10",
      "split": "test", "setting": "s", "location": "Table 1", "quote": "80.0"},
 ]  # fmt: skip
 OURS = {"c1": 96.2, "c2": 80.1}

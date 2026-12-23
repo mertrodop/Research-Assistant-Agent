@@ -67,7 +67,6 @@ from reproducer.domain.ledger import (
     NOT_PLANNED,
     default_tolerance_from_env,
     stored_tolerance_evidence,
-    tolerance_evidence,
 )
 from reproducer.domain.metric_resolve import resolve_metric_value
 from reproducer.domain.namespace_choices import namespace_uses
@@ -101,13 +100,17 @@ from reproducer.graph.eviction import call_with_eviction, markdown_sections, shr
 from reproducer.graph.nodes.shared_runs import (
     AMBIGUOUS_UNKNOWN,
     NOTEBOOK_INCOMPLETE,
+    SELECTOR_CONFLICT,
     SELECTOR_UNKNOWN,
+    conflict_lifts,
     notebook_runs,
+    protocol_guard,
     selector_evidence,
     selector_observed_evidence,
     selectors_prompt,
 )
 from reproducer.graph.nodes.subtasks import load_repo_facts
+from reproducer.graph.tolerances import register_tolerances
 from reproducer.providers.git import read_text
 from reproducer.providers.llm import LLM
 from reproducer.providers.store import RunStore
@@ -597,6 +600,9 @@ def to_plan_mapping(cm: ClaimMap, target: PlanTarget, context: Mapping[str, Any]
     )
 
 
+SELECTOR_NAMING = "D72"  # how selector names are built (heading path + code ids + label)
+
+
 def input_digest(
     evidence: Mapping[str, Evidence], target: PlanTarget, context: Mapping[str, Any]
 ) -> str:
@@ -613,7 +619,9 @@ def input_digest(
     ns = {context["namespace_evidence_id"]} if context.get("namespace_evidence_id") else set()
     runs = set(context.get("selector_run_ids", ()))  # D65: the runs selectors are checked on
     used = sorted({*target.used_ids, *context["texts"], *facts, *ns, *runs})
-    payload = canonical_json({"paper": paper, "source": target.source, "evidence_ids": used})
+    naming = {"selector_naming": SELECTOR_NAMING} if runs else {}  # names changed: new mapping
+    payload = canonical_json({"paper": paper, "source": target.source, "evidence_ids": used,
+                              **naming})  # fmt: skip
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -976,9 +984,15 @@ def plan_selector_claim(
     (run_orchestrator). The plan runs the notebook's papermill command (D63)."""
     sel = cm.output_selector
     assert sel is not None
-    run = context.get("notebook_runs", {}).get(sel.notebook)
+    runs = context.get("notebook_runs", {})
+    run = runs.get(sel.notebook)
     links = (mapping_evidence.evidence_id, claim_ev.evidence_id)
-    sel_ev = selector_evidence(sel, claim, all_claims, run, source=target.source, links=links)
+    lift = context.get("conflict_cells", {}).get(claim.claim_id)
+    resolved = lift[1] if lift is not None and lift[0] == sel.notebook else None
+    guard = protocol_guard(claim, all_claims, sel.notebook, runs,
+                           context.get("notebook_views", {}))  # D72  # fmt: skip
+    sel_ev = selector_evidence(sel, claim, all_claims, run, source=target.source, links=links,
+                               resolved_cell=resolved, guard=guard)  # fmt: skip
     if not sel_ev.content["ok"]:
         if sel_ev.content.get(NOTEBOOK_INCOMPLETE):  # the run stopped before its value
             return sel_ev, None, f"{NOT_PLANNED}: {sel_ev.content['reason']}"
@@ -1095,6 +1109,9 @@ def plan_claims(
         )
 
     for cm in mapping.claims:
+        if cm.claim_id not in tolerances:  # D70: none registered before outputs existed
+            errors.append(f"{cm.claim_id}: {NOT_PLANNED}: {TOLERANCE_NOT_PREREGISTERED}")
+            continue
         claim, claim_ev = claims[cm.claim_id]
         if cm.output_selector is not None:  # D65: a value of a shared notebook run
             sel_ev, built, why = plan_selector_claim(
@@ -1202,6 +1219,12 @@ def _prepare(
         context["notebook_entrypoints"] = frozenset(notebooks)
         context["notebook_runs"] = runs
         context["selector_run_ids"] = tuple(sorted(r.evidence.evidence_id for r in runs.values()))
+        read = _code_reader(repo_evidence(evidence)[2], repo_dir)
+        views = {nb: v for nb in notebooks if (v := read(nb))}
+        context["notebook_views"] = views  # D72 protocol guard + conflict answers
+        cells, lift_checks = conflict_lifts(evidence, views)
+        context["conflict_cells"] = cells
+        context["conflict_lift_checks"] = tuple(lift_checks)
         prompt += selectors_prompt(runs)
     claims = context["claims"]
     context["running_best"] = running_bests(evidence, target, claims, repo_dir)
@@ -1586,6 +1609,10 @@ def load_current_plans(
     return CurrentPlans(target=target, input_digest=digest, plans=tuple(ok), failed=failed)
 
 
+TOLERANCE_NOT_PREREGISTERED = (
+    "tolerance_not_preregistered (no tolerance was stored before the first run output; one "
+    "written now would be chosen after outputs exist)"
+)
 MAX_CLAIMS_PER_CALL = 8  # claims mapped per LLM call (a 32-claim answer was truncated)
 
 
@@ -1717,15 +1744,10 @@ def run_orchestrator(
     if not claims:
         raise ValueError(f"no paper_claim evidence in {store.root}: configure with --spec first")
 
-    tolerances: dict[str, Evidence] = {}
-    default_abs = default_tolerance_from_env(os.environ)
-    for cid, (claim, claim_ev) in claims.items():  # 1. pre-registration, before anything else
-        tol = stored_tolerance_evidence(evidence, claim)  # pre-registered once, never changed
-        if tol is None:
-            tol = tolerance_evidence(claim, claim_evidence_id=claim_ev.evidence_id,
-                                     source=claim_ev.source, default_abs=default_abs)  # fmt: skip
-            store.append_evidence(tol)
-        tolerances[cid] = tol
+    # 1. pre-registration (D70: only before any run output; a claim without one is not
+    # planned, plan_claims)
+    tolerances = register_tolerances(store, claims.values(), default_tolerance_from_env(os.environ))
+    evidence = store.load_evidence()
 
     target, tc, evidence, context, prompt, digest = _prepare(evidence, tolerances, repo_dir,
                                                              store.root)  # fmt: skip
@@ -1866,6 +1888,12 @@ def run_orchestrator(
     opened += open_selector_unknowns(store, (*events, *opened), checks)
     events = (*events, *opened)
     events = (*events, *resolve_selector_unknowns(store, events, checks))
+    events = (
+        *events,
+        *resolve_conflict_unknowns(
+            store, events, evidence, context.get("conflict_lift_checks", ())
+        ),
+    )
     for p in planned:
         store.append_evidence(p.evidence)
         store.append_evidence(lessons_used_evidence(p, evidence))
@@ -1916,7 +1944,8 @@ def open_selector_unknowns(
     store: RunStore, events: Sequence[Any], checks: Sequence[Evidence]
 ) -> tuple[UnknownOpened, ...]:
     """D65: Unknown output_selector_<claim_id> for each failed selector check (once);
-    ambiguous_selector_<claim_id> when more than one selector matched the claim's terms.
+    ambiguous_selector_<claim_id> when more than one selector matched the claim's terms;
+    D72 selector_conflict_<claim_id> when a matching name's label and context disagree.
     None for notebook_incomplete (the run stopped before the value: a missing run, not a
     missing setup detail)."""
     have = {e.unknown_id for e in events if isinstance(e, UnknownOpened)}
@@ -1925,7 +1954,13 @@ def open_selector_unknowns(
         if (ev.kind != "output_selector" or ev.content.get("ok")
                 or ev.content.get(NOTEBOOK_INCOMPLETE)):  # fmt: skip
             continue
-        fmt = AMBIGUOUS_UNKNOWN if ev.content.get("ambiguous") else SELECTOR_UNKNOWN
+        fmt = (
+            SELECTOR_CONFLICT
+            if ev.content.get("conflict")
+            else AMBIGUOUS_UNKNOWN
+            if ev.content.get("ambiguous")
+            else SELECTOR_UNKNOWN
+        )
         name = fmt.format(claim_id=ev.content["claim_id"])
         uid = unknown_id_for(name)
         if uid in have:
@@ -1964,6 +1999,30 @@ def resolve_selector_unknowns(
             store.append_event(r)
             done.add(uid)
             out.append(r)
+    return tuple(out)
+
+
+def resolve_conflict_unknowns(
+    store: RunStore, events: Sequence[Any], evidence: Mapping[str, Evidence],
+    lift_checks: Sequence[Evidence],
+) -> tuple[UnknownResolved, ...]:  # fmt: skip
+    """D72: store code's checks of the human answers to selector_conflict_<claim_id>; a valid
+    one resolves the open Unknown (value '<notebook>:<line>', by the human_input itself)."""
+    opened = {e.unknown_id: e for e in events if isinstance(e, UnknownOpened)}
+    done = {e.unknown_id for e in events if isinstance(e, UnknownResolved)}
+    out: list[UnknownResolved] = []
+    for chk in lift_checks:
+        store.append_evidence(chk)
+        if not chk.content.get("valid"):
+            continue
+        uid = unknown_id_for(SELECTOR_CONFLICT.format(claim_id=chk.content["claim_id"]))
+        ans = evidence.get(str(chk.content["answer_id"]))
+        if uid not in opened or uid in done or ans is None:
+            continue
+        r = resolve(opened[uid], ans, str(ans.content.get("value")))
+        store.append_event(r)
+        done.add(uid)
+        out.append(r)
     return tuple(out)
 
 

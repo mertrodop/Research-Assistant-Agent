@@ -44,17 +44,26 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from reproducer.domain.approval import approval_request_evidence, policy_from_env, request_digest
+from reproducer.domain.approval import (
+    HUMAN_SOURCE,
+    approval_request_evidence,
+    decisions_for,
+    find_request,
+    policy_from_env,
+    request_digest,
+)
+from reproducer.domain.breaker import MAX_TRIALS_PER_CLAIM
+from reproducer.domain.device import device_fields
 from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.gpu_budget import REFUSED_KIND
 from reproducer.domain.hf_assets import pinned_revisions
 from reproducer.domain.smoke_plan import plan_notebook_smoke
 from reproducer.domain.triage import stored_claim_triage
 from reproducer.graph.nodes.execute import (
+    IdleRelease,
     caps_from_env,
     decide,
     full_run_gate,
-    release_gpu,
     reserve_gpu,
     run_digest,
     spent_gpu_hours,
@@ -158,6 +167,62 @@ def classify_prerun(res: SmokeResult, setup: SmokeSetup, state: FixState, image:
     return PrerunFailure("stop", c.cls, c.pattern, c.reason, c)
 
 
+ENV_STOP_CAUSES = ("oom", "kernel_died")  # D71: environmental stops (host memory, signal)
+MIN_CONDITION_CHARS = 10  # an approval note stating the changed condition, not "ok"
+
+
+def env_stop_cause(prev: Evidence) -> str | None:
+    """D71: the environmental cause of a stopped pre-plan run (oom: the host / container
+    OOM-killed it; kernel_died: papermill's dead kernel), else None. A run stored before the
+    route was recorded is read from its signal and traceback."""
+    c = prev.content
+    failure = c.get("failure")
+    if isinstance(failure, Mapping):
+        return (str(failure.get("pattern")) if failure.get("route") == "stop"
+                and failure.get("pattern") in ENV_STOP_CAUSES else None)  # fmt: skip
+    if c.get("timed_out") or c.get("exit_code") in (0, None):
+        return None
+    if c.get("signal") == "oom":
+        return "oom"
+    exc = str((c.get("traceback") or {}).get("exc_type", ""))
+    return "kernel_died" if exc.endswith("DeadKernelError") else None
+
+
+def config_attempts(evidence: Mapping[str, Evidence], notebook: str, digest: str) -> int:
+    """Pre-plan runs of this notebook config (the per-experiment breaker counts them)."""
+    return sum(1 for ev in evidence.values() if ev.kind == NOTEBOOK_RUN_KIND
+               and ev.content.get("config_digest") == digest
+               and (ev.content.get("notebook") or {}).get("path") == notebook)  # fmt: skip
+
+
+def env_rerun_gate(store: RunStore, request: Evidence, policy: Any
+                   ) -> tuple[str, str, Evidence, str]:  # fmt: skip
+    """D71: (status approved | awaiting_approval | rejected, reason, filed request, condition)
+    for an environmental rerun. Always a human decision, whatever the policy says (an
+    automated approval or a handler never allows it): the request is filed (never answered by
+    code); only an approval from human:cli whose note states the changed condition (at least
+    MIN_CONDITION_CHARS characters) counts; unattended -> rejected (nothing runs)."""
+    evidence = store.load_evidence()
+    stored = find_request(evidence, str(request.content["input_digest"]))
+    if stored is None:
+        if policy.unattended:
+            return "rejected", "unattended: an environmental rerun needs a human", request, ""
+        store.append_evidence(request)
+        stored = request
+    dec = next((d for d in decisions_for(store.load_evidence(), stored.evidence_id)
+                if d.source == HUMAN_SOURCE), None)  # the first human:cli decision  # fmt: skip
+    if dec is None:
+        return ("awaiting_approval", "environmental rerun: needs a human approval whose note "
+                "states the changed condition", stored, "")  # fmt: skip
+    note = str(dec.content.get("note", "")).strip()
+    if dec.content.get("decision") != "approved":
+        return "rejected", f"rejected_by_human: {note or '(no note)'}", stored, ""
+    if len(note) < MIN_CONDITION_CHARS:
+        return ("rejected", f"the approval note {note!r} does not state the changed condition",
+                stored, "")  # fmt: skip
+    return "approved", note, stored, note
+
+
 def budget_rerun(prev: Evidence, cap_h: float) -> bool:
     """A timed-out pre-plan run of this config may run again: the per-run cap now exceeds
     the duration it was stopped at (a timeout always routes to budget, also for a run stored
@@ -169,6 +234,7 @@ def budget_rerun(prev: Evidence, cap_h: float) -> bool:
 def notebook_run_evidence(
     res: SmokeResult, *, out: Path, notebook: str, image: str, digest: str, source: str,
     missing: Sequence[str], links: Sequence[str], failure: PrerunFailure | None = None,
+    rerun: Mapping[str, Any] | None = None,
 ) -> Evidence:  # fmt: skip
     """The pre-plan whole-notebook run (execution, observed)."""
     ok = res.exit_code == 0 and not res.timed_out
@@ -179,9 +245,10 @@ def notebook_run_evidence(
         "subject": SUBJECT.format(path=notebook),
         "config_digest": digest,
         "run_id": res.run_dir.name,
-        "gpu_hours": round(max(0.0, res.duration_s) / 3600.0, 4),
+        **device_fields(res.duration_s, res.gpu_usage),  # D73: device, gpu_hours, cpu_hours
         "claims_without_selector": list(missing),
         **({"failure": failure.content()} if failure is not None else {}),  # additive
+        **({"rerun": dict(rerun)} if rerun else {}),  # D71: {of, cause, condition, attempt}
     }
     return make_evidence(kind=NOTEBOOK_RUN_KIND, source=source,
                          locator=f"notebook_run:{res.run_dir.name}", content=content,
@@ -249,9 +316,16 @@ def prerun_notebooks(
         done = stored_notebook_run(evidence, nb, digest)
         caps = caps_from_env(env, spent_gpu_hours(evidence.values()))
         rerun = done is not None and budget_rerun(done, caps.run_h)
-        if done is not None and not rerun:  # never the same config twice (but route budget)
+        cause = env_stop_cause(done) if done is not None and not rerun else None
+        if done is not None and not rerun and cause is None:  # never the same config twice
             items.append(PrerunItem(nb, "already_ran", f"notebook_run {done.evidence_id[:12]} "
                                     "has this config", run=done, **base))  # fmt: skip
+            continue
+        attempts = config_attempts(evidence, nb, digest)
+        if cause is not None and attempts >= MAX_TRIALS_PER_CLAIM:  # D71 breaker
+            items.append(PrerunItem(nb, "skipped", f"breaker: {attempts} runs of this config "
+                                    f"(max {MAX_TRIALS_PER_CLAIM}); last stop {cause}",
+                                    run=done, **base))  # fmt: skip
             continue
         estimate = caps.run_h  # no epoch timing: the per-run cap bounds the whole run
         decision, why = decide(True, estimate, caps, 0.0)
@@ -265,23 +339,37 @@ def prerun_notebooks(
                     "notebook": nb, "mode": "whole notebook before plan: papermill, no time "
                     "box, network none; estimate = per-run GPU cap (no epoch timing)",
                     "claims_without_selector": list(missing),
-                    **({"budget_rerun_of": done.evidence_id} if rerun and done else {})},
-            # a budget rerun is a new request (an approval covers the budget it was asked for)
+                    **({"budget_rerun_of": done.evidence_id} if rerun and done else {}),
+                    **({"environmental_rerun_of": done.evidence_id, "cause": cause,
+                        "requires": "a human approval whose note states the changed condition"}
+                       if cause is not None and done else {})},
+            # a budget rerun is a new request (an approval covers the budget it was asked for);
+            # an environmental rerun is a new request after each stop (D71)
             input_digest=request_digest("full_run", {
                 "notebook": nb, "run_digest": digest,
-                **({"budget_h": round(estimate, 3)} if rerun else {})}),
+                **({"budget_h": round(estimate, 3)} if rerun else {}),
+                **({"rerun_after": done.evidence_id} if cause is not None and done else {})}),
             source=setup.source, links=(setup.entry_evidence.evidence_id,),
         )  # fmt: skip
-        g = full_run_gate(store, request, policy, estimate)
-        filed = g.request or request
-        if g.status == "pending":
-            items.append(PrerunItem(nb, "awaiting_approval", g.reason, estimate,
-                                    request=filed, **base))  # fmt: skip
-            continue
-        if g.status == "rejected":
-            items.append(PrerunItem(nb, "rejected", g.rejection_text, estimate,
-                                    request=filed, **base))  # fmt: skip
-            continue
+        rerun_info: dict[str, Any] | None = None
+        if cause is not None and done is not None:  # D71: a human, with the changed condition
+            status, why, filed, condition = env_rerun_gate(store, request, policy)
+            if status != "approved":
+                items.append(PrerunItem(nb, status, why, estimate, request=filed, **base))  # type: ignore[arg-type]
+                continue
+            rerun_info = {"of": done.evidence_id, "cause": cause, "condition": condition,
+                          "attempt": attempts + 1}  # fmt: skip
+        else:
+            g = full_run_gate(store, request, policy, estimate)
+            filed = g.request or request
+            if g.status == "pending":
+                items.append(PrerunItem(nb, "awaiting_approval", g.reason, estimate,
+                                        request=filed, **base))  # fmt: skip
+                continue
+            if g.status == "rejected":
+                items.append(PrerunItem(nb, "rejected", g.rejection_text, estimate,
+                                        request=filed, **base))  # fmt: skip
+                continue
         held = reserve_gpu(store, claim_id=subject, digest=digest, estimate_h=estimate,
                            prior_h=0.0, env=env, source=setup.source,
                            links=(filed.evidence_id,))  # fmt: skip
@@ -289,16 +377,18 @@ def prerun_notebooks(
             items.append(PrerunItem(nb, "skipped", str(held.content.get("reason")), estimate,
                                     request=filed, **base))  # fmt: skip
             continue
+        idle = IdleRelease(store, held)  # D73: an idle GPU is handed back at once
         try:
             deps["unload"]()
             log(f"  pre-plan run: {plan.command} (whole notebook, timeout {estimate:.2f} h)")
-            res = run_smoke(replace(inp, full_run=True, timeout_s=estimate * 3600),
-                            runner=deps["runner"])  # fmt: skip
+            res = run_smoke(replace(inp, full_run=True, timeout_s=estimate * 3600,
+                                    on_gpu_idle=idle), runner=deps["runner"])  # fmt: skip
             failure = classify_prerun(res, setup, state, inp.image,
                                       known_fixes_used=setup.known_fixes0)  # fmt: skip
             run_ev = notebook_run_evidence(
                 res, out=out, notebook=nb, image=inp.image, digest=digest, source=setup.source,
                 missing=missing, links=(filed.evidence_id, held.evidence_id), failure=failure,
+                rerun=rerun_info,
             )  # fmt: skip
             store.append_evidence(run_ev)
             if failure is not None and failure.route == "known_fix":
@@ -313,9 +403,9 @@ def prerun_notebooks(
                     )
                 )
         except BaseException:
-            release_gpu(store, held, "crashed")
+            idle.done("crashed")
             raise
-        release_gpu(store, held, "run_ended")
+        idle.done("run_ended")
         routed = "" if failure is None else f"; {failure.cls} -> {failure.route}: {failure.reason}"
         items.append(PrerunItem(nb, "ran", f"exit {res.exit_code}, {res.duration_s:.0f} s{routed}",
                                 estimate, request=filed, run=run_ev, **base))  # fmt: skip

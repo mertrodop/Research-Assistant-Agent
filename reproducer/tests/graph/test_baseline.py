@@ -65,9 +65,9 @@ SPEC = {
     "code_links": ["https://github.com/org/proj"],
     "datasets": ["CIFAR-10", "SVHN"],
     "claims": [
-        {"claim_id": "c1", "metric": "test_acc", "value": 96.0, "dataset": "CIFAR-10",
+        {"claim_id": "c1", "metric": "test_acc", "value": 96.0, "unit": "%", "dataset": "CIFAR-10",
          "split": "test", "setting": "ResNet-18", "location": "Table 1", "quote": "96.0"},
-        {"claim_id": "c2", "metric": "test_acc", "value": 95.0, "dataset": "SVHN",
+        {"claim_id": "c2", "metric": "test_acc", "value": 95.0, "unit": "%", "dataset": "SVHN",
          "split": "test", "setting": "ResNet-18", "location": "Table 1", "quote": "95.0"},
     ],
     "setup": [

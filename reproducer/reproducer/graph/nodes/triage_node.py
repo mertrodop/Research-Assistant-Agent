@@ -30,8 +30,6 @@ from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.inventory import RepoInventory
 from reproducer.domain.ledger import (
     default_tolerance_from_env,
-    stored_tolerance_evidence,
-    tolerance_evidence,
 )
 from reproducer.domain.triage import (
     LIFTABLE,
@@ -56,6 +54,7 @@ from reproducer.graph.nodes.orchestrator import (
     paper_setup_evidence,
     repo_evidence,
 )
+from reproducer.graph.tolerances import register_tolerances
 from reproducer.providers.git import read_text
 
 TRIAGE_NODE = "triage"
@@ -255,11 +254,8 @@ def triage_node(state: Mapping[str, Any], deps: Mapping[str, Any]) -> dict[str, 
     store = deps["store"]
     evidence = store.load_evidence()
     default_abs = default_tolerance_from_env(deps.get("env", os.environ))
-    for claim, claim_ev in paper_claims(evidence).values():  # pre-registered before anything
-        if stored_tolerance_evidence(evidence, claim) is None:  # (as the orchestrator does)
-            store.append_evidence(tolerance_evidence(claim, claim_evidence_id=claim_ev.evidence_id,
-                                                     source=claim_ev.source,
-                                                     default_abs=default_abs))  # fmt: skip
+    # pre-registered before anything runs (D70: never once outputs exist)
+    register_tolerances(store, paper_claims(evidence).values(), default_abs)
     evidence = store.load_evidence()
     gpu = deps["gpu_query"]() if deps.get("gpu_query") is not None else None
     try:

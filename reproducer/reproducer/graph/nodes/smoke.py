@@ -198,6 +198,8 @@ class SmokeInputs:
     tty: bool = False  # known fix no_tty: containers get a pseudo-TTY
     notebook: NotebookExec | None = None  # the entrypoint is a notebook (papermill)
     full_run: bool = False  # D65: the whole run, no time box (a shared notebook run)
+    # D73: called once (from the runner) when the GPU stayed idle; releases the reservation
+    on_gpu_idle: Callable[[Mapping[str, Any]], None] | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -232,6 +234,7 @@ class SmokeResult:
     # a notebook run: {path, colab_applied [{cell, line, text, pattern}], colab_skipped,
     # unknown_params, executed, metric_files, metric_text_ref, notebook_sha256}
     notebook: Mapping[str, Any] | None = None
+    gpu_usage: Mapping[str, Any] | None = None  # D73: the run stage's RunResult.gpu_usage
 
     def details(
         self, *, attempt: int, log_ref: str, image: str, input_digest: str | None = None
@@ -369,6 +372,7 @@ def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResul
     res = container(
         "run", plan.argv, work, time_box if time_box is not None else inp.timeout_s,
         before_cleanup=collect, data_mounts=inp.data_mounts, **({"rw_mounts": rw} if rw else {}),
+        **({"on_gpu_idle": inp.on_gpu_idle} if inp.on_gpu_idle is not None else {}),
     )  # fmt: skip
     duration = res.duration_s or (time.monotonic() - start)
     text = _read(logs["run"])
@@ -418,6 +422,7 @@ def run_smoke(inp: SmokeInputs, *, runner: Runner = run_container) -> SmokeResul
         oom_killed=res.oom_killed,
         log_path=logs["run"],
         run_dir=run_dir,
+        gpu_usage=getattr(res, "gpu_usage", None),
         stage_logs=dict(logs),
         patches_applied=patch_ids,
         time_box_s=time_box,

@@ -31,17 +31,19 @@ from typing import Any
 
 from reproducer.domain.approval import policy_from_env
 from reproducer.domain.contracts import ExperimentResult
+from reproducer.domain.device import device_fields
 from reproducer.domain.env_rules import env_plan_to_evidence
 from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.gpu_budget import REFUSED_KIND
 from reproducer.domain.hf_assets import pinned_revisions
 from reproducer.domain.ledger import make_run_evidence
 from reproducer.domain.metric_format import metric_decimals
-from reproducer.domain.output_selector import read_selector
+from reproducer.domain.output_selector import SelectorTerms, read_selector
 from reproducer.domain.run_plan import convert
 from reproducer.domain.unknowns import fold_unknowns
 from reproducer.graph.nodes.execute import (
     ClaimRun,
+    IdleRelease,
     MetricReading,
     Preflight,
     RunReport,
@@ -55,7 +57,6 @@ from reproducer.graph.nodes.execute import (
     known_fix_deviation_count,
     plan_deviation_count,
     preflight_evidence,
-    release_gpu,
     reserve_gpu,
     run_digest,
     spent_gpu_hours,
@@ -68,6 +69,7 @@ from reproducer.graph.nodes.shared_runs import (
     eval_only,
     executed_notebook,
     notebook_runs,
+    store_terms,
 )
 from reproducer.graph.nodes.smoke import make_build, prepare_smoke, run_smoke
 from reproducer.providers.store import RunStore, make_ref
@@ -83,6 +85,7 @@ def is_selector_plan(p: PlannedClaim) -> bool:
 def selector_result(
     p: PlannedClaim, metric_text: str, *, run_id: str, exit_code: int | None, timed_out: bool,
     log_ref: str, digest: str, duration_s: float, executed: Mapping[str, Any] | None = None,
+    terms: SelectorTerms | None = None, gpu_usage: Mapping[str, Any] | None = None,
 ) -> tuple[ExperimentResult, MetricReading]:  # fmt: skip
     """The claim's ExperimentResult from a shared run's outputs, read through its selector
     (with the executed notebook: section-context labels, as the selector was checked). A run
@@ -94,7 +97,7 @@ def selector_result(
     code = -1 if exit_code is None else exit_code
     if timed_out and code == 0:
         code = -1
-    raw = read_selector(sel, metric_text, executed)
+    raw = read_selector(sel, metric_text, executed, terms)  # named as it was checked (D72)
     if raw is None:
         reading = MetricReading(None, None, f"selector {sel} not in the run's outputs")
     else:
@@ -118,7 +121,7 @@ def selector_result(
     return ExperimentResult(
         claim_id=p.claim.claim_id, run_id=run_id, exit_code=code, metrics=metrics,
         log_ref=log_ref, config_digest=digest, duration=round(duration, 1),
-        gpu_hours=round(duration / 3600.0, 4),
+        gpu_hours=device_fields(duration, gpu_usage)["gpu_hours"],  # D73: 0 on an idle GPU
     ), reading  # fmt: skip
 
 
@@ -317,16 +320,17 @@ def run_selector_plans(
             each("skipped", refusal=held)
             continue
         why = "run_ended"
+        idle = IdleRelease(store, held)  # D73: an idle GPU is handed back at once
         try:
             deps["unload"]()
             log(f"  running:      {command} (whole notebook, timeout {estimate:.2f} h)")
-            res = run_smoke(replace(inp, full_run=True, timeout_s=estimate * 3600),
-                            runner=deps["runner"])  # fmt: skip
+            res = run_smoke(replace(inp, full_run=True, timeout_s=estimate * 3600,
+                                    on_gpu_idle=idle), runner=deps["runner"])  # fmt: skip
         except BaseException:
             why = "crashed"
             raise
         finally:
-            release_gpu(store, held, why)
+            idle.done(why)
         text = ""
         try:
             text = (res.run_dir / NOTEBOOK_METRICS).read_text(errors="replace")
@@ -339,14 +343,16 @@ def run_selector_plans(
             result, reading = selector_result(
                 p, text, run_id=res.run_dir.name, exit_code=res.exit_code,
                 timed_out=res.timed_out, log_ref=log_ref, digest=digest,
-                duration_s=res.duration_s, executed=executed,
+                duration_s=res.duration_s, executed=executed, terms=store_terms(evidence),
+                gpu_usage=res.gpu_usage,
             )  # fmt: skip
             ok, a_ids = faithful(p, len(patches))
             ev = _shared_run_evidence(result, ok, a_ids, setup.source,
                                       (p.evidence.evidence_id, pf_ev.evidence_id,
                                        p.plan.metric_source.metric_line_evidence_id),
                                       timed_out=res.timed_out,
-                                      partial=is_partial_reading(result, reading))  # fmt: skip
+                                      partial=is_partial_reading(result, reading),
+                                      gpu_usage=res.gpu_usage)  # fmt: skip
             store.append_evidence(ev)
             if not mount_logged and res.notebook is not None and res.notebook.get("path_mounts"):
                 store.append_evidence(
@@ -400,7 +406,8 @@ def record_reused_run(
             timed_out=bool(nb_run.full_run and nb_run.evidence.content.get("timed_out")),
             log_ref=log_ref, digest=digest,
             duration_s=float(nb_run.evidence.content.get("duration_s") or 0.0),
-            executed=executed,
+            executed=executed, terms=nb_run.terms,
+            gpu_usage=nb_run.evidence.content.get("gpu_usage"),
         )  # fmt: skip
         ok, a_ids = faithful(p, n_patches)
         links = (p.evidence.evidence_id, reuse.evidence_id,
@@ -416,15 +423,23 @@ def record_reused_run(
     return runs
 
 
+def _device(result: ExperimentResult, usage: Mapping[str, Any] | None) -> dict[str, Any]:
+    """D73 additive fields of a shared run_result (gpu_hours stays the contract field)."""
+    f = device_fields(result.duration, usage)
+    return {k: v for k, v in f.items() if k != "gpu_hours"} if usage else {}
+
+
 def _shared_run_evidence(
     result: ExperimentResult, faithful: bool, a_ids: Sequence[str], source: str,
     links: Sequence[str], timed_out: bool = False, partial: bool = False,
+    gpu_usage: Mapping[str, Any] | None = None,
 ) -> Evidence:  # fmt: skip
     ev = make_run_evidence(result, spec_faithful=faithful, assumption_evidence_ids=tuple(a_ids),
                            source=source, links=tuple(links), timed_out=timed_out)  # fmt: skip
     # one execution, several claims: marked shared (GPU time counted once per run_id)
     return make_evidence(kind=ev.kind, source=ev.source, locator=ev.locator,
                          content={**ev.content, "shared_run": True,
-                                  **({PARTIAL_RUN: True} if partial else {})},
+                                  **({PARTIAL_RUN: True} if partial else {}),
+                                  **(_device(result, gpu_usage))},
                          confidence=ev.confidence, authority=ev.authority,
                          links=list(ev.links))  # fmt: skip

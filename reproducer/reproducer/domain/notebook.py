@@ -97,6 +97,11 @@ def _view_lines(source: str) -> list[str]:
     return out
 
 
+def cell_view(source: str) -> list[str]:
+    """One code cell's source as code-view lines (magics -> pass; see code_view)."""
+    return _view_lines(source)
+
+
 def code_view(raw: str) -> str | None:
     """The code view of a notebook's JSON text (module docstring); None if it is no notebook."""
     nb = load_notebook(raw)

@@ -145,6 +145,7 @@ from reproducer.domain.approval import (
 from reproducer.domain.breaker import BreakerState, max_trials_from_env, token_budget_from_env
 from reproducer.domain.contracts import ReproSpec, ResultClaim
 from reproducer.domain.data_plan import DATASET_SOURCE_UNKNOWN, select_datasets
+from reproducer.domain.device import device_totals
 from reproducer.domain.eval_report import (
     BaselineReport,
     BaselineRow,
@@ -2243,8 +2244,10 @@ def print_ledger_report(
     print("\ntotals:")
     print(f"  claims:       {len(claims)} ("
           + ", ".join(f"{k} {v}" for k, v in sorted(by_status.items())) + ")")  # fmt: skip
+    gpu_h, cpu_h, device = device_totals(evidence.values())  # D73
     print(f"  GPU hours:    {spent_gpu_hours(evidence.values()):.3f} "
           f"({len(runs)} run_result(s))")  # fmt: skip
+    print(f"  device:       {device} (GPU {gpu_h:.3f} h, CPU {cpu_h:.3f} h)")
     print(f"  tokens:       api={tokens['api']} local={tokens['local']} "
           f"calls={len(records)}")  # fmt: skip
     print(f"  lessons:      {effect.totals_line()}")
@@ -2737,6 +2740,33 @@ def _cmd_approve(args: argparse.Namespace) -> int:
     return _decide(args, "approved")
 
 
+def _cmd_relabel_cpu(args: argparse.Namespace) -> int:
+    """D73: device_correction records (rule, derived) for stored runs; idempotent."""
+    from reproducer.domain.device import device_correction_evidence
+
+    store = RunStore(Path(args.out), create=False)
+    evidence = store.load_evidence()
+    rc = 0
+    for rid in args.run_id:
+        runs = [
+            ev
+            for ev in evidence.values()
+            if ev.kind in ("notebook_run", "run_result") and ev.content.get("run_id") == rid
+        ]
+        if not runs:
+            print(f"error: no notebook_run / run_result with run_id {rid}", file=sys.stderr)
+            rc = 1
+            continue
+        ev = device_correction_evidence(runs[0], args.reason, source="human:cli")
+        if ev.evidence_id in evidence:
+            print(f"unchanged:      {rid} already re-labelled ({ev.evidence_id[:12]})")
+            continue
+        store.append_evidence(ev)
+        print(f"relabelled:     {rid}: {ev.content['was_gpu_hours']:.4f} GPU h -> CPU h "
+              f"(device_correction {ev.evidence_id[:12]}; run record unchanged)")  # fmt: skip
+    return rc
+
+
 def _cmd_reject(args: argparse.Namespace) -> int:
     return _decide(args, "rejected")
 
@@ -2748,6 +2778,9 @@ def _cmd_answer(args: argparse.Namespace) -> int:
         return 2
     if args.retract:
         return _retract_answer(args, out_dir, store)
+    if args.unknown is not None and args.value is None and args.unknown.startswith(
+            "selector_conflict_"):  # fmt: skip
+        return _answer_selector_conflict(args, out_dir, store)
     if args.unknown is not None and args.value is None:
         lifted = _lift_repo_mismatch(args, out_dir, store)
         if lifted is not None:
@@ -2774,6 +2807,31 @@ def _cmd_answer(args: argparse.Namespace) -> int:
     print(f"resolved:       {ans.event.unknown_id} = {args.value!r} by human_input "
           f"{ans.evidence.evidence_id[:12]} (authority human, observed)")  # fmt: skip
     print(f"next:           `ledger --out {out_dir}` shows it; re-run `reproduce` to use it")
+    return 0
+
+
+def _answer_selector_conflict(args: argparse.Namespace, out_dir: Path, store: RunStore) -> int:
+    """D72 `answer selector_conflict_<claim_id> --note "<notebook>:<line> ..."`: the code-view
+    line of the cell whose dataset is the claim's (human_input). The next plan checks the
+    citation (selector_conflict_lift); only a valid one resolves the Unknown."""
+    from reproducer.graph.nodes.shared_runs import CONFLICT_NOTE_RE, conflict_answer_evidence
+
+    m = CONFLICT_NOTE_RE.match(args.note or "")
+    if m is None:
+        print("error: needs --note '<notebook>:<code-view line> <why>' (e.g. "
+              "'Colab_Explainability_Evaluation.ipynb:212 computes e-SNLI IoU')",
+              file=sys.stderr)  # fmt: skip
+        return 1
+    cid = args.unknown.removeprefix("selector_conflict_")
+    ev = conflict_answer_evidence(cid, m["path"], int(m["line"]), args.note)
+    if ev.evidence_id in store.load_evidence():
+        print(f"unchanged:      this answer is already recorded ({ev.evidence_id[:12]})")
+        return 0
+    store.append_evidence(ev)
+    print(f"answer:         {args.unknown} cites {m['path']}:{m['line']}; human_input "
+          f"{ev.evidence_id[:12]} (authority human, observed)")  # fmt: skip
+    print(f"next:           re-run `reproduce` on {out_dir}: plan checks the line is inside a "
+          "cell of that notebook's code view")  # fmt: skip
     return 0
 
 
@@ -3244,6 +3302,12 @@ def build_parser() -> argparse.ArgumentParser:
     rj.add_argument("request_id", help="request id (prefix, >= 6 chars) from `queue`")
     rj.add_argument("--note", required=True, help="why (the critic sees it for a patch)")
     rj.set_defaults(func=_cmd_reject)
+    dc = sub.add_parser("relabel-cpu", help="D73: append a correction re-labelling a stored "
+                        "run's GPU hours as CPU hours (the run record is kept)")  # fmt: skip
+    dc.add_argument("--out", required=True, help="run folder with the store")
+    dc.add_argument("run_id", nargs="+", help="run_id(s) of notebook_run / run_result records")
+    dc.add_argument("--reason", required=True, help="why the GPU was not used")
+    dc.set_defaults(func=_cmd_relabel_cpu)
     an = sub.add_parser("answer", help="resolve an open unknown with a human answer")
     an.add_argument("--out", required=True, help="run folder with the store")
     an.add_argument(

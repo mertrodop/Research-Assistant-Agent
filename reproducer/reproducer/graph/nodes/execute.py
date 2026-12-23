@@ -122,6 +122,7 @@ from reproducer.domain.contracts import (
     ResultClaim,
     find_option,
 )
+from reproducer.domain.device import corrections, run_device
 from reproducer.domain.env_rules import env_plan_to_evidence
 from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.gpu_budget import (
@@ -332,18 +333,20 @@ def spent_gpu_hours(evidence: Iterable[Evidence]) -> float:
     """GPU hours of every stored run_result (completed or not: the GPU was used). A shared run
     (D65: one execution, a run_result per claim, shared_run true) counts once per run_id, and
     so does a whole-notebook run before plan (notebook_run) its claims' results reuse."""
+    evs = list(evidence)
+    fixes = corrections(evs)  # D73: a run re-labelled as CPU time uses no GPU hours
     total = 0.0
     shared: set[str] = set()
-    for ev in evidence:
+    for ev in evs:
         if ev.kind in ("run_result", "notebook_run"):
             if ev.content.get("shared_run") or ev.kind == "notebook_run":
                 rid = str(ev.content.get("run_id"))
                 if rid in shared:
                     continue
                 shared.add(rid)
-            v = ev.content.get("gpu_hours")
-            if isinstance(v, (int, float)) and math.isfinite(v):
-                total += float(v)
+            v = run_device(ev, fixes)[1]
+            if math.isfinite(v):
+                total += v
     return total
 
 
@@ -458,6 +461,24 @@ def release_gpu(store: RunStore, reservation: Evidence, reason: str = "run_ended
         with _LIVE_LOCK:
             _LIVE_RESERVATIONS.discard(reservation.evidence_id)
         return rel
+
+
+class IdleRelease:
+    """D73: hands the GPU reservation back as soon as the runner reports the GPU idle (the
+    on_gpu_idle callback), once; done() releases at the run's end unless that happened."""
+
+    def __init__(self, store: RunStore, reservation: Evidence) -> None:
+        self.store, self.reservation, self.released = store, reservation, False
+
+    def __call__(self, info: Mapping[str, Any]) -> None:
+        if not self.released:
+            self.released = True
+            release_gpu(self.store, self.reservation, "gpu_idle")
+
+    def done(self, reason: str = "run_ended") -> None:
+        if not self.released:
+            self.released = True
+            release_gpu(self.store, self.reservation, reason)
 
 
 def run_timeout_s(estimate_h: float, run_cap_h: float) -> float:

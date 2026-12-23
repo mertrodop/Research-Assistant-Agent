@@ -29,6 +29,7 @@ Pure: no IO."""
 
 from __future__ import annotations
 
+import ast
 import json
 import math
 import re
@@ -122,6 +123,9 @@ class RunOutputs:
 
     printed: Mapping[str, tuple[float, ...]] = field(default_factory=dict)
     files: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    # D72: selectors whose label names another dataset than their heading / code context
+    conflicts: frozenset[str] = frozenset()
+    cells: Mapping[str, int] = field(default_factory=dict)  # output selector -> cell index
 
     def selectors(self) -> dict[str, float | None]:
         """Every selector this run can answer: selector -> value (None: printed several
@@ -167,6 +171,149 @@ def _cell_stdout(cell: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+@dataclass(frozen=True)
+class SelectorTerms:
+    """D72: the claims' dataset names and terms (dataset, setting / model terms, metric
+    tokens), normalized: which code identifiers of a cell go into a selector name, and which
+    datasets a name's parts mention (selector_conflict)."""
+
+    datasets: tuple[str, ...] = ()
+    terms: frozenset[str] = frozenset()
+
+
+def selector_terms(claims: Sequence[ResultClaim]) -> SelectorTerms:
+    terms: set[str] = set()
+    for c in claims:
+        terms.add(normalize_token(c.dataset))
+        terms |= {normalize_token(t) for t in setting_terms(c)}
+        terms |= {t.lower() for t in re.split(r"[^A-Za-z0-9]+", c.metric) if len(t) >= 3}
+    datasets = tuple(dict.fromkeys(c.dataset for c in claims if normalize_token(c.dataset)))
+    return SelectorTerms(datasets=datasets, terms=frozenset(t for t in terms if t))
+
+
+def _identifiers(source: str, *, strings: bool = False) -> list[str]:
+    """Names / attributes a cell's code view references, in order (string constants too with
+    strings); [] when it does not parse."""
+    from reproducer.domain.notebook import cell_view
+
+    try:
+        tree = ast.parse("\n".join(cell_view(source)))
+    except (SyntaxError, ValueError):
+        return []
+    out: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            out.append(node.id)
+        elif isinstance(node, ast.Attribute):
+            out.append(node.attr)
+        elif strings and isinstance(node, ast.Constant) and isinstance(node.value, str):
+            out.append(node.value)
+    return list(dict.fromkeys(out))
+
+
+def _ident_tokens(name: str) -> set[str]:
+    return {t.lower() for t in re.split(r"[^A-Za-z0-9]+", name) if t}
+
+
+def _names_term(name: str, terms: SelectorTerms) -> bool:
+    toks = _ident_tokens(name)
+    return bool(toks & terms.terms) or any(appears_in(d, name) for d in terms.datasets)
+
+
+def code_identifiers(source: str, terms: SelectorTerms) -> list[str]:
+    """D72: the identifiers of a cell's code view that name a claim's dataset, model or
+    metric term (e.g. dataset_esnli, make_test_set_esnli, accuracy_score), sorted."""
+    return sorted(n for n in _identifiers(source) if _names_term(n, terms))
+
+
+def cell_computes(source: str, claim: ResultClaim) -> bool:
+    """D72 protocol guard: the cell's code references the claim's dataset and computes its
+    metric (an identifier or string constant naming a metric token, e.g. accuracy_score,
+    metric='comprehensiveness', compute_instance_iou)."""
+    names = _identifiers(source, strings=True)
+    metric = {t.lower() for t in re.split(r"[^A-Za-z0-9]+", claim.metric) if len(t) >= 3}
+    has_ds = any(appears_in(claim.dataset, n) for n in names if len(n) < 80)
+    has_metric = any(_ident_tokens(n) & metric for n in names if len(n) < 80)
+    return has_ds and has_metric
+
+
+def notebook_computes(view: str, claim: ResultClaim) -> bool:
+    """A notebook's code view (domain/notebook.code_view) has a cell computing the claim's
+    metric for its dataset (cell_computes)."""
+    from reproducer.domain.notebook import view_cells
+
+    return any(cell_computes("\n".join(c.lines), claim) for c in view_cells(view))
+
+
+def _datasets_in(text: str, terms: SelectorTerms) -> set[str]:
+    return {d for d in terms.datasets if appears_in(d, text)}
+
+
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+
+
+def _markdown_headings(cell: Mapping[str, Any]) -> list[tuple[int, str]]:
+    src = cell.get("source", "")
+    text = "".join(src) if isinstance(src, list) else str(src)
+    out = []
+    for ln in text.splitlines():
+        m = _HEADING_RE.match(ln.strip())
+        if m and m.group(2).strip():
+            out.append((len(m.group(1)), m.group(2).strip()))
+    return out
+
+
+def structured_outputs(
+    executed: Mapping[str, Any], terms: SelectorTerms
+) -> tuple[dict[str, tuple[float, ...]], frozenset[str], dict[str, int]]:
+    """D72 selector names from the notebook's structure, per printed line: the markdown
+    heading path above the cell > the cell's code identifiers naming a claim term
+    (code_identifiers) > the nearest in-cell header line(s) > the printed label (empty parts
+    left out). Also the names whose label (+ in-cell header) names a dataset and whose
+    heading / code context names only other datasets (conflicts), and each name's cell."""
+    printed: dict[str, list[float]] = {}
+    conflicts: set[str] = set()
+    cells: dict[str, int] = {}
+    path: list[tuple[int, str]] = []
+    injected = 0  # papermill's injected-parameters cells: not in the repo notebook
+    for pos, cell in enumerate(executed.get("cells") or ()):
+        if not isinstance(cell, Mapping):
+            continue
+        if "injected-parameters" in ((cell.get("metadata") or {}).get("tags") or ()):
+            injected += 1
+            continue
+        idx = pos - injected  # the cell's index in the repo notebook (its code view)
+        if cell.get("cell_type") == "markdown":
+            for level, text in _markdown_headings(cell):
+                path = [(lv, t) for lv, t in path if lv < level] + [(level, text)]
+            continue
+        if cell.get("cell_type") != "code":
+            continue
+        src = cell.get("source", "")
+        code = code_identifiers("".join(src) if isinstance(src, list) else str(src), terms)
+        context = [t for _, t in path] + ([" ".join(code)] if code else [])
+        ctx_ds = _datasets_in(" ".join(context), terms)
+        headers: list[str] = []
+        after_value = False
+        for line in _cell_stdout(cell):
+            got = printed_label(line)
+            if got is None:
+                h = _header(line)
+                if h is not None:
+                    headers = [h] if after_value else [*headers, h]
+                    after_value = False
+                continue
+            after_value = True
+            own = [*headers[-MAX_HEADER_LINES:], got[0]]
+            name = SECTION_SEP.join([*context, *own])
+            printed.setdefault(name, []).append(got[1])
+            cells.setdefault(name, idx)
+            own_ds = _datasets_in(" ".join(own), terms)
+            if own_ds and ctx_ds and own_ds.isdisjoint(ctx_ds):
+                conflicts.add(OUTPUT_PREFIX + name)
+    return {k: tuple(v) for k, v in printed.items()}, frozenset(conflicts), cells
+
+
 def printed_outputs(executed: Mapping[str, Any]) -> dict[str, tuple[float, ...]]:
     """Printed label -> values, read cell by cell from an executed notebook, each label with
     its section context: the nearest preceding header line(s) (_header, at most
@@ -196,7 +343,11 @@ def printed_outputs(executed: Mapping[str, Any]) -> dict[str, tuple[float, ...]]
 
 
 def run_outputs(
-    metric_text: str, *, executed: Mapping[str, Any] | None = None, leaf_limit: int = 5000
+    metric_text: str,
+    *,
+    executed: Mapping[str, Any] | None = None,
+    leaf_limit: int = 5000,
+    terms: SelectorTerms | None = None,
 ) -> RunOutputs:
     """Parse a run's metric text (notebook outputs, then "[file <rel>]" sections). With the
     executed notebook, printed labels come from it with their section context
@@ -228,6 +379,10 @@ def run_outputs(
         _leaves(data, "", leaves, leaf_limit)
         if leaves:
             files[rel] = leaves
+    if executed is not None and terms is not None:  # D72: names from the notebook structure
+        named, conflicts, cells = structured_outputs(executed, terms)
+        return RunOutputs(printed=named, files=files, conflicts=conflicts,
+                          cells={OUTPUT_PREFIX + k: v for k, v in cells.items()})  # fmt: skip
     if executed is not None:
         return RunOutputs(printed=printed_outputs(executed), files=files)
     return RunOutputs(printed={k: tuple(v) for k, v in printed.items()}, files=files)
@@ -271,6 +426,7 @@ class SelectorCheck:
     reason: str
     ambiguous: bool = False  # more than one selector of the run matches the claim's terms
     candidates: tuple[str, ...] = ()  # the selectors that match (ambiguous: all of them)
+    conflict: bool = False  # D72: a matching selector's label and context name other datasets
 
 
 def term_mismatch(selector: str, claim: ResultClaim, claims: Sequence[ResultClaim]) -> str | None:
@@ -306,7 +462,11 @@ def matching_selectors(
 
 
 def check_selector(
-    selector: str, claim: ResultClaim, claims: Sequence[ResultClaim], outputs: RunOutputs
+    selector: str,
+    claim: ResultClaim,
+    claims: Sequence[ResultClaim],
+    outputs: RunOutputs,
+    resolved_cell: int | None = None,
 ) -> SelectorCheck:
     """By terms only, never by closeness to the paper value: the selector must name an output
     of this run, be numeric (one value), match the claim's terms (term_mismatch), and be the
@@ -324,6 +484,20 @@ def check_selector(
     if why is not None:
         return SelectorCheck(False, value, why)
     matches = matching_selectors(claim, claims, outputs)
+    # D72: conflicting dataset names (label vs heading / code); a human answer citing the
+    # cell (resolved_cell) clears that cell's selectors and drops the other conflicted ones
+    conflicted = set(outputs.conflicts)
+    if resolved_cell is not None:
+        conflicted = {s for s in conflicted if outputs.cells.get(s) != resolved_cell}
+        if selector in conflicted:
+            return SelectorCheck(False, None, f"selector_conflict: {selector!r} is outside "
+                                 f"the cell the answer cites ({resolved_cell})")  # fmt: skip
+        matches = tuple(m for m in matches if m not in conflicted)
+    elif selector in conflicted or any(m in conflicted for m in matches):
+        bad = sorted(m for m in (selector, *matches) if m in conflicted)
+        return SelectorCheck(False, None, f"selector_conflict: the label and its heading / "
+                             f"code name different datasets: {bad}", conflict=True,
+                             candidates=tuple(dict.fromkeys(bad)))  # fmt: skip
     if len(matches) > 1:
         return SelectorCheck(False, None, f"ambiguous: {len(matches)} selectors of the run "
                              f"match the claim's terms: {list(matches)}", ambiguous=True,
@@ -339,11 +513,14 @@ def _token_hit(term: str, key: str) -> bool:
 
 
 def read_selector(
-    selector: str, metric_text: str, executed: Mapping[str, Any] | None = None
+    selector: str,
+    metric_text: str,
+    executed: Mapping[str, Any] | None = None,
+    terms: SelectorTerms | None = None,
 ) -> float | None:
     """The value the selector names in a run's outputs (None: absent or ambiguous), read
-    the same way it was checked (run_outputs with the executed notebook when given)."""
-    return run_outputs(metric_text, executed=executed).selectors().get(selector)
+    the same way it was checked (run_outputs with the executed notebook and terms)."""
+    return run_outputs(metric_text, executed=executed, terms=terms).selectors().get(selector)
 
 
 def prompt_lines(

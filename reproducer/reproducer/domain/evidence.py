@@ -220,6 +220,15 @@ EvidenceKind = Literal[
     # (execution, observed): {claim_id, notebook, selector, run_evidence_id, run_id,
     # output_selector_evidence_id}; links: the output_selector check, the run. Resolves the
     # claim's output_selector_<id> / ambiguous_selector_<id> Unknown (value = the selector)
+    "selector_conflict_lift",  # D72: code's check of a human answer to selector_conflict_<id>
+    # (rule, derived): {claim_id, answer_id, notebook, line, cell, valid, reason}; links: the
+    # human_input. Valid iff the notebook is an entrypoint and the code-view line is in a cell
+    "device_accounting",  # D73: the device a run actually used (execution, observed; GPU
+    # utilisation sampled during the run): {run_id, run_evidence_id, device gpu | cpu,
+    # gpu_hours, cpu_hours, samples, max_util, reservation_released_early}
+    "device_correction",  # D73: a later correction of a stored run's device accounting (rule,
+    # derived; never rewrites the run): {run_id, run_evidence_id, device, gpu_hours,
+    # cpu_hours, was_gpu_hours, reason}; links: the run evidence
     "notebook_run_reused_as_run",  # execute reads the claims' selectors from that pre-plan run
     # instead of running the notebook again (execution, observed): {notebook,
     # notebook_run_evidence_id, run_id, run_digest, claim_ids}; links: the notebook_run
@@ -323,6 +332,8 @@ class Evidence(_Frozen):
             "env_deviation",
             "command",
             "output_selector",
+            "selector_conflict_lift",
+            "device_correction",
         ) and (self.authority != "rule" or self.confidence != "derived"):
             raise ValueError(f"{self.kind} evidence requires authority='rule', "
                              f"confidence='derived', got authority={self.authority!r}, "
@@ -335,6 +346,7 @@ class Evidence(_Frozen):
             "notebook_run",
             "notebook_run_reused_as_run",
             "selector_observed",
+            "device_accounting",
         ) and (self.authority != "execution" or self.confidence != "observed"):
             raise ValueError(
                 f"{self.kind} evidence requires authority='execution', confidence='observed'"

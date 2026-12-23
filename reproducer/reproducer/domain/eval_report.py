@@ -66,6 +66,7 @@ from reproducer.domain.approval import decision_for
 from reproducer.domain.breaker import breaker_state
 from reproducer.domain.contracts import ResultClaim
 from reproducer.domain.contradictions import contradiction_text, contradictions_of
+from reproducer.domain.device import device_totals
 from reproducer.domain.evaluate import ClaimEvaluation, evaluate_claims
 from reproducer.domain.evidence import Evidence
 from reproducer.domain.ledger import attempt_keys
@@ -229,6 +230,8 @@ class Efficiency(_Frozen):
     gpu_hours: float
     runs: int
     wall_time_s: float
+    cpu_hours: float = 0.0  # D73: runs whose GPU stayed idle (or re-labelled)
+    device: str = "-"  # gpu | cpu | gpu+cpu | -
 
 
 class PaperReport(_Frozen):
@@ -542,6 +545,7 @@ def efficiency(evidence: Mapping[str, Evidence], calls: Sequence[CallRecord]) ->
         for k, v in sorted(nodes.items())
     )  # fmt: skip
     runs = _of(evidence.values(), "run_result")
+    gpu_h, cpu_h, device = device_totals(evidence.values())
 
     def num(ev: Evidence, key: str) -> float:
         v = ev.content.get(key)
@@ -552,9 +556,11 @@ def efficiency(evidence: Mapping[str, Evidence], calls: Sequence[CallRecord]) ->
         llm_calls=len(calls),
         api_tokens=sum(n.api_tokens for n in by_node),
         local_tokens=sum(n.local_tokens for n in by_node),
-        gpu_hours=round(sum(num(r, "gpu_hours") for r in runs), 4),
+        gpu_hours=gpu_h,  # D73: after corrections, once per run_id
         runs=len(runs),
         wall_time_s=round(sum(num(r, "duration") for r in runs), 1),
+        cpu_hours=cpu_h,
+        device=device,
     )
 
 
@@ -828,8 +834,8 @@ def render_markdown(report: EvalReport) -> str:
         )  # fmt: skip
         md.append("")
         md += _table(
-            ["runs", "GPU h", "run wall time"],
-            [[ef.runs, f"{ef.gpu_hours:.4f}", f"{ef.wall_time_s:.1f} s "
-              f"({ef.wall_time_s / 3600:.2f} h)"]],
+            ["runs", "device", "GPU h", "CPU h", "run wall time"],
+            [[ef.runs, ef.device, f"{ef.gpu_hours:.4f}", f"{ef.cpu_hours:.4f}",
+              f"{ef.wall_time_s:.1f} s ({ef.wall_time_s / 3600:.2f} h)"]],
         )  # fmt: skip
     return "\n".join(md) + "\n"

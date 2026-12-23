@@ -107,6 +107,9 @@ class RunResult:
     last_output_at: float | None = None  # wall time of the last container output
     log_dropped_bytes: int = 0  # tail output rotated away (not on disk)
     log_redraw_bytes: int = 0  # carriage-return redraw states collapsed
+    # D73: GPU utilisation sampled during a GPU run {samples, failed, max_util, idle,
+    # threshold_pct, idle_released_at_s}; None: not sampled (CPU run or no sampler)
+    gpu_usage: Mapping[str, Any] | None = None
 
 
 # --- pure helpers ----------------------------------------------------------------------------
@@ -452,6 +455,59 @@ def query_gpu_utilization(timeout_s: float = NVIDIA_SMI_TIMEOUT_S) -> float | No
     return max(vals) if vals else None
 
 
+GPU_IDLE_RELEASE_S = 900.0  # D73: idle this long from the start -> release the reservation
+
+
+class GpuUsage:
+    """D73: GPU utilisation over a whole run, sampled every sample_s (gpu_util(); None = the
+    query failed). idle: at least one sample read and none above gpu_max (a failed sample
+    never counts as idle). on_idle(info) is called once when the run stayed idle for
+    idle_release_s from its start (the caller releases the GPU reservation early)."""
+
+    def __init__(
+        self,
+        gpu_util: Callable[[], float | None],
+        *,
+        gpu_max: float = STALL_GPU_MAX_PCT,
+        sample_s: float = GPU_SAMPLE_S,
+        idle_release_s: float = GPU_IDLE_RELEASE_S,
+        on_idle: Callable[[Mapping[str, Any]], None] | None = None,
+        mono: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._gpu, self.gpu_max, self.sample_s = gpu_util, gpu_max, sample_s
+        self.idle_release_s, self._on_idle, self._mono = idle_release_s, on_idle, mono
+        self._start = mono()
+        self._next = self._start
+        self.samples = self.failed = 0
+        self.max_util: float | None = None
+        self.released_at_s: float | None = None
+
+    @property
+    def idle(self) -> bool:
+        return self.samples > 0 and self.max_util is not None and self.max_util <= self.gpu_max
+
+    def __call__(self) -> bool:
+        now = self._mono()
+        if now >= self._next:
+            self._next = now + self.sample_s
+            u = self._gpu()
+            if u is None:
+                self.failed += 1
+            else:
+                self.samples += 1
+                self.max_util = u if self.max_util is None else max(self.max_util, u)
+        if (self._on_idle is not None and self.released_at_s is None and self.failed == 0
+                and self.idle and now - self._start >= self.idle_release_s):  # fmt: skip
+            self.released_at_s = round(now - self._start, 1)
+            self._on_idle(self.info())
+        return False  # never stops the run
+
+    def info(self) -> dict[str, Any]:
+        return {"samples": self.samples, "failed": self.failed, "max_util": self.max_util,
+                "idle": self.idle, "threshold_pct": self.gpu_max,
+                "idle_released_at_s": self.released_at_s}  # fmt: skip
+
+
 class StallWatch:
     """Decides a stall: no output for stall_s AND the GPU near idle over that window. GPU
     samples (gpu_util(); None = query failed) are taken every sample_s; any failed sample in
@@ -653,6 +709,7 @@ def run_container(
     log_head_bytes: int | None = None,
     log_tail_bytes: int | None = None,
     rw_mounts: DataMounts = (),
+    on_gpu_idle: Callable[[Mapping[str, Any]], None] | None = None,
 ) -> RunResult:
     """Run cmd in a locked-down container (run_args). On timeout: docker kill. OOM state is
     read with docker inspect before the container is removed; it is always removed.
@@ -660,7 +717,9 @@ def run_container(
     Log: RunLog (head + rolling tail on disk, heartbeat); collapse_cr: keep only the final
     state of "\r"-redrawn lines; sizes default to REPRODUCER_LOG_HEAD_MB / _TAIL_MB.
     stall_s (None / <= 0: off): the stall watchdog (module docstring); gpu_util defaults to
-    nvidia-smi for a GPU run, none (output only) for a CPU run."""
+    nvidia-smi for a GPU run, none (output only) for a CPU run.
+    D73: a GPU run's utilisation is sampled all along (RunResult.gpu_usage); on_gpu_idle is
+    called once when it stayed idle GPU_IDLE_RELEASE_S from the start."""
     workdir, out_dir = Path(workdir).resolve(), Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     if cpus is None:
@@ -699,8 +758,19 @@ def run_container(
                     query_gpu_utilization if gpu else None)  # fmt: skip
                 watch = StallWatch(stall_s, lambda: log.last_output_mono, sampler,
                                    gpu_max=stall_gpu_max, sample_s=gpu_sample_s)  # fmt: skip
+            usage_src = gpu_util if gpu_util is not None else (
+                query_gpu_utilization if gpu else None)  # fmt: skip
+            usage = GpuUsage(usage_src, gpu_max=stall_gpu_max, sample_s=gpu_sample_s,
+                             on_idle=on_gpu_idle) if usage_src is not None else None  # fmt: skip
+
+            def tick() -> bool:
+                if usage is not None:
+                    usage()
+                return watch() if watch is not None else False
+
             proc, reader = _start(args, log, crlf=tty)
-            _, timed_out, stalled = _wait(proc, timeout_s, watch, stall_poll_s)
+            ticker = tick if (watch is not None or usage is not None) else None
+            _, timed_out, stalled = _wait(proc, timeout_s, ticker, stall_poll_s)
             if timed_out or stalled:
                 _docker(["docker", "kill", name])
                 try:
@@ -740,6 +810,7 @@ def run_container(
         last_output_at=log.last_output_at,
         log_dropped_bytes=log.dropped_bytes,
         log_redraw_bytes=log.redraw_bytes,
+        gpu_usage=usage.info() if usage is not None else None,
     )
 
 
