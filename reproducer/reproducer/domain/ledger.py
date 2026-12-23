@@ -738,25 +738,70 @@ def first_output_position(evidence: Mapping[str, Evidence]) -> int | None:
     return next((i for i, ev in enumerate(evidence.values()) if is_output(ev)), None)
 
 
+TOLERANCE_RULE_VERSION = "D70"  # D74: the tolerance rule a re-registration was derived by
+
+
+def _is_claim_tolerance(ev: Evidence, claim: ResultClaim) -> bool:
+    c = ev.content
+    return (ev.kind == "tolerance" and c.get("claim_id") == claim.claim_id
+            and c.get("metric") == claim.metric and c.get("value") == claim.value)  # fmt: skip
+
+
+def _bound(ev: Evidence) -> float | None:
+    """The record's abs bound (None: no bound, or a relative one)."""
+    a = ev.content.get("abs")
+    if is_unknown_tolerance(ev) or ev.content.get("rel") is not None:
+        return None
+    return float(a) if isinstance(a, (int, float)) and math.isfinite(a) else None
+
+
+def tighter_rule_tolerance(ev: Evidence, claim: ResultClaim, current: Evidence) -> str | None:
+    """D74: why a tolerance record written after outputs exist does NOT tighten `current`
+    (None: it does). Accepted only if rule-derived by the current rule (authority rule,
+    rule_version == TOLERANCE_RULE_VERSION, and its bound is what pre_registered_tolerance
+    gives for the claim with the default_abs it states) AND strictly smaller than current's
+    bound. Never looser; a hand-written or other-version record never counts."""
+    c = ev.content
+    if ev.authority != "rule" or c.get("rule_version") != TOLERANCE_RULE_VERSION:
+        return f"not derived by the current tolerance rule ({TOLERANCE_RULE_VERSION})"
+    d = c.get("default_abs")
+    if not isinstance(d, (int, float)) or isinstance(d, bool):
+        return "no default_abs stated: cannot re-derive the bound"
+    tol, _, _ = pre_registered_tolerance(claim, float(d))
+    new = _bound(ev)
+    if tol is None or new is None or tol.rel is not None or not math.isclose(tol.abs, new):
+        return f"bound {c.get('abs')} is not what the rule gives ({tol})"
+    old = _bound(current)
+    if old is None:
+        return "the registered tolerance has no abs bound to tighten"
+    if not new < old:
+        return f"bound {new:g} is not strictly smaller than the registered {old:g}"
+    return None
+
+
 def stored_tolerance_evidence(
     evidence: Mapping[str, Evidence], claim: ResultClaim
 ) -> Evidence | None:
-    """The pre-registered tolerance evidence of this claim (same claim_id, metric and value;
-    the first one stored wins); None if there is none. D70: only records appended before the
-    store's first output (is_output) count; one written after outputs exist is
-    rejected (ignored), whatever it says."""
+    """The claim's tolerance evidence in force (same claim_id, metric and value); None if
+    there is none. D70: the pre-registered one is the first record appended before the
+    store's first output (is_output); with no such record there is none. D74: a record
+    written after outputs exist counts only when it tightens the one in force
+    (tighter_rule_tolerance); the newest valid one wins, the old records stay."""
+    current: Evidence | None = None
+    late = False
     for ev in evidence.values():
         if is_output(ev):
-            return None
-        c = ev.content
-        if (
-            ev.kind == "tolerance"
-            and c.get("claim_id") == claim.claim_id
-            and c.get("metric") == claim.metric
-            and c.get("value") == claim.value
-        ):
-            return ev
-    return None
+            late = True
+            if current is None:
+                return None
+            continue
+        if not _is_claim_tolerance(ev, claim):
+            continue
+        if current is None:
+            current = ev
+        elif late and tighter_rule_tolerance(ev, claim, current) is None:
+            current = ev
+    return current
 
 
 TOLERANCE_DEFAULT_MISS = "tolerance_default: miss against a default tolerance, not the paper's"

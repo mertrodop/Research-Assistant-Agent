@@ -487,12 +487,11 @@ def check_selector(
     # D72: conflicting dataset names (label vs heading / code); a human answer citing the
     # cell (resolved_cell) clears that cell's selectors and drops the other conflicted ones
     conflicted = set(outputs.conflicts)
-    if resolved_cell is not None:
-        conflicted = {s for s in conflicted if outputs.cells.get(s) != resolved_cell}
-        if selector in conflicted:
-            return SelectorCheck(False, None, f"selector_conflict: {selector!r} is outside "
-                                 f"the cell the answer cites ({resolved_cell})")  # fmt: skip
-        matches = tuple(m for m in matches if m not in conflicted)
+    if resolved_cell is not None:  # a valid human answer cites this cell (conflict/ambiguity)
+        if outputs.cells.get(selector) != resolved_cell:
+            return SelectorCheck(False, None, f"selector {selector!r} is outside the cell "
+                                 f"the human answer cites ({resolved_cell})")  # fmt: skip
+        matches = tuple(m for m in matches if outputs.cells.get(m) == resolved_cell)
     elif selector in conflicted or any(m in conflicted for m in matches):
         bad = sorted(m for m in (selector, *matches) if m in conflicted)
         return SelectorCheck(False, None, f"selector_conflict: the label and its heading / "

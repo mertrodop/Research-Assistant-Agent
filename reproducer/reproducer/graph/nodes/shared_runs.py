@@ -277,61 +277,98 @@ def selector_evidence(
 
 
 CONFLICT_LIFT = "selector_conflict"
+# unknown kinds a human answers by citing a cell (D72; group answers): kind -> name format
+SELECTOR_ANSWER_KINDS = {"selector_conflict": SELECTOR_CONFLICT,
+                         "ambiguous_selector": AMBIGUOUS_UNKNOWN}  # fmt: skip
 CONFLICT_NOTE_RE = re.compile(r"^\s*(?P<path>[^\s:]+):(?P<line>\d+)\b")
 HUMAN_CLI = "human:cli"
 
 
-def conflict_answer_evidence(claim_id: str, path: str, line: int, note: str) -> Evidence:
-    """The human_input of `answer selector_conflict_<claim_id> --note "<nb>:<line> ..."`
-    (the code-view line of the cell whose dataset is the claim's). It counts only after code
-    checked the citation (conflict_lifts)."""
-    name = SELECTOR_CONFLICT.format(claim_id=claim_id)
+def selector_answer_evidence(
+    kind: str, claim_ids: Sequence[str], path: str, line: int, note: str,
+    claims_glob: str | None = None,
+) -> Evidence:  # fmt: skip
+    """ONE human_input answering the open <kind>_<claim_id> Unknowns of claim_ids (kind:
+    selector_conflict | ambiguous_selector) by citing a code-view line `<nb>:<line>` of the
+    cell that computes them. It counts per claim only after code checked the citation
+    (selector_answer_checks)."""
+    if kind not in SELECTOR_ANSWER_KINDS:
+        raise ValueError(f"unknown kind {kind!r}: expected one of {sorted(SELECTOR_ANSWER_KINDS)}")
+    ids = sorted(dict.fromkeys(claim_ids))
+    single = SELECTOR_ANSWER_KINDS[kind].format(claim_id=ids[0]) if len(ids) == 1 else None
     return make_evidence(
-        kind="human_input", source=HUMAN_CLI, locator=f"lift:{name}",
-        content={"unknown": name, "value": f"{path}:{line}", "note": note,
-                 "lift": CONFLICT_LIFT, "claim_id": claim_id, "path": path, "line": line},
+        kind="human_input", source=HUMAN_CLI,
+        locator=f"lift:{single or f'{kind}:{claims_glob}'}",
+        content={"unknown": single or kind, "value": f"{path}:{line}", "note": note,
+                 "lift": kind, "unknown_kind": kind, "claim_ids": ids, "path": path,
+                 "line": line, **({"claims": claims_glob} if claims_glob else {})},
         confidence="observed", authority="human",
     )  # fmt: skip
 
 
-def conflict_lifts(evidence: Mapping[str, Evidence], views: Mapping[str, str]
-                   ) -> tuple[dict[str, tuple[str, int]], list[Evidence]]:  # fmt: skip
-    """D72: code's check of each human answer to a selector_conflict_<claim_id> (validated
-    like the repo_mismatch lift): valid iff the cited path is a notebook entrypoint (its code
-    view is known) and the line is a code-view line inside one of its cells. Returns claim_id
-    -> (notebook, cell) of the newest valid answer, and the selector_conflict_lift records.
-    Automated answers (not human:cli) and retracted ones are never considered."""
+def conflict_answer_evidence(claim_id: str, path: str, line: int, note: str) -> Evidence:
+    """`answer selector_conflict_<claim_id> --note "<nb>:<line> ..."` (one claim)."""
+    return selector_answer_evidence(CONFLICT_LIFT, [claim_id], path, line, note)
+
+
+def selector_answer_checks(
+    evidence: Mapping[str, Evidence], views: Mapping[str, str],
+    runs: Mapping[str, NotebookRun], claims: Sequence[ResultClaim],
+) -> tuple[dict[str, tuple[str, int]], list[Evidence]]:  # fmt: skip
+    """Code's check of each human answer citing a cell (validated like the repo_mismatch
+    lift), claim by claim: valid iff the cited path is a notebook entrypoint (its code view
+    is known), the line is a code-view line inside one of its cells, and that cell's output
+    in the notebook's newest run holds a selector naming the claim by terms. Returns claim_id
+    -> (notebook, cell) of the newest valid answer, and one selector_conflict_lift record per
+    (answer, claim). Automated answers (not human:cli) and retracted ones never count."""
     from reproducer.domain.notebook import cell_of_line
 
+    by_id = {c.claim_id: c for c in claims}
     recs = list(evidence.values())
     gone = {str(ev.content.get("retracts")) for ev in recs if ev.kind == "answer_retracted"}
     cells: dict[str, tuple[str, int]] = {}
     checks: list[Evidence] = []
     for ans in recs:
         c = ans.content
+        kind = c.get("unknown_kind", c.get("lift"))
         if (ans.kind != "human_input" or ans.authority != "human" or ans.source != HUMAN_CLI
-                or c.get("lift") != CONFLICT_LIFT or ans.evidence_id in gone):  # fmt: skip
+                or kind not in SELECTOR_ANSWER_KINDS or ans.evidence_id in gone):  # fmt: skip
             continue
-        cid, path, line = str(c.get("claim_id")), str(c.get("path")), c.get("line")
+        path, line = str(c.get("path")), c.get("line")
+        ids = c.get("claim_ids") or ([c["claim_id"]] if c.get("claim_id") else [])
         view = views.get(path)
-        cell = None
-        if view is None:
-            why = f"{path} is not a notebook entrypoint of the repo"
-        elif not isinstance(line, int) or not 1 <= line <= len(view.splitlines()):
-            why = f"line {line} is out of range ({path} code view has {len(view.splitlines())})"
-        elif (cell := cell_of_line(view, line)) is None:
-            why = f"{path}:{line} is a cell header, not a line of a cell"
-        else:
-            why = f"{path}:{line} is in cell {cell}"
-        ok = cell is not None
-        if ok:
-            cells[cid] = (path, int(cell))  # type: ignore[arg-type]
-        checks.append(make_evidence(
-            kind="selector_conflict_lift", source=ans.source, locator=f"lift:{cid}",
-            content={"claim_id": cid, "answer_id": ans.evidence_id, "notebook": path,
-                     "line": line, "cell": cell, "valid": ok, "reason": why},
-            confidence="derived", authority="rule", links=(ans.evidence_id,),
-        ))  # fmt: skip
+        run = runs.get(path)
+        for cid in ids:
+            claim = by_id.get(str(cid))
+            cell = None
+            ok = False
+            if claim is None:
+                why = f"{cid} is not a claim of the store"
+            elif view is None:
+                why = f"{path} is not a notebook entrypoint of the repo"
+            elif not isinstance(line, int) or not 1 <= line <= len(view.splitlines()):
+                why = (f"line {line} is out of range ({path} code view has "
+                       f"{len(view.splitlines())})")  # fmt: skip
+            elif (cell := cell_of_line(view, line)) is None:
+                why = f"{path}:{line} is a cell header, not a line of a cell"
+            elif run is None:
+                why = f"no run of {path} has outputs yet"
+            else:
+                held = [m for m in matching_selectors(claim, claims, run.outputs)
+                        if run.outputs.cells.get(m) == cell]  # fmt: skip
+                ok = bool(held)
+                why = (f"{path}:{line} is in cell {cell}, whose output holds {held}" if ok
+                       else f"{path}:{line} is in cell {cell}, whose output in run "
+                            f"{run.run_id} holds no selector naming {cid}")  # fmt: skip
+            if ok:
+                cells[str(cid)] = (path, int(cell))  # type: ignore[arg-type]
+            checks.append(make_evidence(
+                kind="selector_conflict_lift", source=ans.source, locator=f"lift:{cid}",
+                content={"claim_id": cid, "unknown_kind": kind, "answer_id": ans.evidence_id,
+                         "notebook": path, "line": line, "cell": cell, "valid": ok,
+                         "reason": why},
+                confidence="derived", authority="rule", links=(ans.evidence_id,),
+            ))  # fmt: skip
     return cells, checks
 
 

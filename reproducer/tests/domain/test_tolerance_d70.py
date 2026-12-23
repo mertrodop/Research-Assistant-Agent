@@ -1,4 +1,5 @@
-"""D70: unit-consistent default tolerance, registered before any output; late ones rejected."""
+"""D70: unit-consistent default tolerance, registered before any output; late ones rejected.
+D74: re-registration after outputs only when rule-derived and strictly tighter."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import pytest
 from reproducer.domain.contracts import ResultClaim
 from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.ledger import (
+    TOLERANCE_RULE_VERSION,
     TOLERANCE_UNKNOWN,
     default_tolerance_abs,
     human_tolerance,
@@ -17,11 +19,12 @@ from reproducer.domain.ledger import (
     pre_registered_tolerance,
     stored_tolerance,
     stored_tolerance_evidence,
+    tighter_rule_tolerance,
     tolerance_evidence,
     tolerance_unknowns,
 )
 from reproducer.domain.unknowns import unknown_id_for
-from reproducer.graph.tolerances import register_tolerances
+from reproducer.graph.tolerances import register_tolerances, retighten_tolerances
 from reproducer.providers.store import RunStore
 
 SOURCE = "paper:x"
@@ -114,3 +117,86 @@ def test_human_tolerance_counts_only_before_the_first_output() -> None:
     out = _output()
     assert human_tolerance({ans.evidence_id: ans, out.evidence_id: out}, st, c) == 0.1  # type: ignore[arg-type]
     assert human_tolerance({out.evidence_id: out, ans.evidence_id: ans}, st, c) is None  # type: ignore[arg-type]
+
+
+# --- D74: re-registration after outputs only when rule-derived and strictly tighter --------
+
+
+def _loose(c: ResultClaim, claim_ev: Evidence) -> Evidence:
+    """A pre-D70 default: abs 0.5 on a fraction claim (heyen2024)."""
+    return make_evidence(kind="tolerance", source=SOURCE, locator=f"tolerance:{c.claim_id}",
+                         content={"claim_id": c.claim_id, "metric": c.metric, "value": c.value,
+                                  "unit": c.unit, "abs": 0.5, "rel": None, "sigma": None,
+                                  "k": None, "reason": "default abs 0.5"},
+                         confidence="derived", authority="rule",
+                         links=(claim_ev.evidence_id,))  # fmt: skip
+
+
+def _late_store(tmp_path: Path) -> tuple[RunStore, ResultClaim, Evidence, Evidence]:
+    c = _claim()
+    cev = _claim_ev(c)
+    store = RunStore(tmp_path)
+    store.append_evidence(cev)
+    old = _loose(c, cev)
+    store.append_evidence(old)
+    store.append_evidence(_output())
+    return store, c, cev, old
+
+
+def test_a_tighter_rule_derived_tolerance_is_accepted_after_outputs(tmp_path: Path) -> None:
+    store, c, cev, old = _late_store(tmp_path)
+    (rec,) = retighten_tolerances(store, [(c, cev)])
+    assert rec.content["abs"] == 0.005 and rec.content["was_abs"] == 0.5
+    assert rec.content["rule_version"] == TOLERANCE_RULE_VERSION
+    assert rec.content["supersedes"] == old.evidence_id
+    ev = store.load_evidence()
+    assert old.evidence_id in ev  # the old record stays
+    assert stored_tolerance_evidence(ev, c) == rec  # the newest valid one is used
+    assert retighten_tolerances(store, [(c, cev)]) == []  # nothing tighter: nothing written
+
+
+def test_a_looser_rule_derived_tolerance_is_rejected(tmp_path: Path) -> None:
+    store, c, cev, _ = _late_store(tmp_path)
+    (tight,) = retighten_tolerances(store, [(c, cev)])
+    # the rule with a larger default (abs 0.01) would loosen 0.005: never written, never used
+    assert retighten_tolerances(store, [(c, cev)], default_abs=1.0) == []
+    looser = make_evidence(kind="tolerance", source=SOURCE, locator="tolerance:c",
+                           content={**tight.content, "abs": 0.01, "default_abs": 1.0},
+                           confidence="derived", authority="rule",
+                           links=tight.links)  # fmt: skip
+    store.append_evidence(looser)
+    ev = store.load_evidence()
+    assert stored_tolerance_evidence(ev, c) == tight
+    assert "not strictly smaller" in (tighter_rule_tolerance(looser, c, tight) or "")
+
+
+def test_a_hand_written_tolerance_after_outputs_is_rejected(tmp_path: Path) -> None:
+    store, c, cev, old = _late_store(tmp_path)
+    no_rule = make_evidence(kind="tolerance", source=SOURCE, locator="tolerance:c",
+                            content={**old.content, "abs": 0.001},
+                            confidence="derived", authority="rule",
+                            links=old.links)  # fmt: skip
+    store.append_evidence(no_rule)
+    # claims the rule but its bound is not what the rule gives (0.001 != 0.005)
+    forged = make_evidence(kind="tolerance", source=SOURCE, locator="tolerance:c",
+                           content={**old.content, "abs": 0.001, "default_abs": 0.5,
+                                    "rule_version": TOLERANCE_RULE_VERSION},
+                           confidence="derived", authority="rule",
+                           links=old.links)  # fmt: skip
+    store.append_evidence(forged)
+    old_version = make_evidence(kind="tolerance", source=SOURCE, locator="tolerance:c",
+                                content={**old.content, "abs": 0.005, "default_abs": 0.5,
+                                         "rule_version": "D0"},
+                                confidence="derived", authority="rule",
+                                links=old.links)  # fmt: skip
+    store.append_evidence(old_version)
+    assert stored_tolerance_evidence(store.load_evidence(), c) == old
+    assert "current tolerance rule" in (tighter_rule_tolerance(no_rule, c, old) or "")
+    assert "not what the rule gives" in (tighter_rule_tolerance(forged, c, old) or "")
+
+
+def test_no_registered_tolerance_is_never_created_by_retightening(tmp_path: Path) -> None:
+    c = _claim()
+    store = RunStore(tmp_path)
+    store.append_evidence(_output())
+    assert retighten_tolerances(store, [(c, _claim_ev(c))]) == []

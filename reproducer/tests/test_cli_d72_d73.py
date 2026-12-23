@@ -6,17 +6,24 @@ from pathlib import Path
 
 from reproducer import cli
 from reproducer.domain.evidence import make_evidence
+from reproducer.domain.unknowns import UnknownOpened, unknown_id_for
 from reproducer.providers.store import RunStore
 
 
 def test_answer_selector_conflict_records_a_human_citation(tmp_path: Path) -> None:
-    RunStore(tmp_path)
+    store = RunStore(tmp_path)
+    assert cli.main(["answer", "--out", str(tmp_path), "selector_conflict_c1",
+                     "--note", "nb.ipynb:3 x"]) == 1  # no open Unknown  # fmt: skip
+    name = "selector_conflict_c1"
+    store.append_event(UnknownOpened(unknown_id=unknown_id_for(name), name=name,
+                                     claim_ids=("c1",), evidence_id="x"))  # fmt: skip
     note = "Colab_Explainability_Evaluation.ipynb:212 computes e-SNLI accuracy"
     assert cli.main(["answer", "--out", str(tmp_path), "selector_conflict_c1",
                      "--note", note]) == 0  # fmt: skip
-    (ev,) = RunStore(tmp_path, create=False).load_evidence().values()
+    ev, chk = RunStore(tmp_path, create=False).load_evidence().values()
+    assert chk.kind == "selector_conflict_lift" and not chk.content["valid"]  # no notebook
     assert ev.kind == "human_input" and ev.source == "human:cli"
-    assert (ev.content["lift"], ev.content["claim_id"], ev.content["path"],
+    assert (ev.content["lift"], ev.content["claim_ids"][0], ev.content["path"],
             ev.content["line"]) == ("selector_conflict", "c1",
                                     "Colab_Explainability_Evaluation.ipynb", 212)  # fmt: skip
     assert cli.main(["answer", "--out", str(tmp_path), "selector_conflict_c1",

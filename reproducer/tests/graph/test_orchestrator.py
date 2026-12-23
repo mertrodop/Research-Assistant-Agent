@@ -714,3 +714,25 @@ def test_a_batch_that_keeps_failing_stops_the_mapping_and_stores_nothing(tmp_pat
     assert not any("batch 2 of 2" in p for p in calls)  # later batches not asked
     assert any("batch 1/2" in e and "not mapped" in e for e in out.errors)
     assert not [r for r in _lines(store) if r["kind"] == "claim_mapping"]
+
+
+def test_a_claim_without_a_pre_registered_tolerance_is_not_planned(tmp_path: Path) -> None:
+    """D70: outputs exist and only C10 had a tolerance stored before them: C100 gets none
+    (nothing written now) and is not planned (tolerance_not_preregistered); C10 plans."""
+    from reproducer.domain.ledger import tolerance_evidence
+    from reproducer.graph.nodes.orchestrator import TOLERANCE_NOT_PREREGISTERED, paper_claims
+
+    store = _make_store(tmp_path)
+    c10, c10_ev = paper_claims(store.load_evidence())[C10]
+    store.append_evidence(tolerance_evidence(c10, claim_evidence_id=c10_ev.evidence_id,
+                                             source=c10_ev.source))  # fmt: skip
+    store.append_evidence(make_evidence(kind="notebook_run", source="repo:x",
+                                        locator="notebook_run:r1",
+                                        content={"run_id": "r1", "exit_code": 0},
+                                        confidence="observed",
+                                        authority="execution"))  # fmt: skip
+    out = run_orchestrator(store, _fake(_mapping()))
+    assert [p.claim.claim_id for p in out.plans] == [C10] and not out.ok
+    assert f"{C100}: not_planned: {TOLERANCE_NOT_PREREGISTERED}" in out.errors
+    tol = [r for r in _lines(store) if r["kind"] == "tolerance"]
+    assert [r["content"]["claim_id"] for r in tol] == [C10]  # none written after the output

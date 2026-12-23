@@ -11,11 +11,13 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 
 from reproducer.domain.contracts import ResultClaim
-from reproducer.domain.evidence import Evidence
+from reproducer.domain.evidence import Evidence, make_evidence
 from reproducer.domain.ledger import (
     DEFAULT_TOLERANCE_ABS,
+    TOLERANCE_RULE_VERSION,
     outputs_exist,
     stored_tolerance_evidence,
+    tighter_rule_tolerance,
     tolerance_evidence,
     tolerance_unknowns,
 )
@@ -48,3 +50,39 @@ def register_tolerances(
                 have.add(u.unknown_id)
         out[claim.claim_id] = tol
     return out
+
+
+def retighten_tolerances(
+    store: RunStore,
+    claims: Iterable[tuple[ResultClaim, Evidence]],
+    default_abs: float = DEFAULT_TOLERANCE_ABS,
+) -> list[Evidence]:
+    """D74: re-register a claim's tolerance after outputs exist when the current rule gives a
+    strictly smaller bound than the one in force (never looser; the old record stays, the
+    ledger uses the newest valid one). Claims without a registered tolerance are skipped (a
+    tolerance is first registered only before outputs). Returns the records written."""
+    evidence: Mapping[str, Evidence] = store.load_evidence()
+    written: list[Evidence] = []
+    for claim, claim_ev in claims:
+        current = stored_tolerance_evidence(evidence, claim)
+        if current is None:
+            continue
+        base = tolerance_evidence(claim, claim_evidence_id=claim_ev.evidence_id,
+                                  source=claim_ev.source, default_abs=default_abs)  # fmt: skip
+        c = base.content
+        rec = make_evidence(
+            kind="tolerance", source=base.source, locator=base.locator,
+            content={**c, "rule_version": TOLERANCE_RULE_VERSION, "default_abs": default_abs,
+                     "supersedes": current.evidence_id,
+                     "was_abs": current.content.get("abs"),
+                     "reason": f"D74 re-registration (tighter, rule {TOLERANCE_RULE_VERSION}): "
+                               f"{c['reason']}"},
+            confidence="derived", authority="rule",
+            links=(claim_ev.evidence_id, current.evidence_id),
+        )  # fmt: skip
+        if tighter_rule_tolerance(rec, claim, current) is not None:
+            continue  # not tighter (or no bound): never looser
+        if store.append_evidence(rec):
+            written.append(rec)
+            evidence = store.load_evidence()
+    return written

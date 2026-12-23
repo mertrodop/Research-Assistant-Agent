@@ -22,13 +22,15 @@ from reproducer.domain.output_selector import (
     run_outputs,
     selector_terms,
 )
-from reproducer.graph.nodes.orchestrator import open_selector_unknowns
+from reproducer.domain.unknowns import UnknownOpened, UnknownResolved, unknown_id_for
+from reproducer.graph.nodes.orchestrator import open_selector_unknowns, resolve_conflict_unknowns
 from reproducer.graph.nodes.shared_runs import (
     NOTEBOOK_METRICS,
     conflict_answer_evidence,
-    conflict_lifts,
     notebook_runs,
     protocol_guard,
+    selector_answer_checks,
+    selector_answer_evidence,
     selector_evidence,
 )
 from reproducer.providers.store import RunStore
@@ -202,20 +204,119 @@ def test_conflict_opens_selector_conflict_unknown(tmp_path: Path) -> None:
     assert u.name == "selector_conflict_esnli_xsmall_accu"
 
 
-def test_conflict_answer_is_valid_only_for_a_line_inside_a_cell_of_the_notebook() -> None:
+def test_conflict_answer_is_valid_only_for_a_line_inside_a_cell_holding_the_claim(
+    tmp_path: Path,
+) -> None:
     view = code_view(json.dumps(MISLABEL)) or ""
     lines = view.splitlines()
     src_line = next(i for i, ln in enumerate(lines, 1) if "compute_iou" in ln)
     head_line = next(i for i, ln in enumerate(lines, 1) if ln.startswith("# %% [cell"))
     good = conflict_answer_evidence("esnli_xsmall_accu", EXPL_NB, src_line, "computes e-SNLI")
-    header = conflict_answer_evidence("c2", EXPL_NB, head_line, "x")
-    far = conflict_answer_evidence("c3", EXPL_NB, 999, "x")
-    wrong = conflict_answer_evidence("c4", "other.ipynb", src_line, "x")
+    header = conflict_answer_evidence("esnli_small_accu", EXPL_NB, head_line, "x")
+    far = conflict_answer_evidence("mnli_small_accu", EXPL_NB, 999, "x")
+    wrong = conflict_answer_evidence("mnli_xsmall_accu", "other.ipynb", src_line, "x")
     auto = make_evidence(kind="human_input", source="handler:auto", locator="lift:x",
-                         content={**good.content, "claim_id": "c5"},
+                         content={**good.content, "claim_ids": ["esnli_small_iou"]},
                          confidence="observed", authority="human")  # fmt: skip
+    ev = _claim_evs()
+    r = _run(tmp_path, EXPL_NB, MISLABEL, n=1)
+    ev[r.evidence_id] = r
+    runs = notebook_runs(ev, tmp_path)
     evs = {e.evidence_id: e for e in (good, header, far, wrong, auto)}
-    cells, checks = conflict_lifts(evs, {EXPL_NB: view})
+    cells, checks = selector_answer_checks(evs, {EXPL_NB: view}, runs, CLAIMS)
     assert cells == {"esnli_xsmall_accu": (EXPL_NB, 1)}
     assert [c.content["valid"] for c in checks] == [True, False, False, False]  # auto ignored
     assert all(c.kind == "selector_conflict_lift" for c in checks)
+
+
+# --- group answer: one human record, each claim checked on its own -----------------------
+
+GROUP_CLAIMS = [_claim(f"esnli_{s}_accu", "accuracy", "e-SNLI", s) for s in
+                ("xsmall", "small", "base")] + [_claim("mnli_xsmall_accu", "accuracy", "MNLI",
+                                                       "xsmall")]  # fmt: skip
+GROUP_NB = {"cells": [
+    _md("## e-SNLI"),
+    _code(ACC_SRC, "xsmall: 0.9203\nsmall: 0.9220\nbase: 0.9314\n"),
+    _md("## MNLI"),
+    _code(ACC_SRC.replace("esnli", "mnli"), "xsmall: 0.878\n"),
+]}  # fmt: skip
+
+
+def _group_store(tmp_path: Path) -> tuple[RunStore, dict[str, Any], str]:
+    store = RunStore(tmp_path)
+    for c in GROUP_CLAIMS:
+        store.append_evidence(make_evidence(
+            kind="paper_claim", source="paper:x", locator=c.location,
+            content={**c.model_dump(mode="json", exclude={"location"})},
+            confidence="observed", authority="paper"))  # fmt: skip
+    store.append_evidence(_run(tmp_path, EVAL_NB, GROUP_NB, n=1))
+    for c in GROUP_CLAIMS:
+        name = f"ambiguous_selector_{c.claim_id}"
+        store.append_event(UnknownOpened(unknown_id=unknown_id_for(name), name=name,
+                                         claim_ids=(c.claim_id,), evidence_id="x"))  # fmt: skip
+    view = code_view(json.dumps(GROUP_NB)) or ""
+    line = next(i for i, ln in enumerate(view.splitlines(), 1)
+                if "accuracy_score(dataset_esnli" in ln)  # fmt: skip
+    return store, {EVAL_NB: view}, f"{EVAL_NB}:{line} prints the e-SNLI test accuracies"
+
+
+def test_group_answer_resolves_valid_claims_and_lists_the_invalid_one(tmp_path: Path) -> None:
+    store, views, note = _group_store(tmp_path)
+    path, line = note.split()[0].split(":")
+    ans = selector_answer_evidence("ambiguous_selector", [c.claim_id for c in GROUP_CLAIMS],
+                                   path, int(line), note, "*_accu")  # fmt: skip
+    store.append_evidence(ans)
+    evidence = store.load_evidence()
+    runs = notebook_runs(evidence, tmp_path)
+    cells, checks = selector_answer_checks(evidence, views, runs, GROUP_CLAIMS)
+    assert len(checks) == 4 and all(c.links == (ans.evidence_id,) for c in checks)
+    valid = {c.content["claim_id"]: c.content["valid"] for c in checks}
+    assert valid == {"esnli_xsmall_accu": True, "esnli_small_accu": True,
+                     "esnli_base_accu": True, "mnli_xsmall_accu": False}  # fmt: skip
+    resolved = resolve_conflict_unknowns(store, store.load_events(), evidence, checks)
+    assert {r.unknown_id for r in resolved} == {
+        unknown_id_for(f"ambiguous_selector_esnli_{s}_accu") for s in ("xsmall", "small", "base")
+    }
+    assert all(r.evidence_id == ans.evidence_id for r in resolved)  # one human record
+    # the cited cell now decides the ambiguity: the selector there validates
+    run = runs[EVAL_NB]
+    claim = GROUP_CLAIMS[0]
+    sel = next(n for n in run.selector_names if n.endswith("> xsmall") and "e-SNLI" in n)
+    assert check_selector(sel, claim, GROUP_CLAIMS, run.outputs,
+                          resolved_cell=cells[claim.claim_id][1]).ok  # fmt: skip
+    mnli_sel = next(n for n in run.selector_names if "MNLI" in n)
+    assert not check_selector(mnli_sel, GROUP_CLAIMS[3], GROUP_CLAIMS, run.outputs,
+                              resolved_cell=cells["esnli_xsmall_accu"][1]).ok  # fmt: skip
+
+
+def test_cli_group_answer(tmp_path: Path, monkeypatch: Any, capsys: Any) -> None:
+    import reproducer.graph.nodes.orchestrator as orch
+    from reproducer import cli
+
+    store, views, note = _group_store(tmp_path)
+    monkeypatch.setattr(orch, "notebook_entrypoints", lambda ev: [EVAL_NB])
+    monkeypatch.setattr(orch, "repo_evidence", lambda ev: ("repo:x", None, {}))
+    monkeypatch.setattr(orch, "_code_reader", lambda repo, d: views.get)
+    assert cli.main(["answer", "--out", str(tmp_path), "--claims", "*_accu",
+                     "ambiguous_selector", "--note", note]) == 0  # fmt: skip
+    out = capsys.readouterr().out
+    assert "3 resolved; 1 invalid (stay open): ['mnli_xsmall_accu']" in out
+    humans = [e for e in store.load_evidence().values() if e.kind == "human_input"]
+    assert len(humans) == 1 and len(humans[0].content["claim_ids"]) == 4
+    still = {e.unknown_id for e in store.load_events() if isinstance(e, UnknownResolved)}
+    assert unknown_id_for("ambiguous_selector_mnli_xsmall_accu") not in still
+    assert (
+        cli.main(
+            [
+                "answer",
+                "--out",
+                str(tmp_path),
+                "--claims",
+                "*_accu",
+                "output_selector",
+                "--note",
+                note,
+            ]
+        )
+        == 1
+    )  # not a cell-answer kind

@@ -2740,6 +2740,22 @@ def _cmd_approve(args: argparse.Namespace) -> int:
     return _decide(args, "approved")
 
 
+def _cmd_retighten_tolerances(args: argparse.Namespace) -> int:
+    """D74: tighter rule-derived tolerances for the store's claims (records appended)."""
+    from reproducer.graph.nodes.orchestrator import paper_claims
+    from reproducer.graph.tolerances import retighten_tolerances
+
+    store = RunStore(Path(args.out), create=False)
+    claims = paper_claims(store.load_evidence())
+    recs = retighten_tolerances(store, claims.values(), default_tolerance_from_env(os.environ))
+    for r in recs:
+        c = r.content
+        print(f"retightened:    {c['claim_id']}: abs {c['was_abs']} -> {c['abs']} "
+              f"(tolerance {r.evidence_id[:12]}, supersedes {c['supersedes'][:12]})")  # fmt: skip
+    print(f"{len(recs)} tolerance(s) re-registered, {len(claims) - len(recs)} unchanged")
+    return 0
+
+
 def _cmd_relabel_cpu(args: argparse.Namespace) -> int:
     """D73: device_correction records (rule, derived) for stored runs; idempotent."""
     from reproducer.domain.device import device_correction_evidence
@@ -2778,9 +2794,12 @@ def _cmd_answer(args: argparse.Namespace) -> int:
         return 2
     if args.retract:
         return _retract_answer(args, out_dir, store)
+    if getattr(args, "claims", None) is not None:
+        return _answer_selector_cells(args, out_dir, store, str(args.unknown), args.claims)
     if args.unknown is not None and args.value is None and args.unknown.startswith(
             "selector_conflict_"):  # fmt: skip
-        return _answer_selector_conflict(args, out_dir, store)
+        cid = args.unknown.removeprefix("selector_conflict_")
+        return _answer_selector_cells(args, out_dir, store, "selector_conflict", cid)
     if args.unknown is not None and args.value is None:
         lifted = _lift_repo_mismatch(args, out_dir, store)
         if lifted is not None:
@@ -2810,28 +2829,79 @@ def _cmd_answer(args: argparse.Namespace) -> int:
     return 0
 
 
-def _answer_selector_conflict(args: argparse.Namespace, out_dir: Path, store: RunStore) -> int:
-    """D72 `answer selector_conflict_<claim_id> --note "<notebook>:<line> ..."`: the code-view
-    line of the cell whose dataset is the claim's (human_input). The next plan checks the
-    citation (selector_conflict_lift); only a valid one resolves the Unknown."""
-    from reproducer.graph.nodes.shared_runs import CONFLICT_NOTE_RE, conflict_answer_evidence
+def _answer_selector_cells(
+    args: argparse.Namespace, out_dir: Path, store: RunStore, kind: str, pattern: str
+) -> int:
+    """`answer --claims GLOB <kind> --note "<nb>:<line> ..."` (and the one-claim form
+    `answer selector_conflict_<id> --note ...`): ONE human_input for every open <kind>_<id>
+    Unknown whose claim id matches GLOB; code then checks each claim on its own (the cited
+    line must be inside a cell whose output holds a selector naming that claim): valid ones
+    are resolved now, invalid ones are listed and stay open."""
+    import fnmatch
 
+    from reproducer.domain.unknowns import UnknownOpened, UnknownResolved
+    from reproducer.graph.nodes.orchestrator import (
+        _code_reader,
+        notebook_entrypoints,
+        paper_claims,
+        repo_evidence,
+        resolve_conflict_unknowns,
+    )
+    from reproducer.graph.nodes.shared_runs import (
+        CONFLICT_NOTE_RE,
+        SELECTOR_ANSWER_KINDS,
+        notebook_runs,
+        selector_answer_checks,
+        selector_answer_evidence,
+    )
+
+    if kind not in SELECTOR_ANSWER_KINDS:
+        print(f"error: --claims answers a kind: {sorted(SELECTOR_ANSWER_KINDS)}, got {kind!r}",
+              file=sys.stderr)  # fmt: skip
+        return 1
     m = CONFLICT_NOTE_RE.match(args.note or "")
     if m is None:
         print("error: needs --note '<notebook>:<code-view line> <why>' (e.g. "
-              "'Colab_Explainability_Evaluation.ipynb:212 computes e-SNLI IoU')",
+              "'Colab_Model_Evaluation.ipynb:212 prints the e-SNLI test accuracy')",
               file=sys.stderr)  # fmt: skip
         return 1
-    cid = args.unknown.removeprefix("selector_conflict_")
-    ev = conflict_answer_evidence(cid, m["path"], int(m["line"]), args.note)
-    if ev.evidence_id in store.load_evidence():
-        print(f"unchanged:      this answer is already recorded ({ev.evidence_id[:12]})")
-        return 0
-    store.append_evidence(ev)
-    print(f"answer:         {args.unknown} cites {m['path']}:{m['line']}; human_input "
-          f"{ev.evidence_id[:12]} (authority human, observed)")  # fmt: skip
-    print(f"next:           re-run `reproduce` on {out_dir}: plan checks the line is inside a "
-          "cell of that notebook's code view")  # fmt: skip
+    events = store.load_events()
+    done = {e.unknown_id for e in events if isinstance(e, UnknownResolved)}
+    prefix = kind + "_"
+    open_ids = sorted({e.name.removeprefix(prefix) for e in events
+                       if isinstance(e, UnknownOpened) and e.name.startswith(prefix)
+                       and e.unknown_id not in done})  # fmt: skip
+    ids = [cid for cid in open_ids if fnmatch.fnmatchcase(cid, pattern)]
+    if not ids:
+        print(f"error: no open {kind}_<claim> Unknown matches {pattern!r} "
+              f"(open: {open_ids or 'none'})", file=sys.stderr)  # fmt: skip
+        return 1
+    glob = pattern if getattr(args, "claims", None) is not None else None
+    ans = selector_answer_evidence(kind, ids, m["path"], int(m["line"]), args.note, glob)
+    store.append_evidence(ans)
+    evidence = store.load_evidence()
+    try:
+        nbs = notebook_entrypoints(evidence)
+        read = _code_reader(repo_evidence(evidence)[2], out_dir / "repo")
+        views = {nb: v for nb in nbs if (v := read(nb))}
+    except ValueError:  # no inventory: no notebook can be cited (every claim invalid)
+        nbs, views = [], {}
+    runs = {nb: r for nb, r in notebook_runs(evidence, out_dir).items() if nb in nbs}
+    claims = [c for c, _ in paper_claims(evidence).values()]
+    _, checks = selector_answer_checks(
+        {ans.evidence_id: ans, **{k: v for k, v in evidence.items() if v.kind != "human_input"}},
+        views,
+        runs,
+        claims,
+    )
+    resolved = resolve_conflict_unknowns(store, events, evidence, checks)
+    print(f"answer:         human_input {ans.evidence_id[:12]} cites {m['path']}:{m['line']} "
+          f"for {len(ids)} {kind} Unknown(s)")  # fmt: skip
+    for chk in checks:
+        c = chk.content
+        print(f"  {'resolved' if c['valid'] else 'INVALID '}  {c['claim_id']}: {c['reason']}")
+    bad = [c.content["claim_id"] for c in checks if not c.content["valid"]]
+    print(f"{len(resolved)} resolved; {len(bad)} invalid (stay open): {bad or '-'}")
     return 0
 
 
@@ -3302,6 +3372,10 @@ def build_parser() -> argparse.ArgumentParser:
     rj.add_argument("request_id", help="request id (prefix, >= 6 chars) from `queue`")
     rj.add_argument("--note", required=True, help="why (the critic sees it for a patch)")
     rj.set_defaults(func=_cmd_reject)
+    rt = sub.add_parser("retighten-tolerances", help="D74: re-register tolerances the current "
+                        "rule makes strictly tighter (after outputs; never looser)")  # fmt: skip
+    rt.add_argument("--out", required=True, help="run folder with the store")
+    rt.set_defaults(func=_cmd_retighten_tolerances)
     dc = sub.add_parser("relabel-cpu", help="D73: append a correction re-labelling a stored "
                         "run's GPU hours as CPU hours (the run record is kept)")  # fmt: skip
     dc.add_argument("--out", required=True, help="run folder with the store")
@@ -3323,6 +3397,10 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="where the value comes from (with --retract: why it is withdrawn)",
     )
+    an.add_argument("--claims", metavar="GLOB", default=None,
+                    help="group answer: UNKNOWN is a kind (ambiguous_selector | "
+                         "selector_conflict); resolves the open Unknowns of that kind of the "
+                         "claims matching GLOB, citing --note '<nb>:<line> ...'")  # fmt: skip
     an.add_argument("--retract", metavar="EVIDENCE_ID", default=None,
                     help="withdraw a human answer (human_input id, >= 6 chars): appends a "
                          "retraction, the Unknown reopens")  # fmt: skip

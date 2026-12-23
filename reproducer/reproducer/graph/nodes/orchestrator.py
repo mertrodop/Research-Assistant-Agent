@@ -100,11 +100,12 @@ from reproducer.graph.eviction import call_with_eviction, markdown_sections, shr
 from reproducer.graph.nodes.shared_runs import (
     AMBIGUOUS_UNKNOWN,
     NOTEBOOK_INCOMPLETE,
+    SELECTOR_ANSWER_KINDS,
     SELECTOR_CONFLICT,
     SELECTOR_UNKNOWN,
-    conflict_lifts,
     notebook_runs,
     protocol_guard,
+    selector_answer_checks,
     selector_evidence,
     selector_observed_evidence,
     selectors_prompt,
@@ -991,6 +992,8 @@ def plan_selector_claim(
     resolved = lift[1] if lift is not None and lift[0] == sel.notebook else None
     guard = protocol_guard(claim, all_claims, sel.notebook, runs,
                            context.get("notebook_views", {}))  # D72  # fmt: skip
+    if guard is not None and resolved is not None and guard[0] in ("ambiguous", "other"):
+        guard = None  # a valid human answer cites the cell of this notebook (never incomplete)
     sel_ev = selector_evidence(sel, claim, all_claims, run, source=target.source, links=links,
                                resolved_cell=resolved, guard=guard)  # fmt: skip
     if not sel_ev.content["ok"]:
@@ -1222,7 +1225,8 @@ def _prepare(
         read = _code_reader(repo_evidence(evidence)[2], repo_dir)
         views = {nb: v for nb in notebooks if (v := read(nb))}
         context["notebook_views"] = views  # D72 protocol guard + conflict answers
-        cells, lift_checks = conflict_lifts(evidence, views)
+        claims_now = [c for c, _ in paper_claims(evidence).values()]
+        cells, lift_checks = selector_answer_checks(evidence, views, runs, claims_now)
         context["conflict_cells"] = cells
         context["conflict_lift_checks"] = tuple(lift_checks)
         prompt += selectors_prompt(runs)
@@ -2015,7 +2019,8 @@ def resolve_conflict_unknowns(
         store.append_evidence(chk)
         if not chk.content.get("valid"):
             continue
-        uid = unknown_id_for(SELECTOR_CONFLICT.format(claim_id=chk.content["claim_id"]))
+        fmt = SELECTOR_ANSWER_KINDS.get(str(chk.content.get("unknown_kind")), SELECTOR_CONFLICT)
+        uid = unknown_id_for(fmt.format(claim_id=chk.content["claim_id"]))
         ans = evidence.get(str(chk.content["answer_id"]))
         if uid not in opened or uid in done or ans is None:
             continue
