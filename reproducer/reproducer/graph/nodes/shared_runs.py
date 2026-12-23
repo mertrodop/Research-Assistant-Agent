@@ -29,6 +29,7 @@ from reproducer.domain.output_selector import (
 NOTEBOOK_METRICS = "notebook_metrics.txt"  # written by smoke.run_smoke next to run.log
 SELECTOR_UNKNOWN = "output_selector_{claim_id}"
 AMBIGUOUS_UNKNOWN = "ambiguous_selector_{claim_id}"
+NOTEBOOK_INCOMPLETE = "notebook_incomplete"  # a claim no output of a partial run names
 NOTEBOOK_RUN_KIND = "notebook_run"  # the whole notebook run once before plan (execution)
 RUN_KINDS = ("smoke_result", NOTEBOOK_RUN_KIND)
 
@@ -50,6 +51,23 @@ class NotebookRun:
     def full_run(self) -> bool:
         """The whole notebook ran once before plan (notebook_run evidence)."""
         return self.evidence.kind == NOTEBOOK_RUN_KIND
+
+    @property
+    def partial(self) -> bool:
+        """A whole-notebook run that did not finish (non-zero exit, timeout, or a code cell
+        not executed): its outputs are offered, a value read from them is partial_run."""
+        return self.full_run and not self.whole
+
+    def ended(self) -> str:
+        c = self.evidence.content
+        if c.get("timed_out"):
+            return f"timed out after {float(c.get('duration_s') or 0):.0f} s"
+        return f"exit {c.get('exit_code')}"
+
+
+def executed_notebook(run_dir: Path) -> Mapping[str, Any] | None:
+    """The executed notebook papermill wrote for one of our runs (None: absent/unreadable)."""
+    return _read_json(run_dir / "out" / "executed.ipynb")
 
 
 def whole_notebook_executed(executed: Mapping[str, Any] | None) -> bool:
@@ -83,7 +101,7 @@ def notebook_run_of(ev: Evidence, root: Path) -> NotebookRun | None:
         return None
     ok = c.get("exit_code") == 0 and not c.get("timed_out")
     executed = _read_json(run_dir / "out" / "executed.ipynb")
-    outputs = run_outputs(text)
+    outputs = run_outputs(text, executed=executed)  # printed labels with section context
     return NotebookRun(
         notebook=str(nb.get("path")),
         evidence=ev,
@@ -143,12 +161,19 @@ def selector_evidence(
     """output_selector evidence: code's check of the selector against the notebook's run."""
     ambiguous: bool = False
     candidates: tuple[str, ...] = ()
+    incomplete = False
     if run is None:
         ok, value, reason = False, None, f"no run of {sel.notebook} has outputs yet"
     else:
         chk = check_selector(sel.selector, claim, claims, run.outputs)
         ok, value, reason = chk.ok, chk.value, chk.reason
         ambiguous, candidates = chk.ambiguous, chk.candidates
+        if not ok and run.partial and not matching_selectors(claim, claims, run.outputs):
+            # the run stopped before any output naming the claim (by terms): not a bad
+            # selector, a missing value
+            incomplete = True
+            reason = (f"{NOTEBOOK_INCOMPLETE}: run {run.run_id} {run.ended()} before an "
+                      f"output naming the claim ({reason})")  # fmt: skip
     return make_evidence(
         kind="output_selector",
         source=source,
@@ -165,6 +190,9 @@ def selector_evidence(
             "candidates": list(candidates),
             "run_evidence_id": None if run is None else run.evidence.evidence_id,
             "run_id": None if run is None else run.run_id,
+            # additive: a value from a whole-notebook run that did not finish
+            **({"partial_run": True} if ok and run is not None and run.partial else {}),
+            **({NOTEBOOK_INCOMPLETE: True} if incomplete else {}),
         },
         confidence="derived",
         authority="rule",

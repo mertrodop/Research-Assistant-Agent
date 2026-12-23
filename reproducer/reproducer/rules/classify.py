@@ -22,7 +22,10 @@ classify(smoke evidence content, context) -> Classification{cls, pattern, params
                                  torch renamed it non_blocking=).
   critic   any other real traceback (kind python / cuda), with its repo_frame (S5).
   unfixable no traceback and no known pattern (timeout without progress, Killed, exit codes),
-           an OOM without a batch argument, a write into a read-only data mount, a compile
+           an OOM without a batch argument, a notebook kernel that died (papermill's
+           DeadKernelError, exit 138: the kernel process was killed, e.g. by the OOM killer;
+           papermill's own frames, no repo code to patch; pattern kernel_died), a write into
+           a read-only data mount, a compile
            error (SyntaxError / IndentationError / TabError) whose file (the innermost frame)
            is not a repo file: likely an environment / version mismatch, not repo code, ...
 The write call is found on the source line of the innermost frame or, when that is library
@@ -250,6 +253,13 @@ def classify(smoke: Mapping[str, Any], ctx: ClassifyContext) -> Classification:
         return Classification(
             cls="known", pattern="oom", params=params,
             reason=f"out of memory at {_option(batch)} {current}",
+        )  # fmt: skip
+
+    if exc.endswith("DeadKernelError"):  # papermill: the kernel process was killed
+        return Classification(
+            cls="unfixable", pattern="kernel_died",
+            reason=f"notebook kernel died (signal {signal}): killed from outside the cell "
+            "(memory or a signal); the traceback is papermill's, not repo code",
         )  # fmt: skip
 
     if tb is None or kind not in ("python", "cuda"):

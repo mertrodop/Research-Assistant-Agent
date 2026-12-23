@@ -21,6 +21,7 @@ from reproducer.graph.nodes.shared_execute import record_reused_run
 from reproducer.graph.nodes.shared_runs import NOTEBOOK_METRICS, notebook_runs
 from reproducer.graph.nodes.smoke import NotebookExec, SmokeInputs, SmokeResult
 from reproducer.providers.store import RunStore
+from reproducer.rules.classify import ClassifyContext
 from reproducer.rules.known_fixes import FixState
 
 TABLES = "plots_tables_results.ipynb"  # a notebook C does not name: never run before plan
@@ -46,7 +47,8 @@ def _store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[RunStore, l
     def prepare(out: Path, st: Any, path: str) -> Any:
         setups.append(path)
         return SimpleNamespace(source=SOURCE, entry_evidence=entry, fix_state0=FixState(),
-                               critic_state0=SimpleNamespace(stack=()))  # fmt: skip
+                               critic_state0=SimpleNamespace(stack=()), known_fixes0=0,
+                               ctx=ClassifyContext(repo_files=frozenset()))  # fmt: skip
 
     monkeypatch.setattr(nbp, "prepare_smoke", prepare)
     inp = SmokeInputs(image="img:1", clone_dir=tmp_path / "repo", example="", arguments=(),

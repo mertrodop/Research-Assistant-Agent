@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -43,15 +44,16 @@ RESULTS = {
               "small": {"pred": [1] * 80, "accuracy": 0.9248}},
     "mnli": {"xsmall": {"accuracy": 0.8781}},
 }  # fmt: skip
-TEXT = (
-    "model:  xsmall_nli\n"
+# what each code cell printed (the executed notebook's stdout, cell by cell)
+CELL_OUTPUTS = (
+    "model:  xsmall_nli\n",
     "MNLI average aggregated comprehensiveness xsmall_nli:  0.7851\n"
-    "MNLI average aggregated comprehensiveness small_nli:  0.7902\n"
+    "MNLI average aggregated comprehensiveness small_nli:  0.7902\n",
     "- xsmall_nli macro_iou for 100 number of explanations (e-SNLI):  0.27125388337153045\n"
-    "- small_nli macro_iou for 100 number of explanations (e-SNLI):  0.2517\n"
-    "xsmall: 0.878\nxsmall: 0.920\n"  # printed twice (MNLI, e-SNLI) with different values
-    f"\n[file results.json]\n{json.dumps(RESULTS)}\n"
+    "- small_nli macro_iou for 100 number of explanations (e-SNLI):  0.2517\n",
+    "xsmall: 0.878\nxsmall: 0.920\n",  # printed twice (MNLI, e-SNLI) with different values
 )
+TEXT = "".join(CELL_OUTPUTS) + f"\n[file results.json]\n{json.dumps(RESULTS)}\n"
 
 
 def _claim(cid: str, metric: str, dataset: str, size: str, value: float = 0.5) -> ResultClaim:
@@ -177,8 +179,11 @@ def test_failed_check_without_a_run_opens_the_selector_unknown_once(tmp_path: Pa
     assert isinstance(store.load_events()[0], UnknownOpened)
 
 
-def _executed(n: int, run: int | None = None, error: bool = False) -> dict[str, Any]:
-    cells = [{"cell_type": "code", "source": f"x = {i}", "outputs": [],
+def _executed(n: int, run: int | None = None, error: bool = False,
+              outputs: Sequence[str] = ()) -> dict[str, Any]:  # fmt: skip
+    cells = [{"cell_type": "code", "source": f"x = {i}",
+              "outputs": ([{"output_type": "stream", "name": "stdout", "text": outputs[i]}]
+                          if i < len(outputs) else []),
               "execution_count": None if run is not None and i >= run else i + 1}
              for i in range(n)]  # fmt: skip
     if error:
@@ -198,7 +203,9 @@ def _smoke(root: Path, name: str, *, passed: bool = True, whole: bool = True) ->
     (run_dir / "out").mkdir(parents=True)
     (run_dir / "run.log").write_text("")
     (run_dir / NOTEBOOK_METRICS).write_text(TEXT)
-    (run_dir / "out" / "executed.ipynb").write_text(json.dumps(_executed(4, None if whole else 2)))
+    (run_dir / "out" / "executed.ipynb").write_text(
+        json.dumps(_executed(4, None if whole else 2, outputs=CELL_OUTPUTS))
+    )
     return make_evidence(kind="smoke_result", source=SOURCE, locator=f"smoke:{name}",
                          content={"passed": passed, "exit_code": 0 if passed else 1,
                                   "timed_out": False, "log_ref": f"runs/{name}/run.log",

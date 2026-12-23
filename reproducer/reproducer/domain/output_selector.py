@@ -8,7 +8,10 @@ reads the value through it.
 Selector forms (string):
   output:<label>                 a line the executed notebook printed, "<label> <number>" (the
                                  label is the line's text before its last number, stripped of
-                                 a leading "- " and trailing ":" / "=" / whitespace)
+                                 a leading "- " and trailing ":" / "=" / whitespace); with the
+                                 executed notebook, prefixed by its section context: the
+                                 nearest preceding header line(s) of the same cell's output
+                                 ("MNLI > xsmall accuracy"; printed_outputs)
   file:<relpath>#<k1>.<k2>...    a numeric leaf of a JSON file the run wrote (fresh: written
                                  during the run, bytes differ from the repo's), dotted key path
                                  (list items by index)
@@ -18,7 +21,9 @@ selector by terms only (dataset, model terms, metric), never by closeness to the
 value; a claim more than one selector matches by terms is ambiguous (not planned).
 
 The text a run's outputs are read from is the smoke/run metric text (domain/notebook.py
-metric_text): the executed notebook's outputs, then "[file <rel>]" sections.
+metric_text): the executed notebook's outputs, then "[file <rel>]" sections. When the executed
+notebook is at hand, printed labels are read from it cell by cell instead (section context),
+both when the selector is checked and when the value is read.
 
 Pure: no IO."""
 
@@ -39,6 +44,9 @@ _NUM = r"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?"
 _LAST_NUM_RE = re.compile(rf"({_NUM})\s*%?\s*[)\]]?\s*$")
 _FILE_HEADER_RE = re.compile(r"^\[file (?P<rel>[^\]]+)\]$")
 MAX_PROMPT_SELECTORS = 400
+SECTION_SEP = " > "  # section context > printed label
+MAX_HEADER_LINES = 2  # nearest preceding header lines kept per printed label
+MAX_HEADER_CHARS = 80  # a longer line without a number is text, not a header
 
 
 def selector_error(selector: str) -> str | None:
@@ -66,8 +74,8 @@ def selector_pattern(selector: str) -> str:
     """The code-built pattern recorded on the plan's MetricSource: for output: selectors the
     regex of the printed line (label, then the number), for file: selectors the escaped
     selector (the value is read through the JSON path, not a regex)."""
-    if selector.startswith(OUTPUT_PREFIX):
-        label = re.escape(selector_key(selector))
+    if selector.startswith(OUTPUT_PREFIX):  # the printed line's own label (no section)
+        label = re.escape(selector_key(selector).rsplit(SECTION_SEP, 1)[-1])
         return rf"^\s*(?:-\s*)?{label}\s*[:=]?\s*\(?({_NUM})"
     return re.escape(selector)
 
@@ -132,8 +140,67 @@ class RunOutputs:
         return tuple(s for s, v in self.selectors().items() if v is not None)
 
 
-def run_outputs(metric_text: str, *, leaf_limit: int = 5000) -> RunOutputs:
-    """Parse a run's metric text (notebook outputs, then "[file <rel>]" sections)."""
+def _header(line: str) -> str | None:
+    """A section header line of a cell's output: short text with letters and no trailing
+    number (e.g. "MNLI", "=== e-SNLI results ===", "model: xsmall"), stripped of
+    decoration; None for anything else."""
+    text = line.strip().strip("=#*-_~:|> \t").strip()
+    if not text or len(text) > MAX_HEADER_CHARS or not any(c.isalpha() for c in text):
+        return None
+    return None if printed_label(line) is not None else text
+
+
+def _cell_stdout(cell: Mapping[str, Any]) -> list[str]:
+    """The lines a code cell printed to stdout or returned (stderr is warnings, never a
+    header)."""
+    lines: list[str] = []
+    for o in cell.get("outputs") or ():
+        if not isinstance(o, Mapping):
+            continue
+        t: Any = None
+        if o.get("output_type") == "stream" and o.get("name", "stdout") == "stdout":
+            t = o.get("text", "")
+        elif o.get("output_type") in ("execute_result", "display_data"):
+            t = (o.get("data") or {}).get("text/plain")
+        if t is not None:
+            lines += ("".join(t) if isinstance(t, list) else str(t)).splitlines()
+    return lines
+
+
+def printed_outputs(executed: Mapping[str, Any]) -> dict[str, tuple[float, ...]]:
+    """Printed label -> values, read cell by cell from an executed notebook, each label with
+    its section context: the nearest preceding header line(s) (_header, at most
+    MAX_HEADER_LINES) in the same cell's output, "<header> > <label>". Consecutive printed
+    lines share the headers above them; a header after a printed line starts a new section.
+    A label with no header in its cell stays as printed. Built from the output structure
+    only (never the cell source or markdown)."""
+    printed: dict[str, list[float]] = {}
+    for cell in executed.get("cells") or ():
+        if not isinstance(cell, Mapping) or cell.get("cell_type") != "code":
+            continue
+        headers: list[str] = []
+        after_value = False
+        for line in _cell_stdout(cell):
+            got = printed_label(line)
+            if got is None:
+                h = _header(line)
+                if h is not None:
+                    headers = [h] if after_value else [*headers, h]
+                    after_value = False
+                continue
+            after_value = True
+            ctx = headers[-MAX_HEADER_LINES:]
+            label = SECTION_SEP.join([*ctx, got[0]])
+            printed.setdefault(label, []).append(got[1])
+    return {k: tuple(v) for k, v in printed.items()}
+
+
+def run_outputs(
+    metric_text: str, *, executed: Mapping[str, Any] | None = None, leaf_limit: int = 5000
+) -> RunOutputs:
+    """Parse a run's metric text (notebook outputs, then "[file <rel>]" sections). With the
+    executed notebook, printed labels come from it with their section context
+    (printed_outputs); the metric text then gives the fresh files only."""
     printed: dict[str, list[float]] = {}
     files: dict[str, dict[str, float]] = {}
     current: str | None = None
@@ -161,6 +228,8 @@ def run_outputs(metric_text: str, *, leaf_limit: int = 5000) -> RunOutputs:
         _leaves(data, "", leaves, leaf_limit)
         if leaves:
             files[rel] = leaves
+    if executed is not None:
+        return RunOutputs(printed=printed_outputs(executed), files=files)
     return RunOutputs(printed={k: tuple(v) for k, v in printed.items()}, files=files)
 
 
@@ -269,9 +338,12 @@ def _token_hit(term: str, key: str) -> bool:
     return bool(t) and t in _key_tokens(key)
 
 
-def read_selector(selector: str, metric_text: str) -> float | None:
-    """The value the selector names in a run's metric text (None: absent or ambiguous)."""
-    return run_outputs(metric_text).selectors().get(selector)
+def read_selector(
+    selector: str, metric_text: str, executed: Mapping[str, Any] | None = None
+) -> float | None:
+    """The value the selector names in a run's outputs (None: absent or ambiguous), read
+    the same way it was checked (run_outputs with the executed notebook when given)."""
+    return run_outputs(metric_text, executed=executed).selectors().get(selector)
 
 
 def prompt_lines(

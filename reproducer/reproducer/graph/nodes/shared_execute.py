@@ -66,11 +66,14 @@ from reproducer.graph.nodes.shared_runs import (
     NOTEBOOK_METRICS,
     NotebookRun,
     eval_only,
+    executed_notebook,
     notebook_runs,
 )
 from reproducer.graph.nodes.smoke import make_build, prepare_smoke, run_smoke
 from reproducer.providers.store import RunStore, make_ref
 from reproducer.rules.known_fixes import FixState, colab_path_mount_evidence
+
+PARTIAL_RUN = "partial_run"  # run_result marker: value from a run that did not finish
 
 
 def is_selector_plan(p: PlannedClaim) -> bool:
@@ -79,28 +82,37 @@ def is_selector_plan(p: PlannedClaim) -> bool:
 
 def selector_result(
     p: PlannedClaim, metric_text: str, *, run_id: str, exit_code: int | None, timed_out: bool,
-    log_ref: str, digest: str, duration_s: float,
+    log_ref: str, digest: str, duration_s: float, executed: Mapping[str, Any] | None = None,
 ) -> tuple[ExperimentResult, MetricReading]:  # fmt: skip
-    """The claim's ExperimentResult from a shared run's outputs, read through its selector."""
+    """The claim's ExperimentResult from a shared run's outputs, read through its selector
+    (with the executed notebook: section-context labels, as the selector was checked). A run
+    that did not finish but printed the selector's value gives it as raw only, partial_run
+    (is_partial_reading): its exit code stays and the claim metric is left out (never
+    completed, never scored by the ledger)."""
     ms = p.plan.metric_source
     sel = str(ms.output_selector)
     code = -1 if exit_code is None else exit_code
     if timed_out and code == 0:
         code = -1
-    raw = read_selector(sel, metric_text)
+    raw = read_selector(sel, metric_text, executed)
     if raw is None:
         reading = MetricReading(None, None, f"selector {sel} not in the run's outputs")
-    elif code != 0:
-        reading = MetricReading(raw, None, "run did not finish (exit != 0 or timeout)")
     else:
+        ok = "ok" if code == 0 else (
+            f"{PARTIAL_RUN}: the run did not finish "
+            f"({'timeout' if timed_out else f'exit {exit_code}'}); the value is an output it "
+            "printed before"
+        )  # fmt: skip
         try:
-            reading = MetricReading(raw, convert(raw, ms.conversion), "ok")
+            value = convert(raw, ms.conversion)
+            # MetricReading.value: completed runs only (a partial run keeps the raw value)
+            reading = MetricReading(raw, value if code == 0 else None, ok)
         except ValueError as e:
             reading = MetricReading(raw, None, f"conversion failed: {e}")
     metrics: dict[str, float] = {}
     if reading.raw is not None:
         metrics[f"raw:{sel}"] = reading.raw
-    if reading.value is not None:
+    if reading.value is not None:  # None for a partial run: it never completes the claim
         metrics[p.claim.metric] = reading.value
     duration = max(0.0, duration_s)
     return ExperimentResult(
@@ -108,6 +120,11 @@ def selector_result(
         log_ref=log_ref, config_digest=digest, duration=round(duration, 1),
         gpu_hours=round(duration / 3600.0, 4),
     ), reading  # fmt: skip
+
+
+def is_partial_reading(result: ExperimentResult, reading: MetricReading) -> bool:
+    """A value read from a run that did not finish (selector_result)."""
+    return result.exit_code != 0 and reading.raw is not None
 
 
 def completed_claim_run(
@@ -317,17 +334,19 @@ def run_selector_plans(
             pass
         log_ref = make_ref(out, res.log_path)
         mount_logged = False
+        executed = executed_notebook(res.run_dir)
         for p in todo:
             result, reading = selector_result(
                 p, text, run_id=res.run_dir.name, exit_code=res.exit_code,
                 timed_out=res.timed_out, log_ref=log_ref, digest=digest,
-                duration_s=res.duration_s,
+                duration_s=res.duration_s, executed=executed,
             )  # fmt: skip
             ok, a_ids = faithful(p, len(patches))
             ev = _shared_run_evidence(result, ok, a_ids, setup.source,
                                       (p.evidence.evidence_id, pf_ev.evidence_id,
                                        p.plan.metric_source.metric_line_evidence_id),
-                                      timed_out=res.timed_out)  # fmt: skip
+                                      timed_out=res.timed_out,
+                                      partial=is_partial_reading(result, reading))  # fmt: skip
             store.append_evidence(ev)
             if not mount_logged and res.notebook is not None and res.notebook.get("path_mounts"):
                 store.append_evidence(
@@ -372,6 +391,7 @@ def record_reused_run(
         f"{reuse.evidence_id[:12]}")  # fmt: skip
     log_ref = make_ref(out, nb_run.run_dir / NOTEBOOK_METRICS)
     n_patches = len(nb_run.evidence.content.get("patches_applied") or ())
+    executed = executed_notebook(nb_run.run_dir)
     runs: list[ClaimRun] = []
     for p in todo:
         result, reading = selector_result(
@@ -380,11 +400,14 @@ def record_reused_run(
             timed_out=bool(nb_run.full_run and nb_run.evidence.content.get("timed_out")),
             log_ref=log_ref, digest=digest,
             duration_s=float(nb_run.evidence.content.get("duration_s") or 0.0),
+            executed=executed,
         )  # fmt: skip
         ok, a_ids = faithful(p, n_patches)
         links = (p.evidence.evidence_id, reuse.evidence_id,
                  p.plan.metric_source.metric_line_evidence_id)  # fmt: skip
-        ev = _shared_run_evidence(result, ok, a_ids, source, links)
+        ev = _shared_run_evidence(
+            result, ok, a_ids, source, links, partial=is_partial_reading(result, reading)
+        )
         store.append_evidence(ev)
         report = RunReport(result=result, reading=reading, evidence=ev, run_dir=nb_run.run_dir,
                            artifacts=(), timed_out=False, oom_killed=False)  # fmt: skip
@@ -395,12 +418,13 @@ def record_reused_run(
 
 def _shared_run_evidence(
     result: ExperimentResult, faithful: bool, a_ids: Sequence[str], source: str,
-    links: Sequence[str], timed_out: bool = False,
+    links: Sequence[str], timed_out: bool = False, partial: bool = False,
 ) -> Evidence:  # fmt: skip
     ev = make_run_evidence(result, spec_faithful=faithful, assumption_evidence_ids=tuple(a_ids),
                            source=source, links=tuple(links), timed_out=timed_out)  # fmt: skip
     # one execution, several claims: marked shared (GPU time counted once per run_id)
     return make_evidence(kind=ev.kind, source=ev.source, locator=ev.locator,
-                         content={**ev.content, "shared_run": True},
+                         content={**ev.content, "shared_run": True,
+                                  **({PARTIAL_RUN: True} if partial else {})},
                          confidence=ev.confidence, authority=ev.authority,
                          links=list(ev.links))  # fmt: skip

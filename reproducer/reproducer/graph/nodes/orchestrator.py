@@ -100,6 +100,7 @@ from reproducer.domain.unknowns import (
 from reproducer.graph.eviction import call_with_eviction, markdown_sections, shrink_prompt
 from reproducer.graph.nodes.shared_runs import (
     AMBIGUOUS_UNKNOWN,
+    NOTEBOOK_INCOMPLETE,
     SELECTOR_UNKNOWN,
     notebook_runs,
     selector_evidence,
@@ -357,6 +358,12 @@ def _fmt_option(a: ArgOption) -> str:
     return f"- {'/'.join(a.option_strings)}: {', '.join(parts)}"
 
 
+def claim_line(c: ResultClaim) -> str:
+    """One claim of the prompt's "Paper claims" section."""
+    return (f"- {c.claim_id}: {c.metric} = {c.value}{' ' + c.unit if c.unit else ''} on "
+            f"{c.dataset} ({c.split or '-'}); setting: {c.setting or '-'}")  # fmt: skip
+
+
 def build_orchestrator_context(
     evidence: Mapping[str, Evidence],
     target: PlanTarget,
@@ -386,11 +393,7 @@ def build_orchestrator_context(
         tc_ids.add(train_config.evidence_id)
     conversions = build_metric_conversions([metric_ev], claims.values())
 
-    claim_lines = [
-        f"- {c.claim_id}: {c.metric} = {c.value}{' ' + c.unit if c.unit else ''} on {c.dataset}"
-        f" ({c.split or '-'}); setting: {c.setting or '-'}"
-        for c in claims.values()
-    ]
+    claim_lines = [claim_line(c) for c in claims.values()]
     setup_lines = [
         f"- {name} = {ev.content.get('value')!s}"
         if ev.content.get("value") is not None
@@ -977,6 +980,8 @@ def plan_selector_claim(
     links = (mapping_evidence.evidence_id, claim_ev.evidence_id)
     sel_ev = selector_evidence(sel, claim, all_claims, run, source=target.source, links=links)
     if not sel_ev.content["ok"]:
+        if sel_ev.content.get(NOTEBOOK_INCOMPLETE):  # the run stopped before its value
+            return sel_ev, None, f"{NOT_PLANNED}: {sel_ev.content['reason']}"
         return sel_ev, None, f"{NOT_PLANNED}: output_selector ({sel_ev.content['reason']})"
     _, _, repo = repo_evidence(evidence)
     lines = _command_lines(repo, sel.notebook)
@@ -1581,6 +1586,111 @@ def load_current_plans(
     return CurrentPlans(target=target, input_digest=digest, plans=tuple(ok), failed=failed)
 
 
+MAX_CLAIMS_PER_CALL = 8  # claims mapped per LLM call (a 32-claim answer was truncated)
+
+
+def claim_batches(claim_ids: Sequence[str], size: int = MAX_CLAIMS_PER_CALL
+                  ) -> list[tuple[str, ...]]:  # fmt: skip
+    """The claims in prompt order, in chunks of at most `size`."""
+    ids = list(claim_ids)
+    return [tuple(ids[i : i + size]) for i in range(0, len(ids), size)]
+
+
+def batch_prompt(prompt: str, claims: Mapping[str, ResultClaim], batch: Sequence[str],
+                 index: int, total: int) -> str:  # fmt: skip
+    """The prompt with its "Paper claims" section cut to this batch's claims, and told so
+    (the other sections are unchanged: they may name claims of other batches)."""
+    full = "\n".join(claim_line(c) for c in claims.values())
+    if prompt.count(full) != 1:
+        raise ValueError("batch_prompt: the prompt's claim section was not found")
+    part = "\n".join(claim_line(claims[cid]) for cid in batch)
+    note = (f"\n(batch {index + 1} of {total}: map exactly these {len(batch)} claims in this "
+            "answer, no other claim_id; claims named in later sections belong to other "
+            "batches)")  # fmt: skip
+    return prompt.replace(full, part + note)
+
+
+def merge_batches(parts: Sequence[ClaimMapping], context: Mapping[str, Any]) -> ClaimMapping:
+    """One ClaimMapping from the batches' answers, validated against every claim: claims in
+    batch order; setup_checks / unmapped_setup once per field (first answer wins), a field a
+    claim maps to a flag is never unmapped. Raises ValueError when the merge is invalid."""
+    claims = [c for m in parts for c in m.claims]
+    mapped = {s.setup_name for c in claims for s in c.setup_mappings}
+    unmapped: dict[str, Any] = {}
+    checks: dict[str, Any] = {}
+    for m in parts:
+        for u in m.unmapped_setup:
+            if u.setup_name not in mapped:
+                unmapped.setdefault(u.setup_name, u)
+        for sc in m.setup_checks:
+            checks.setdefault(sc.setup_name, sc)
+    data = {
+        "claims": [c.model_dump(mode="json") for c in claims],
+        "unmapped_setup": [u.model_dump(mode="json") for u in unmapped.values()],
+        "setup_checks": [sc.model_dump(mode="json") for sc in checks.values()],
+    }
+    return ClaimMapping.model_validate(data, context=context)
+
+
+@dataclass(frozen=True)
+class MappingCall:
+    mapping: ClaimMapping | None
+    attempts: int
+    notes: tuple[str, ...]
+    evicted: tuple[str, ...] = ()
+    batches: tuple[dict[str, Any], ...] = ()  # more than one batch: [{claim_ids, attempts}]
+
+
+def map_claims(
+    llm: LLM, prompt: str, context: Mapping[str, Any], *, max_tokens: int, max_retries: int,
+    batch_size: int = MAX_CLAIMS_PER_CALL,
+) -> MappingCall:  # fmt: skip
+    """The gated ClaimMapping call, in batches of at most batch_size claims: each batch is its
+    own gated call validated as one mapping (context cut to its claims), so a truncated or
+    invalid answer retries that batch only; the answers are merged and validated against all
+    claims (merge_batches). A batch that still fails stops (no later batch is asked; nothing
+    is stored). Up to batch_size claims: one call with the prompt unchanged."""
+    ids = list(context["claims"])
+    batches = claim_batches(ids, batch_size)
+    attempts = 0
+    notes: list[str] = []
+    evicted: list[str] = []
+    parts: list[ClaimMapping] = []
+    info: list[dict[str, Any]] = []
+    for i, batch in enumerate(batches):
+        one = len(batches) == 1
+        text = prompt if one else batch_prompt(prompt, context["claims"], batch, i, len(batches))
+        ctx = context if one else {**context, "claims": {c: context["claims"][c] for c in batch}}
+        call = call_with_eviction(
+            llm, orchestrator_prompt_builder(text), schema=ClaimMapping, context=ctx,
+            max_tokens=max_tokens, max_retries=max_retries,
+            required_context=("evidence_ids", "repo_files"), examples=ORCHESTRATOR_EXAMPLES,
+            give_up=orchestrator_give_up,
+        )  # fmt: skip
+        r = call.result
+        tag = "" if one else f"batch {i + 1}/{len(batches)}: "
+        attempts += r.attempts
+        notes += [f"{tag}{e}" for e in r.errors]
+        evicted += [e for e in call.evicted if e not in evicted]
+        if r.stopped:
+            notes.append(f"{tag}stopped retrying: {r.stopped}")
+        if not r.ok or r.value is None:
+            if not one:
+                notes.append(f"{tag}claims {list(batch)} not mapped after {r.attempts} "
+                             "attempt(s); later batches not asked")  # fmt: skip
+            return MappingCall(None, attempts, tuple(notes), tuple(evicted))
+        parts.append(r.value)
+        info.append({"claim_ids": list(batch), "gate_attempts": r.attempts})
+    if len(parts) == 1:
+        return MappingCall(parts[0], attempts, tuple(notes), tuple(evicted))
+    try:
+        merged = merge_batches(parts, context)
+    except ValueError as e:
+        notes.append(f"merged batches rejected: {e}")
+        return MappingCall(None, attempts, tuple(notes), tuple(evicted))
+    return MappingCall(merged, attempts, tuple(notes), tuple(evicted), tuple(info))
+
+
 def run_orchestrator(
     store: RunStore,
     llm: LLM | None = None,
@@ -1677,30 +1787,18 @@ def run_orchestrator(
             if llm_factory is None:
                 raise ValueError("run_orchestrator: an LLM call is needed: pass llm or llm_factory")
             llm = llm_factory()
-        call = call_with_eviction(
-            llm,
-            orchestrator_prompt_builder(prompt),
-            schema=ClaimMapping,
-            context=context,
-            max_tokens=max_tokens,
-            max_retries=max_retries,
-            required_context=("evidence_ids", "repo_files"),
-            examples=ORCHESTRATOR_EXAMPLES,
-            give_up=orchestrator_give_up,
-        )
-        result = call.result
-        attempts = result.attempts
-        notes += result.errors
-        if result.stopped:
-            notes.append(f"stopped retrying: {result.stopped}")
-        if not result.ok or result.value is None:
+        call = map_claims(llm, prompt, context, max_tokens=max_tokens,
+                          max_retries=max_retries)  # fmt: skip
+        attempts = call.attempts
+        notes += call.notes
+        if call.mapping is None:
             return OrchestratorOutcome(
                 ok=False, target=target, mapping=None, mapping_evidence=None, train_config=tc,
                 tolerances=tuple(tolerances.values()), plans=(), events_written=(),
                 skipped_assumptions=(), errors=tuple(notes), attempts=attempts,
                 input_digest=digest,
             )  # fmt: skip
-        mapping = result.value
+        mapping = call.mapping
         mapping_ev = make_evidence(
             kind="claim_mapping",
             source=target.source,
@@ -1709,7 +1807,8 @@ def run_orchestrator(
                 "input_digest": digest,
                 "mapping": mapping.model_dump(mode="json"),
                 **({"evicted": list(call.evicted)} if call.evicted else {}),
-                "gate_attempts": result.attempts,  # additive: tries of the gate that answered
+                "gate_attempts": call.attempts,  # additive: tries of the gate that answered
+                **({"batches": list(call.batches)} if call.batches else {}),  # additive
             },
             confidence="derived",
             authority="llm",
@@ -1737,21 +1836,18 @@ def run_orchestrator(
                     + "\n".join(f"- {e}" for e in mismatch))  # fmt: skip
         notes += [f"architecture check: {e}" for e in mismatch]
         llm = llm or llm_factory()  # type: ignore[misc]
-        retry = call_with_eviction(
-            llm, orchestrator_prompt_builder(prompt + feedback), schema=ClaimMapping,
-            context=context, max_tokens=max_tokens, max_retries=max_retries,
-            required_context=("evidence_ids", "repo_files"), examples=ORCHESTRATOR_EXAMPLES,
-            give_up=orchestrator_give_up,
-        )  # fmt: skip
-        attempts += retry.result.attempts
-        notes += retry.result.errors
-        if retry.result.ok and retry.result.value is not None:
-            mapping = retry.result.value
+        retry = map_claims(llm, prompt + feedback, context, max_tokens=max_tokens,
+                           max_retries=max_retries)  # fmt: skip
+        attempts += retry.attempts
+        notes += retry.notes
+        if retry.mapping is not None:
+            mapping = retry.mapping
             mapping_ev = make_evidence(
                 kind="claim_mapping", source=target.source,
                 locator=f"{ORCHESTRATOR_NODE}:claim_mapping",
                 content={"input_digest": digest, "mapping": mapping.model_dump(mode="json"),
-                         "gate_attempts": retry.result.attempts,
+                         "gate_attempts": retry.attempts,
+                         **({"batches": list(retry.batches)} if retry.batches else {}),
                          "architecture_feedback": mismatch},
                 confidence="derived", authority="llm",
                 links=[*_cited_ids(mapping, context), *(f.evidence_id for f in facts)],
@@ -1820,11 +1916,14 @@ def open_selector_unknowns(
     store: RunStore, events: Sequence[Any], checks: Sequence[Evidence]
 ) -> tuple[UnknownOpened, ...]:
     """D65: Unknown output_selector_<claim_id> for each failed selector check (once);
-    ambiguous_selector_<claim_id> when more than one selector matched the claim's terms."""
+    ambiguous_selector_<claim_id> when more than one selector matched the claim's terms.
+    None for notebook_incomplete (the run stopped before the value: a missing run, not a
+    missing setup detail)."""
     have = {e.unknown_id for e in events if isinstance(e, UnknownOpened)}
     out: list[UnknownOpened] = []
     for ev in checks:
-        if ev.kind != "output_selector" or ev.content.get("ok"):
+        if (ev.kind != "output_selector" or ev.content.get("ok")
+                or ev.content.get(NOTEBOOK_INCOMPLETE)):  # fmt: skip
             continue
         fmt = AMBIGUOUS_UNKNOWN if ev.content.get("ambiguous") else SELECTOR_UNKNOWN
         name = fmt.format(claim_id=ev.content["claim_id"])

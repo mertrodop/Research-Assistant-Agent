@@ -636,3 +636,81 @@ def test_compound_setup_field_is_sent_back_to_split_and_the_parts_are_planned(
         }
         assert p.command.endswith("--p 0.5 --sh 0.4 --r1 0.3")
         assert not any(u in p.plan.depends_on_unknowns for u in ("unk:re_params", "unk:re_p"))
+
+
+def _many_claims_spec(n: int) -> dict[str, Any]:
+    spec = json.loads(SPEC.read_text())
+    base = {c["claim_id"]: c for c in spec["claims"]}
+    spec["claims"] = [
+        {**base[C10 if i % 2 == 0 else C100], "claim_id": f"claim_{i:02d}"} for i in range(n)
+    ]
+    return spec
+
+
+def _batch_answer(prompt: str) -> dict[str, Any]:
+    """The mapping for exactly the claims the prompt's claim section lists."""
+    section = prompt.split("## Paper claims", 1)[1].split("\n## ", 1)[0]
+    ids = [ln[2:].split(":", 1)[0] for ln in section.splitlines() if ln.startswith("- claim_")]
+    one = {m["claim_id"]: m for m in _mapping()["claims"]}
+    full = _mapping()
+    return {
+        "claims": [
+            {**one[C10 if int(cid[-2:]) % 2 == 0 else C100], "claim_id": cid} for cid in ids
+        ],
+        "unmapped_setup": full["unmapped_setup"],
+        "setup_checks": full["setup_checks"],
+    }
+
+
+def test_claims_are_mapped_in_batches_and_a_truncated_answer_retries_its_batch_only(
+    tmp_path: Path,
+) -> None:
+    from reproducer.graph.nodes.orchestrator import MAX_CLAIMS_PER_CALL
+
+    store = _make_store(tmp_path, spec_data=_many_claims_spec(20))
+    calls: list[str] = []
+
+    def answer(system: str, prompt: str) -> str:
+        calls.append(prompt)
+        tag = next((t for t in ("batch 1 of 3", "batch 2 of 3", "batch 3 of 3") if t in prompt),
+                   "")  # fmt: skip
+        if tag == "batch 2 of 3" and sum("batch 2 of 3" in p for p in calls) == 1:
+            return '{"claims": [{"claim_id": "claim_08", "claim_args": [{"flag": "--da'
+        return json.dumps(_batch_answer(prompt))
+
+    out = run_orchestrator(store, FakeLLM(answer))
+    assert out.ok, out.errors
+    assert MAX_CLAIMS_PER_CALL == 8
+    # 3 batches (8, 8, 4); only batch 2 asked twice (its first answer was truncated JSON)
+    assert [sum(f"batch {i} of 3" in p for p in calls) for i in (1, 2, 3)] == [1, 2, 1]
+    for p in calls:  # each prompt lists its batch's claims only
+        section = p.split("## Paper claims", 1)[1].split("\n## ", 1)[0]
+        listed = [ln for ln in section.splitlines() if ln.startswith("- claim_")]
+        assert 1 <= len(listed) <= MAX_CLAIMS_PER_CALL
+    mev = out.mapping_evidence
+    assert mev is not None
+    assert [len(b["claim_ids"]) for b in mev.content["batches"]] == [8, 8, 4]
+    assert [b["gate_attempts"] for b in mev.content["batches"]] == [1, 2, 1]
+    assert mev.content["gate_attempts"] == 4
+    assert [c.claim_id for c in out.mapping.claims] == [f"claim_{i:02d}" for i in range(20)]  # type: ignore[union-attr]
+    assert len(out.plans) == 20
+    # setup checks / unmapped fields once each after the merge
+    assert [s.setup_name for s in out.mapping.setup_checks] == ["weight_decay", "lr_schedule"]  # type: ignore[union-attr]
+    assert [u.setup_name for u in out.mapping.unmapped_setup] == ["num_runs"]  # type: ignore[union-attr]
+
+
+def test_a_batch_that_keeps_failing_stops_the_mapping_and_stores_nothing(tmp_path: Path) -> None:
+    store = _make_store(tmp_path, spec_data=_many_claims_spec(12))
+    calls: list[str] = []
+
+    def answer(system: str, prompt: str) -> str:
+        calls.append(prompt)
+        if "batch 1 of 2" in prompt:
+            return '{"claims": ['  # always truncated
+        return json.dumps(_batch_answer(prompt))
+
+    out = run_orchestrator(store, FakeLLM(answer), max_retries=1)
+    assert not out.ok and out.mapping is None
+    assert not any("batch 2 of 2" in p for p in calls)  # later batches not asked
+    assert any("batch 1/2" in e and "not mapped" in e for e in out.errors)
+    assert not [r for r in _lines(store) if r["kind"] == "claim_mapping"]
